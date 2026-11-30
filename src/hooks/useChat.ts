@@ -67,10 +67,25 @@ export interface UseChatOptions {
 
 const MODEL_MODE_KEY = "noa.modelMode";
 
+/**
+ * Modos que se recuerdan entre aperturas de la app: los dos que corren sobre el modelo por
+ * defecto del backend (Hydrogen). Neon/Argon/Carbon cuestan 2-3x por turno y quedaron fijos
+ * días enteros en el teléfono sin que nadie los eligiera de nuevo (30-nov-2026: $14 de Neon
+ * en dos días). Decisión de Jesús: «Hydrogen, y Neon cuando necesite acciones más precisas»
+ * → un modo caro vale sólo para la conversación en la que se eligió.
+ */
+const PERSISTED_MODES: readonly ModelMode[] = ["standard", "pro"];
+
+export function isPersistedMode(mode: ModelMode): boolean {
+  return PERSISTED_MODES.includes(mode);
+}
+
 function loadInitialMode(): ModelMode {
   try {
     const saved = localStorage.getItem(MODEL_MODE_KEY);
-    if (MODEL_MODES.includes(saved as ModelMode)) return saved as ModelMode;
+    if (MODEL_MODES.includes(saved as ModelMode) && isPersistedMode(saved as ModelMode)) {
+      return saved as ModelMode;
+    }
     // Migración: usuarios viejos con "auto" guardado → standard
   } catch {
     /* noop */
@@ -97,12 +112,25 @@ export function useChat(options: UseChatOptions): UseChatReturn {
 
   const setModelMode = useCallback((mode: ModelMode) => {
     setModelModeState(mode);
+    // Un modo caro no se guarda: al reabrir la app vuelve el último modo por defecto.
+    if (!isPersistedMode(mode)) return;
     try {
       localStorage.setItem(MODEL_MODE_KEY, mode);
     } catch {
       /* noop */
     }
   }, []);
+
+  // Al pasar de una conversación a otra (o a «nueva»), un modo caro vuelve al guardado.
+  // De «sin conversación» a la recién creada NO: es el mismo pedido que eligió el modo.
+  const prevActiveRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = prevActiveRef.current;
+    prevActiveRef.current = activeId;
+    if (prev !== null && prev !== activeId) {
+      setModelModeState((m) => (isPersistedMode(m) ? m : loadInitialMode()));
+    }
+  }, [activeId]);
 
   const abortRef = useRef<AbortController | null>(null);
   const activeIdRef = useRef<string | null>(null);

@@ -51,7 +51,7 @@ const OPTIONS: ModeOption[] = [
     mode: "neon",
     label: "Neon",
     shortLabel: "Neon",
-    description: "Gemini 4 · razona a fondo, más rápido que Carbon",
+    description: "Gemini 4 · más preciso · sólo esta conversación",
     icon: <Zap className="size-4 text-[var(--color-noa)]" />,
   },
   {
@@ -60,7 +60,7 @@ const OPTIONS: ModeOption[] = [
     mode: "argon",
     label: "Argon",
     shortLabel: "Argon",
-    description: "Gemini 4 · en prueba, más caro",
+    description: "Gemini 4 · en prueba, más caro · sólo esta conversación",
     icon: <Atom className="size-4 text-[var(--color-noa)]" />,
   },
   {
@@ -68,7 +68,7 @@ const OPTIONS: ModeOption[] = [
     mode: "carbon",
     label: "Carbon",
     shortLabel: "Carbon",
-    description: "Gemini 4 · el más capaz, más caro",
+    description: "Gemini 4 · el más capaz, más caro · sólo esta conversación",
     icon: <Gem className="size-4 text-[var(--color-noa)]" />,
   },
 ];

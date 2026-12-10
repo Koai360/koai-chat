@@ -6,12 +6,12 @@ import type { ImageEngine } from "@/lib/imageEngine";
 /**
  * ImageEnginePicker — elige con qué motor genera Noa las imágenes (S228).
  *
- * Auto (default) mantiene la cadena del backend: GPT Image 2.5 → Nano Banana Pro
- * → NB2 Flash. Los demás son motor ÚNICO: si fallan devuelven error en vez de
+ * Auto (default) mantiene la cadena del backend: GPT Image 2.6 → Nano Banana 3
+ * → NB2 Lite (NB Pro y NB 2.1 salieron el 10-dic-2026, ADR 0212). Los demás son motor ÚNICO: si fallan devuelven error en vez de
  * caer a otro, que es justamente el punto de elegirlo.
  *
  * Solo afecta a la GENERACIÓN. La edición tiene su propia cadena en el backend
- * (edit_image_smart: GPT Image 2.5 sunburst → FLUX 3 → FLUX.2 pro → Modal).
+ * (edit_image_smart: GPT Image 2.6 sunburst → FLUX 3 → FLUX.2 pro → Modal).
  *
  * 🔴 SOLO ICONO, 40x40 — igual que los IconButton size="md" vecinos.
  * La v1 era un pill con texto ("🖼 NBP ⌄") y 44px de alto: en 390px se comía
@@ -37,14 +37,14 @@ const OPTIONS: EngineOption[] = [
   },
   {
     engine: "gpt",
-    label: "GPT Image 2.5",
+    label: "GPT Image 2.6",
     description: "Mejor dirección de arte",
     icon: <Palette className="size-4 text-[var(--color-noa)]" />,
   },
   {
-    engine: "nbp",
-    label: "Nano Banana Pro",
-    description: "4K, fotorrealismo",
+    engine: "nbp", // id conservado: localStorage y API lo guardan; hoy = Nano Banana 3
+    label: "Nano Banana 3",
+    description: "Sólo Google · fondo transparente",
     icon: <Banana className="size-4 text-[var(--color-noa)]" />,
   },
   {

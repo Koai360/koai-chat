@@ -69,7 +69,7 @@ const MODEL_MODE_KEY = "noa.modelMode";
 
 /**
  * Modos que se recuerdan entre aperturas de la app: los dos que corren sobre el modelo por
- * defecto del backend (Hydrogen). Neon/Argon/Carbon cuestan 2-3x por turno y quedaron fijos
+ * defecto del backend (Helium desde el 18-dic-2026; antes Hydrogen). Neon/Carbon cuestan 2-3x por turno y quedaron fijos
  * días enteros en el teléfono sin que nadie los eligiera de nuevo (30-nov-2026: $14 de Neon
  * en dos días). Decisión de Jesús: «Hydrogen, y Neon cuando necesite acciones más precisas»
  * → un modo caro vale sólo para la conversación en la que se eligió.
@@ -465,7 +465,7 @@ export function useChat(options: UseChatOptions): UseChatReturn {
         conversation_id: convId,
         agent: "noa",
         thinking_level: resolvedLevel,
-        // S388: Argon sólo si el usuario lo eligió; Flash = default del backend.
+        // S388: Neon/Carbon sólo si el usuario los eligió; sin valor = default del backend (Helium).
         model: resolveNoaModel(modelMode),
         image_engine: resolveImageEngine(imageEngine),
         // S322 — identidad del turno (el backend genera una si falta)

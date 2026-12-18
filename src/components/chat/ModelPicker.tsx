@@ -1,4 +1,4 @@
-import { Brain, ChevronDown, Check, Atom, Gem, Zap } from "lucide-react";
+import { Brain, ChevronDown, Check, Gem, Zap } from "lucide-react";
 import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
 import { cn } from "@/lib/cn";
 import type { ModelMode } from "@/lib/autoThinking";
@@ -7,18 +7,17 @@ import noaIcon from "@/assets/noa-icon.png";
 /**
  * ModelPicker — selector visible arriba del chat.
  *
- * 5 modos explícitos (sin Auto):
- *   - Estándar (default) → modelo por defecto del backend (hoy Gemini 4 Hydrogen) thinking=medium
+ * 4 modos explícitos (sin Auto):
+ *   - Estándar (default) → modelo por defecto del backend (hoy Gemini Helium) thinking=medium
  *   - Pro                → el mismo modelo por defecto, thinking=high, análisis profundo
  *   - Neon (19-nov-2026) → Gemini 4 Neon thinking=medium, razona a fondo y rápido
- *   - Argon (S388)       → Gemini 4 Argon thinking=medium, prueba con uso real
  *   - Carbon (S418)      → Gemini 4 Carbon thinking=medium, el tope de gama
+ *   (Argon, S388, salió el 18-dic-2026: Google lo retiró el 15-dic y lo atendía Carbon.)
  *
  * Visual TopBar:
  *   - Estándar:       "Noa ⌄"                  (limpio, sin sufijo)
  *   - Pro:            "Noa · Pro ⌄"            ("Pro" en verde neon)
  *   - Neon:           "Noa · Neon ⌄"
- *   - Argon:          "Noa · Argon ⌄"
  *   - Carbon:         "Noa · Carbon ⌄"
  */
 
@@ -46,8 +45,8 @@ const OPTIONS: ModeOption[] = [
     icon: <Brain className="size-4 text-[var(--color-noa)]" />,
   },
   {
-    // 19-nov-2026: Gemini 4 Neon (GA 18-nov), entre Hydrogen y Carbon: calidad cercana a Carbon,
-    // más rápido. $3/$15 MTok: más caro que el default, más barato que Carbon/Argon desde el 1-dic.
+    // 19-nov-2026: Gemini 4 Neon (GA 18-nov), entre el default y Carbon: calidad cercana a Carbon,
+    // más rápido. $3/$15 MTok: el doble que el default (Helium), más barato que Carbon.
     mode: "neon",
     label: "Neon",
     shortLabel: "Neon",
@@ -55,16 +54,7 @@ const OPTIONS: ModeOption[] = [
     icon: <Zap className="size-4 text-[var(--color-noa)]" />,
   },
   {
-    // S388: Gemini 4 Argon en prueba con uso real (misma profundidad que Estándar).
-    // Cuesta 2.7x por token: elegirlo es una decisión, no el default.
-    mode: "argon",
-    label: "Argon",
-    shortLabel: "Argon",
-    description: "Gemini 4 · en prueba, más caro · sólo esta conversación",
-    icon: <Atom className="size-4 text-[var(--color-noa)]" />,
-  },
-  {
-    // S418: Gemini 4 Carbon, el modelo más capaz de Google. Mismo precio que Argon.
+    // S418: Gemini 4 Carbon, el modelo más capaz de Google. $4/$20 MTok.
     mode: "carbon",
     label: "Carbon",
     shortLabel: "Carbon",

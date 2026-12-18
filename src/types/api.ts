@@ -102,8 +102,8 @@ export interface SendMessagePayload {
   workspace_id?: string;
   agent?: string;
   thinking_level?: ThinkingLevel;
-  /** Gemini 4 elegido para este turno: "neon" (19-nov-2026), "argon" (S388) o "carbon" (S418); ausente = default del backend (hoy Gemini 4 Hydrogen). */
-  model?: "flash" | "neon" | "argon" | "carbon";
+  /** Gemini 4 elegido para este turno: "neon" (19-nov-2026) o "carbon" (S418); ausente = default del backend (hoy Gemini Helium). Argon salió el 18-dic-2026 (retirado por Google). */
+  model?: "flash" | "neon" | "carbon";
   image_base64?: string;
   image_mode?: boolean;
   image_engine?: string;

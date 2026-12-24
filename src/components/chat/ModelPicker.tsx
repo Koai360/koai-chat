@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
 import { Popover } from "radix-ui";
 import { Brain, ChevronDown, Gem, Zap } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -95,6 +95,24 @@ export function ModelPicker({ mode, onChange, className, variant = "header" }: M
   const shown = OPTIONS[shownIndex];
   const composer = variant === "composer";
 
+  // Si cambia la conversación (atrás del navegador, atajos) o el ancho cruza `md` (este
+  // selector queda oculto y el otro visible), se cierra SIN aplicar lo que estaba a medias.
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = () => {
+      setDraft(null);
+      setOpen(false);
+    };
+    const wide = window.matchMedia("(min-width: 48rem)");
+    const routeEvents = ["hashchange", "popstate", "noa:navigate"];
+    routeEvents.forEach((name) => window.addEventListener(name, dismiss));
+    wide.addEventListener("change", dismiss);
+    return () => {
+      routeEvents.forEach((name) => window.removeEventListener(name, dismiss));
+      wide.removeEventListener("change", dismiss);
+    };
+  }, [open]);
+
   const commit = (index: number) => {
     setDraft(null);
     const next = OPTIONS[index].mode;
@@ -119,7 +137,8 @@ export function ModelPicker({ mode, onChange, className, variant = "header" }: M
         <button
           type="button"
           aria-label={`Modo: ${current.label}. Cambiar.`}
-          data-no-focus-ring
+          // En el campo de escritorio el foco de teclado sí se tiene que ver.
+          data-no-focus-ring={composer ? undefined : true}
           className={cn(
             "inline-flex items-center gap-1.5 rounded-full",
             "text-white hover:bg-white/[0.06] active:bg-white/[0.10]",

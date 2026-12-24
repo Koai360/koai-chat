@@ -121,15 +121,18 @@ export function useChat(options: UseChatOptions): UseChatReturn {
     }
   }, []);
 
-  // Al pasar de una conversación a otra (o a «nueva»), un modo caro vuelve al guardado.
-  // De «sin conversación» a la recién creada NO: es el mismo pedido que eligió el modo.
+  // Al cambiar de chat (también del vacío a uno existente), un modo caro vuelve al guardado.
+  // Del vacío a la conversación que el propio envío acaba de crear NO: es el mismo pedido.
   const prevActiveRef = useRef<string | null>(null);
+  const createdConvRef = useRef<string | null>(null);
   useEffect(() => {
     const prev = prevActiveRef.current;
     prevActiveRef.current = activeId;
-    if (prev !== null && prev !== activeId) {
-      setModelModeState((m) => (isPersistedMode(m) ? m : loadInitialMode()));
-    }
+    if (prev === activeId) return;
+    const created = createdConvRef.current;
+    createdConvRef.current = null;
+    if (prev === null && activeId === created) return;
+    setModelModeState((m) => (isPersistedMode(m) ? m : loadInitialMode()));
   }, [activeId]);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -441,6 +444,7 @@ export function useChat(options: UseChatOptions): UseChatReturn {
         // optimista (bug P1-1 audit S139).
         skipNextLoadRef.current = convId;
         setMessages([userMsg, ...extraOptimisticMsgs]);
+        createdConvRef.current = convId;
         setActive(convId);
         onConversationCreated?.(convId);
       } else {

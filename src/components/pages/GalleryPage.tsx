@@ -69,7 +69,14 @@ export function GalleryPage({
   if (chosenView !== view) setView(view);
 
   const gallery = useGalleryImages(view);
-  const { items, ratings, hasMore, loading, loadMore } = gallery;
+  const { ratings, hasMore, loading, loadMore } = gallery;
+  // La marca de privada viaja con la pieza: el lienzo nunca puede tomarla como general,
+  // ni siquiera si la sesión se bloquea entre el toque y la apertura.
+  const items = useMemo(
+    () =>
+      view === "private" ? gallery.items.map((i) => ({ ...i, hidden: true })) : gallery.items,
+    [view, gallery.items],
+  );
 
   const [filter, setFilter] = useState(() => recall().filter);
   const [sort, setSort] = useState(() => recall().sort);

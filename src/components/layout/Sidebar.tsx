@@ -11,6 +11,7 @@ import {
   LogOut,
   User,
   MoreHorizontal,
+  Palette,
   Pencil,
   Trash2,
 } from "lucide-react";
@@ -265,6 +266,12 @@ export function Sidebar({
             label="Galería"
             active={route.kind === "galeria"}
             onClick={() => navigate({ kind: "galeria" })}
+          />
+          <RailLink
+            icon={<Palette className="size-[20px]" strokeWidth={2} />}
+            label="Creación de imágenes"
+            active={route.kind === "creacion-imagenes"}
+            onClick={() => navigate({ kind: "creacion-imagenes" })}
           />
           <RailLink
             icon={<Clock className="size-[20px]" strokeWidth={2} />}
@@ -655,6 +662,12 @@ function SidebarContent({
           label="Galería"
           active={route.kind === "galeria"}
           onClick={() => navigate({ kind: "galeria" })}
+        />
+        <FooterLink
+          icon={<Palette className="size-[18px]" />}
+          label="Creación de imágenes"
+          active={route.kind === "creacion-imagenes"}
+          onClick={() => navigate({ kind: "creacion-imagenes" })}
         />
         <FooterLink
           icon={<Clock className="size-[18px]" />}

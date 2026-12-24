@@ -5,6 +5,7 @@
  *   #/                     → chat empty
  *   #/c/{id}               → chat conversación
  *   #/galeria              → galería
+ *   #/creacion-imagenes    → creación de imágenes (lienzo)
  *   #/historial            → historial
  *   #/config              → settings root
  *   #/config/{tab}        → settings tab específica (memoria/kb/voz/...)
@@ -13,6 +14,7 @@
 export type Route =
   | { kind: "chat"; conversationId?: string }
   | { kind: "galeria" }
+  | { kind: "creacion-imagenes" }
   | { kind: "historial" }
   | { kind: "bandeja" }
   | { kind: "config"; tab?: string };
@@ -28,6 +30,7 @@ export function parseHash(hash: string): Route {
   }
 
   if (head === "galeria") return { kind: "galeria" };
+  if (head === "creacion-imagenes") return { kind: "creacion-imagenes" };
   if (head === "historial") return { kind: "historial" };
   if (head === "bandeja") return { kind: "bandeja" };
 
@@ -44,6 +47,8 @@ export function routeToHash(route: Route): string {
       return route.conversationId ? `#/c/${route.conversationId}` : "#/";
     case "galeria":
       return "#/galeria";
+    case "creacion-imagenes":
+      return "#/creacion-imagenes";
     case "historial":
       return "#/historial";
     case "bandeja":

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { getAuthToken, setAuthToken, isJwtExpired } from "@/lib/api";
+import { lockPrivateSession } from "@/hooks/usePrivateMode";
 import type { AuthUser } from "@/types/api";
 
 const USER_KEY = "noa.user";
@@ -223,6 +224,8 @@ export function useAuth(): UseAuthReturn {
   );
 
   const logout = useCallback(() => {
+    // Primero: la sesión privada se cierra antes de que la app se desmonte.
+    lockPrivateSession();
     setAuthToken(null);
     localStorage.removeItem(USER_KEY);
     window.google?.accounts?.id?.disableAutoSelect?.();

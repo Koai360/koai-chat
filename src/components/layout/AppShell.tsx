@@ -15,9 +15,14 @@ import { CommandPalette } from "./CommandPalette";
 import { ContextPanel } from "./ContextPanel";
 import { navigate } from "@/lib/routing";
 import type { AuthUser } from "@/types/api";
+import type { GalleryImage } from "@/components/gallery/types";
+import type { InitialAsset } from "@/lib/noa44StudioTypes";
 
 const GalleryPage = lazy(() =>
   import("@/components/pages/GalleryPage").then((m) => ({ default: m.GalleryPage })),
+);
+const ImageStudioPage = lazy(() =>
+  import("@/components/pages/ImageStudioPage").then((m) => ({ default: m.ImageStudioPage })),
 );
 const HistoryPage = lazy(() =>
   import("@/components/pages/HistoryPage").then((m) => ({ default: m.HistoryPage })),
@@ -137,6 +142,23 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     navigate({ kind: "chat", conversationId: id });
   }, []);
 
+  // «Abrir en lienzo»: la pieza espera acá hasta que el lienzo la atiende.
+  const [pendingAsset, setPendingAsset] = useState<InitialAsset | null>(null);
+  const openInStudio = useCallback((image: GalleryImage) => {
+    setPendingAsset({
+      id: image.id,
+      url: image.url,
+      prompt: image.prompt,
+      width: image.width,
+      height: image.height,
+      hidden: image.hidden === true,
+    });
+    navigate({ kind: "creacion-imagenes" });
+  }, []);
+  const handleAssetHandled = useCallback((id: string) => {
+    setPendingAsset((asset) => (asset?.id === id ? null : asset));
+  }, []);
+
   // S332 F1 — teclado de escritorio: ⌘K buscador · ⌘⇧O nuevo chat · `/` foco al input.
   const [paletteOpen, setPaletteOpen] = useState(false);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
@@ -245,7 +267,16 @@ export function AppShell({ user, onLogout }: AppShellProps) {
             )}
             {route.kind === "galeria" && (
               <Suspense fallback={<PageFallback />}>
-                <GalleryPage />
+                <GalleryPage onOpenInStudio={openInStudio} />
+              </Suspense>
+            )}
+            {route.kind === "creacion-imagenes" && (
+              <Suspense fallback={<PageFallback />}>
+                <ImageStudioPage
+                  ownerKey={user.id}
+                  initialAsset={pendingAsset}
+                  onInitialAssetHandled={handleAssetHandled}
+                />
               </Suspense>
             )}
             {route.kind === "historial" && (

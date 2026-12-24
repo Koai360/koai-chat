@@ -20,11 +20,21 @@ import type {
 } from "@/components/gallery/types";
 
 /** Filtro, orden y búsqueda sobreviven a salir y volver a la galería (solo en memoria). */
-const memory: { filter: GalleryFilter; sort: GallerySort; query: string } = {
+const memory: { owner: string; filter: GalleryFilter; sort: GallerySort; query: string } = {
+  owner: "",
   filter: "all",
   sort: "recent",
   query: "",
 };
+
+/** Cerrar sesión no recarga la página: otra cuenta no hereda filtro ni búsqueda. */
+function recall() {
+  const owner = localStorage.getItem("noa.user") ?? "";
+  if (memory.owner !== owner) {
+    Object.assign(memory, { owner, filter: "all", sort: "recent", query: "" });
+  }
+  return memory;
+}
 
 const PARALLEL = 6;
 
@@ -51,7 +61,7 @@ export function GalleryPage({
   onMoveToPrivate,
   onMoveToGeneral,
 }: GalleryIntegrationProps = {}) {
-  const { hasPin, isUnlocked, unlock } = usePrivateMode();
+  const { hasPin, isUnlocked, unlock, lock } = usePrivateMode();
   const [chosenView, setView] = useState<GalleryView>("all");
   // Bloquear saca la vista privada en el mismo render, sin esperar un efecto
   const view: GalleryView = isUnlocked ? chosenView : "all";
@@ -60,12 +70,12 @@ export function GalleryPage({
   const gallery = useGalleryImages(view);
   const { items, ratings, hasMore, loading, loadMore, removeItems } = gallery;
 
-  const [filter, setFilter] = useState(memory.filter);
-  const [sort, setSort] = useState(memory.sort);
-  const [query, setQuery] = useState(memory.query);
+  const [filter, setFilter] = useState(() => recall().filter);
+  const [sort, setSort] = useState(() => recall().sort);
+  const [query, setQuery] = useState(() => recall().query);
   useEffect(() => {
-    Object.assign(memory, { filter, sort, query });
-  }, [filter, sort, query]);
+    if (view === "all") Object.assign(memory, { filter, sort, query });
+  }, [view, filter, sort, query]);
 
   const visible = useMemo(
     () => filterImages(items, ratings, filter, query, sort),
@@ -419,6 +429,7 @@ export function GalleryPage({
           toPrivate={toPrivate}
           needsSetup={toPrivate && !customMove && !hasPin}
           unlock={toPrivate && !customMove && hasPin && !isUnlocked ? unlock : undefined}
+          relock={lock}
         />
       )}
     </div>

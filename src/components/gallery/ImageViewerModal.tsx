@@ -14,7 +14,6 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useModalBack } from "@/hooks/useModalBack";
 import { downloadOrShareImage } from "@/lib/downloadImage";
 import { cfImageVariant } from "@/lib/imageTransform";
 import { cn } from "@/lib/cn";
@@ -26,6 +25,7 @@ import {
   projectNames,
   ratioLabel,
 } from "./imageMeta";
+import { useBackToClose } from "./useBackToClose";
 import { useZoomPan } from "./useZoomPan";
 import type { GalleryImage } from "./types";
 
@@ -63,9 +63,9 @@ export function ImageViewerModal({
   onDelete,
   onOpenInStudio,
 }: ImageViewerModalProps) {
-  // El lienzo navega: se llama después del popstate, o `useModalBack` desharía la navegación
+  // El lienzo navega: se llama después del popstate, con la entrada del visor ya consumida
   const studio = useRef(false);
-  const close = useModalBack(() => {
+  const close = useBackToClose(() => {
     onClose();
     if (studio.current) onOpenInStudio?.(image);
   });
@@ -199,6 +199,15 @@ export function ImageViewerModal({
         >
           <button
             type="button"
+            onClick={() => onStep(-1)}
+            disabled={index === 0}
+            className={cn(iconButton, "md:hidden")}
+            aria-label="Imagen anterior"
+          >
+            <ChevronLeft className="size-5" />
+          </button>
+          <button
+            type="button"
             onClick={() => zoomBy(1 / 1.5)}
             disabled={transform.z <= 1}
             className={iconButton}
@@ -231,6 +240,15 @@ export function ImageViewerModal({
             aria-label="Descargar"
           >
             <Download className="size-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onStep(1)}
+            disabled={index >= total - 1}
+            className={cn(iconButton, "md:hidden")}
+            aria-label="Imagen siguiente"
+          >
+            <ChevronRight className="size-5" />
           </button>
         </div>
       </div>

@@ -1,8 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useModalBack } from "@/hooks/useModalBack";
 import { cfImageVariant } from "@/lib/imageTransform";
 import { cn } from "@/lib/cn";
+import { useBackToClose } from "./useBackToClose";
 import type { GalleryImage } from "./types";
 
 export interface ConfirmDialogProps {
@@ -13,7 +13,7 @@ export interface ConfirmDialogProps {
   busy: boolean;
   danger?: boolean;
   confirmDisabled?: boolean;
-  /** El visor ya ocupa la entrada del historial: un segundo useModalBack cerraría ambos */
+  /** El visor ya ocupa la entrada del historial: una segunda cerraría ambos */
   overViewer: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -29,7 +29,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
 }
 
 function DialogWithBack(props: ConfirmDialogProps) {
-  const close = useModalBack(props.onCancel);
+  const close = useBackToClose(props.onCancel);
   return <DialogShell {...props} close={close} />;
 }
 
@@ -45,9 +45,28 @@ function DialogShell({
   close,
   children,
 }: ConfirmDialogProps & { close: () => void }) {
+  const panel = useRef<HTMLDivElement>(null);
+  // Al cerrar, el foco vuelve a donde estaba
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
+  useEffect(() => () => opener?.focus?.({ preventScroll: true }), [opener]);
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) close();
+      if (e.key !== "Tab" || !panel.current) return;
+      // Tab no sale del diálogo hacia el visor o la galería de atrás
+      const focusable = [
+        ...panel.current.querySelectorAll<HTMLElement>("button:enabled, input:enabled"),
+      ];
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      const inside = active instanceof Node && panel.current.contains(active);
+      if (!first) e.preventDefault();
+      else if (!inside || (e.shiftKey ? active === first : active === last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
@@ -59,6 +78,7 @@ function DialogShell({
       onClick={() => !busy && close()}
     >
       <div
+        ref={panel}
         role="alertdialog"
         aria-modal="true"
         aria-label={title}

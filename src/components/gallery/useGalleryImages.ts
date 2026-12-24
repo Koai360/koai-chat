@@ -29,6 +29,7 @@ export function useGalleryImages(view: GalleryView) {
   const generation = useRef(0);
   const busy = useRef(false);
   const cursorRef = useRef<string | null>(null);
+  const failed = useRef(false);
   // Lo ya quitado de una vista no vuelve por una respuesta que se pidió antes
   const removed = useRef(new Set<string>());
   const present = useCallback(
@@ -93,6 +94,7 @@ export function useGalleryImages(view: GalleryView) {
     const settle = (items: GalleryImage[], cursor: string | null, loadError: boolean) => {
       if (gen !== token.current) return;
       cursorRef.current = cursor;
+      failed.current = loadError;
       busy.current = false;
       setLoadingAll(false);
       setState({ view, items, cursor, loading: false, loadError, pageError: false });
@@ -130,9 +132,16 @@ export function useGalleryImages(view: GalleryView) {
         try {
           const page = await listImages({ limit: 24 });
           if (gen !== generation.current) return;
-          setState((s) =>
-            s.view === "all" ? { ...s, items: merge(present("all", page.items), s.items) } : s,
-          );
+          const items = present("all", page.items);
+          // Si la primera carga había fallado, este refresco la recupera entera
+          if (failed.current) {
+            failed.current = false;
+            const cursor = page.next_cursor || null;
+            cursorRef.current = cursor;
+            setState({ view: "all", items, cursor, loading: false, loadError: false, pageError: false });
+          } else {
+            setState((s) => (s.view === "all" ? { ...s, items: merge(items, s.items) } : s));
+          }
         } catch (err) {
           console.warn("[Gallery] refresh failed", err);
         }

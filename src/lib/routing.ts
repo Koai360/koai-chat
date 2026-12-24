@@ -73,9 +73,17 @@ export function navigate(route: Route): void {
   window.dispatchEvent(new Event("noa:navigate"));
 }
 
-/** «Volver»: si el destino es la entrada anterior se retrocede, así «atrás» no rebota. */
+/**
+ * «Volver»: si el destino es la entrada anterior se retrocede; si no (se entró desde otra
+ * sección o por enlace directo) se reemplaza la entrada actual. Así «atrás» nunca rebota.
+ */
 export function goBackTo(route: Route): void {
+  const hash = routeToHash(route);
   const from = (history.state as { noaFrom?: string } | null)?.noaFrom;
-  if (from !== undefined && routeToHash(parseHash(from)) === routeToHash(route)) history.back();
-  else navigate(route);
+  if (from !== undefined && routeToHash(parseHash(from)) === hash) {
+    history.back();
+    return;
+  }
+  history.replaceState(history.state, "", hash);
+  window.dispatchEvent(new Event("noa:navigate"));
 }

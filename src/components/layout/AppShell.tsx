@@ -11,6 +11,7 @@ import { useNoaFlags } from "@/hooks/useNoaFlags";
 import { useChat } from "@/hooks/useChat";
 import { useKeyboardViewport } from "@/hooks/useKeyboardViewport";
 import { useHotkeys } from "@/hooks/useHotkeys";
+import { onPrivateLock } from "@/hooks/usePrivateMode";
 import { CommandPalette } from "./CommandPalette";
 import { ContextPanel } from "./ContextPanel";
 import { goBackTo, navigate } from "@/lib/routing";
@@ -155,6 +156,11 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     });
     navigate({ kind: "creacion-imagenes" });
   }, []);
+  // Bloquear suelta en el acto una pieza privada que aún espera (p. ej. midiéndose).
+  useEffect(
+    () => onPrivateLock(() => setPendingAsset((asset) => (asset?.hidden ? null : asset))),
+    [],
+  );
   const handleAssetHandled = useCallback((id: string) => {
     setPendingAsset((asset) => (asset?.id === id ? null : asset));
   }, []);

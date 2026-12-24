@@ -166,6 +166,15 @@ export function lockPrivateSession(): void {
   closeSession(true);
 }
 
+/** Avisa cada vez que la sesión privada se cierra, para soltar lo que se tenga en memoria. */
+export function onPrivateLock(listener: () => void): () => void {
+  const handler = (event: Event) => {
+    if (!(event as CustomEvent<{ unlocked: boolean }>).detail.unlocked) listener();
+  };
+  window.addEventListener(SYNC_EVENT, handler);
+  return () => window.removeEventListener(SYNC_EVENT, handler);
+}
+
 /** Cierra la sesión privada si ya no corresponde: otra cuenta, sin cuenta o sin actividad. */
 function enforceSession(closeViewer = true): void {
   // Con `owner` y sin nada abierto hay un PIN en curso: también se cancela.

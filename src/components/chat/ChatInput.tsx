@@ -6,6 +6,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import { VoiceBar } from "./VoiceBar";
 import { VoiceLiveBar } from "./VoiceLiveBar";
 import { ImageEnginePicker } from "./ImageEnginePicker";
+import { ComposerModelPicker } from "./ModelPicker";
 import type { ImageEngine } from "@/lib/imageEngine";
 import { cn } from "@/lib/cn";
 
@@ -325,12 +326,13 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
 
           {!voiceActive && !liveActive && (
           <div
+            data-writing={hasContent || undefined}
             className={cn(
               "flex items-end gap-1.5 px-2.5 py-2",
               "bg-[var(--color-bg-input)] border border-[var(--color-border-hi)]",
               "rounded-[26px] transition-all duration-200",
               // S161: magic-border = conic gradient lime/violeta rotando al
-              // enfocar (globals.css §motion pack); reemplaza el ring estático
+              // enfocar o con texto escrito (globals.css §motion pack)
               "magic-border focus-within:border-transparent",
             )}
           >
@@ -403,6 +405,11 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
               )}
               style={{ fieldSizing: "content" } as React.CSSProperties}
             />
+
+            {/* NOA 4.4 — selector de modelo sólo en escritorio; en móvil está en TopBar */}
+            <div className="hidden md:block shrink-0">
+              <ComposerModelPicker />
+            </div>
 
             {/* Right actions — mic SIEMPRE disponible (S161: antes desaparecía
                 con texto/adjuntos y no se podía seguir dictando) */}

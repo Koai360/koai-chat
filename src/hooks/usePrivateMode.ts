@@ -13,6 +13,7 @@ import {
   type MoveToPrivateResult,
   type VaultErrorCode,
 } from "@/lib/noaPrivateVault";
+import { parseHash } from "@/lib/routing";
 
 const SESSION_KEY = "noa.private-unlocked";
 const PREFS_KEY = "noa.private-prefs";
@@ -102,9 +103,19 @@ function isServerUnlocked(): boolean {
   return hasFlag() && ownerMatches();
 }
 
-let lastActivity = Date.now();
+let lastActivity = { wall: Date.now(), mono: performance.now() };
 let lockCount = 0;
 let watchTimer: ReturnType<typeof setInterval> | null = null;
+
+function markActivity(): void {
+  lastActivity = { wall: Date.now(), mono: performance.now() };
+}
+
+/** El mayor de los dos: uno se puede atrasar a mano, el otro puede detenerse al suspender. */
+function idleTooLong(): boolean {
+  const { wall, mono } = lastActivity;
+  return Math.max(Date.now() - wall, performance.now() - mono) >= IDLE_LOCK_MS;
+}
 
 function stopWatch(): void {
   if (watchTimer) clearInterval(watchTimer);
@@ -132,7 +143,8 @@ function closeSession(closeViewer: boolean): void {
   // Solo con un visor abierto (`noaModal`, ver useModalBack): si no, Escape borraría la
   // selección.
   const viewerOpen =
-    window.location.hash.startsWith("#/galeria") && window.history.state?.noaModal === true;
+    parseHash(window.location.hash).kind === "galeria" &&
+    window.history.state?.noaModal === true;
   if (closeViewer && wasOpen && viewerOpen) {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   }
@@ -145,24 +157,25 @@ export function lockPrivateSession(): void {
 
 /** Cierra la sesión privada si ya no corresponde: otra cuenta, sin cuenta o sin actividad. */
 function enforceSession(closeViewer = true): void {
-  if (!hasFlag() && !privateVault.getSnapshot().ready) {
+  // Con `owner` y sin nada abierto hay un PIN en curso: también se cancela.
+  if (!hasFlag() && !privateVault.getSnapshot().ready && owner === null) {
     stopWatch();
     return;
   }
-  if (!ownerMatches() || Date.now() - lastActivity >= IDLE_LOCK_MS) closeSession(closeViewer);
+  if (!ownerMatches() || idleTooLong()) closeSession(closeViewer);
 }
 
 function bindOwner(token: string): void {
   owner = token;
-  lastActivity = Date.now();
+  markActivity();
   watchTimer ??= setInterval(() => enforceSession(), WATCH_MS);
 }
 
 if (typeof window !== "undefined") {
   const onActivity = () => {
     // Un equipo que despierta puede recibir el toque antes que el temporizador.
-    if (Date.now() - lastActivity >= IDLE_LOCK_MS) enforceSession();
-    lastActivity = Date.now();
+    if (idleTooLong()) enforceSession();
+    markActivity();
   };
   for (const type of ["pointerdown", "keydown", "wheel", "touchmove"]) {
     window.addEventListener(type, onActivity, { capture: true, passive: true });
@@ -209,7 +222,12 @@ async function openVault(open: (pin: string) => Promise<void>, pin: string): Pro
   const startedAt = lockCount;
   // Antes de abrir: la bóveda nunca está abierta sin dueño, ni por un instante.
   bindOwner(token);
-  await open(pin);
+  try {
+    await open(pin);
+  } catch (error) {
+    if (!hasFlag() && !privateVault.getSnapshot().ready) owner = null;
+    throw error;
+  }
   if (getAuthToken() !== token || lockCount !== startedAt) {
     lockPrivateSession();
     throw new VaultError("cancelled");

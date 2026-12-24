@@ -31,7 +31,11 @@ function fakeIndexedDB() {
       if (tx.done) return;
       tx.done = true;
       if (aborted) for (const [name, rows] of backup ?? []) stores.set(name, rows);
-      queueMicrotask(() => (aborted ? tx.onabort?.() : tx.oncomplete?.()));
+      queueMicrotask(() => {
+        if (!aborted && mode === "readwrite") state.committed?.();
+        if (aborted) tx.onabort?.();
+        else tx.oncomplete?.();
+      });
     };
     tx.abort = () => {
       if (tx.done) throw new DOMException("terminada", "InvalidStateError");
@@ -472,6 +476,15 @@ test("dos pestañas: la misma imagen no se devuelve dos veces ni se pierde una v
   assert.equal((await b.listPrivate()).images.length, 0);
 });
 
+test("General: una fila de otro formato no se mueve ni se borra", async () => {
+  const vault = await loadVault();
+  await vault.create(PIN);
+  idb.stores.get("general").set("viejo", { id: "viejo", blob: new Uint8Array(9), name: "a.png" });
+  await fails(vault.moveToPrivate([{ generalId: "viejo" }]), "corrupt");
+  assert.equal(idb.stores.get("general").size, 1);
+  assert.deepEqual(await vault.listGeneral(), []);
+});
+
 // ---------------------------------------------------------------- Bloqueo
 
 test("bloquear: descarta la clave, revoca las URL y no borra datos", async () => {
@@ -520,6 +533,12 @@ test("bloquear a mitad: no entrega datos, no confirma el traslado y no reabre", 
     idb.state[hook] = null;
     assert.equal(idb.stores.get("entries").size, 0, hook);
   }
+  // Si el bloqueo llega cuando ya se confirmó, se dice la verdad: el PIN existe.
+  idb.state.committed = () => void other.lock();
+  await fails(other.create(PIN), "locked");
+  idb.state.committed = null;
+  assert.equal(other.getSnapshot().exists, true);
+  assert.equal(other.getSnapshot().ready, false);
   idb.stores.set("entries", saved);
 
   const opening = vault.unlock(PIN);
@@ -692,6 +711,31 @@ test("sesión: bloquear sin visor abierto no manda Escape (cortaría una llamada
     api.lock();
     assert.equal(escapes.mock.callCount(), 0);
   }
+});
+
+test("sesión: atrasar el reloj no aplaza el bloqueo y «#galeria» también cierra el visor", async () => {
+  session.token = "token-a";
+  const { api, flag } = await openApp({ hash: "#galeria", clock: true });
+  const escapes = mock.fn();
+  window.addEventListener("keydown", escapes);
+  await api.unlock("1234");
+  const start = performance.now();
+  const clock = mock.method(performance, "now", () => start + 16 * 60_000);
+  mock.timers.setTime(1_800_000_000_000 - 3_600_000);
+  window.dispatchEvent(new Event("pointerdown"));
+  clock.mock.restore();
+  assert.equal(flag(), null);
+  assert.equal(escapes.mock.callCount(), 1);
+});
+
+test("sesión: cerrar sesión mientras se crea el PIN no lo deja creado", async () => {
+  session.token = "token-a";
+  const { api } = await openApp();
+  const creating = api.createVault(PIN);
+  session.token = null;
+  window.dispatchEvent(new Event("storage"));
+  await fails(creating, "cancelled");
+  assert.equal(idb.stores.get("entries").size, 0);
 });
 
 test("sesión: desactivar la vista privada en otra pestaña la bloquea en esta", async () => {

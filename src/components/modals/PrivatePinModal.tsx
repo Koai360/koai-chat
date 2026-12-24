@@ -322,11 +322,13 @@ function useSecondsLeft(until: number | null): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!until) return;
+    // El plazo se relee al empezar y si el reloj se atrasa: la bóveda lo corrige al leerlo.
+    const reread = () => void privateVault.refresh().catch(() => {});
+    reread();
     let last = Date.now();
     const tick = () => {
       const current = Date.now();
-      // Reloj atrasado: la bóveda corrige la espera al volver a leerla.
-      if (current < last - 1000) privateVault.refresh().catch(() => {});
+      if (current < last - 1000) reread();
       last = current;
       setNow(current);
     };

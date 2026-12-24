@@ -163,6 +163,10 @@ interface GeneralRow extends VaultImageInfo {
   bytes: ArrayBuffer;
 }
 
+function isGeneralRow(row: Partial<GeneralRow>): row is GeneralRow {
+  return row.bytes instanceof ArrayBuffer && typeof row.rev === "string";
+}
+
 interface Session {
   key: CryptoKey;
   rev: string;
@@ -602,6 +606,8 @@ async function create(pin: string): Promise<void> {
     publish({ exists: true });
     // Las imágenes privadas pueden no tener otra copia: pedir que no se desalojen.
     void navigator.storage?.persist?.().catch(() => false);
+    // Se bloqueó cuando la escritura ya no se podía abortar: el PIN sí quedó creado.
+    if (epoch !== startedAt) throw new VaultError("locked");
     startSession(key, header.rev, startedAt);
   });
 }
@@ -687,6 +693,7 @@ async function listGeneral(): Promise<VaultImage[]> {
       return () => request.result as GeneralRow[];
     });
     return rows
+      .filter(isGeneralRow)
       .map((row) => toImage(row.id, publicInfo(row), row.bytes))
       .sort((a, b) => b.createdAt - a.createdAt);
   });
@@ -711,6 +718,8 @@ async function moveToPrivate(
       if ("generalId" in item) {
         const source = await readOne<GeneralRow>(GENERAL, item.generalId);
         if (!source || general.has(item.generalId)) throw new VaultError("conflict");
+        // Fila de otro formato (prototipo 4.4): moverla borraría el original sin copiarlo.
+        if (!isGeneralRow(source)) throw new VaultError("corrupt");
         plain = { info: publicInfo(source), context: null, bytes: new Uint8Array(source.bytes) };
         general.set(item.generalId, source.rev);
       } else {

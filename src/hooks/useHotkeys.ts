@@ -36,6 +36,9 @@ interface Hotkeys {
 export function useHotkeys({ onPalette, onNewChat, onFocusInput }: Hotkeys): void {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Con un lienzo abierto no hay atajos globales: el buscador quedaría atrapado detrás del
+      // diálogo y salir al chat sin aviso perdería un proyecto privado (solo vive en memoria).
+      if (document.querySelector("[data-studio-workspace]")) return;
       const mod = IS_MAC ? e.metaKey : e.ctrlKey;
       if (mod && !e.altKey && (e.key === "k" || e.key === "K")) {
         e.preventDefault();

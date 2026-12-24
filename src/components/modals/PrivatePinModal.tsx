@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
 import { Eye, LockKeyhole } from "lucide-react";
-// Antes que la escucha de abajo: si el visor se desmonta debajo del modal, su entrada muerta
-// se tiene que saltar aunque el «atrás» lo haya provocado este modal.
-import "@/components/gallery/useBackToClose";
+// Importado antes de registrar la escucha de abajo: si el visor se desmonta debajo del modal,
+// su entrada muerta se tiene que saltar aunque el «atrás» lo haya provocado este modal.
+import { pushPositionedEntry } from "@/components/gallery/useBackToClose";
 import { Button } from "@/components/ui/Button";
 import { usePrivateVault } from "@/hooks/usePrivateMode";
 import { privateVault, VAULT_PIN_PATTERN, VaultError } from "@/lib/noaPrivateVault";
@@ -380,11 +380,7 @@ function useBackCloses(onBack: () => boolean): void {
   useEffect(() => {
     // `noaModal` dice si debajo hay un visor; lo lee lockPrivateSession.
     const push = () =>
-      history.pushState(
-        { noaModal: history.state?.noaModal === true, noaPin: id },
-        "",
-        window.location.hash || "#/",
-      );
+      pushPositionedEntry({ noaModal: history.state?.noaModal === true, noaPin: id });
     let viewerClosing = false;
     push();
 
@@ -394,7 +390,7 @@ function useBackCloses(onBack: () => boolean): void {
     ownPop = () => {
       if (viewerClosing) {
         viewerClosing = false;
-        history.replaceState({ noaModal: false, noaPin: id }, "");
+        history.replaceState({ ...history.state, noaModal: false, noaPin: id }, "");
         return false;
       }
       if (!onBackRef.current()) push();

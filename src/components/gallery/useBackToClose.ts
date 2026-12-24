@@ -29,10 +29,18 @@ window.addEventListener("popstate", (e) => {
   const from = here;
   here = positionOf(e.state);
   if (!abandoned.has(e.state?.noaModal)) return;
-  // Igual posición = veníamos de una entrada puesta encima sin posición (modal de PIN): es atrás
-  if (from >= here) history.back();
+  if (from > here) history.back();
   else history.forward();
 });
+
+/**
+ * Apila una entrada propia de otra capa (el modal de PIN) con su posición: sin ella, al
+ * volver a una entrada abandonada que quedó debajo no se sabe de qué lado se viene.
+ */
+export function pushPositionedEntry(state: Record<string, unknown>) {
+  here = nextPosition();
+  history.pushState({ ...state, noaPos: here }, "", window.location.hash || "#/");
+}
 
 /**
  * Como `useModalBack`, con una diferencia: al desmontar solo consume su entrada

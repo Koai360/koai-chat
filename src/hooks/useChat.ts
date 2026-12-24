@@ -49,6 +49,8 @@ export interface UseChatReturn {
   /** S163: mensajes encolados mientras Noa responde — se auto-envían al terminar */
   queuedCount: number;
   stopGeneration: () => void;
+  /** Conversación creada fuera de `sendMessage` (voz) desde el chat vacío: conserva el modo. */
+  adoptConversation: (id: string) => void;
   newConversation: () => Promise<Conversation>;
   deleteConversation: (id: string) => Promise<void>;
   refresh: () => Promise<void>;
@@ -134,6 +136,10 @@ export function useChat(options: UseChatOptions): UseChatReturn {
     if (prev === null && activeId === created) return;
     setModelModeState((m) => (isPersistedMode(m) ? m : loadInitialMode()));
   }, [activeId]);
+
+  const adoptConversation = useCallback((id: string) => {
+    createdConvRef.current = id;
+  }, []);
 
   const abortRef = useRef<AbortController | null>(null);
   const activeIdRef = useRef<string | null>(null);
@@ -812,6 +818,7 @@ export function useChat(options: UseChatOptions): UseChatReturn {
     sendMessage,
     queuedCount,
     stopGeneration,
+    adoptConversation,
     newConversation,
     deleteConversation,
     refresh,

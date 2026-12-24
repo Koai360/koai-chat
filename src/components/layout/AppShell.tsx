@@ -83,6 +83,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     sendMessage,
     queuedCount,
     stopGeneration,
+    adoptConversation,
     deleteConversation,
     refresh,
   } = useChat({
@@ -126,6 +127,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   // transcripciones sin tocar el hook. También refresca la lista (título "Voz · …").
   const handleVoiceLiveEnd = (convId: string | null) => {
     if (convId && convId !== activeId) {
+      if (!activeId) adoptConversation(convId);
       navigate({ kind: "chat", conversationId: convId });
     } else {
       window.dispatchEvent(new Event("pageshow"));
@@ -276,6 +278,8 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   ownerKey={user.id}
                   initialAsset={pendingAsset}
                   onInitialAssetHandled={handleAssetHandled}
+                  // «Volver» regresa al chat que estaba abierto, no a uno vacío
+                  onBack={() => navigate({ kind: "chat", conversationId: activeId ?? undefined })}
                 />
               </Suspense>
             )}

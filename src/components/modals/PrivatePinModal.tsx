@@ -1,6 +1,9 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
 import { Eye, LockKeyhole } from "lucide-react";
+// Antes que la escucha de abajo: si el visor se desmonta debajo del modal, su entrada muerta
+// se tiene que saltar aunque el «atrás» lo haya provocado este modal.
+import "@/components/gallery/useBackToClose";
 import { Button } from "@/components/ui/Button";
 import { usePrivateVault } from "@/hooks/usePrivateMode";
 import { privateVault, VAULT_PIN_PATTERN, VaultError } from "@/lib/noaPrivateVault";

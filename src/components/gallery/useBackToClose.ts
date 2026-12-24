@@ -29,7 +29,8 @@ window.addEventListener("popstate", (e) => {
   const from = here;
   here = positionOf(e.state);
   if (!abandoned.has(e.state?.noaModal)) return;
-  if (from > here) history.back();
+  // Igual posición = veníamos de una entrada puesta encima sin posición (modal de PIN): es atrás
+  if (from >= here) history.back();
   else history.forward();
 });
 

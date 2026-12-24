@@ -1,0 +1,348 @@
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ArrowLeft, BarChart3, ChevronDown, Download, Images, MessagesSquare, Palette, Pencil, User } from "lucide-react";
+import { toast } from "sonner";
+import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
+import { IconButton } from "@/components/ui/IconButton";
+import {
+  MAX_POINTS,
+  MAX_REFS,
+  activeThread,
+  addPoint,
+  buildPlan,
+  fileSlug,
+  newId,
+  newThread,
+  nextSlot,
+  projectToJson,
+  removeAsset,
+  removeReference,
+  toggleSelection,
+  updateThread,
+  type ChargeEvent,
+  type StudioAsset,
+  type StudioMessage,
+  type StudioPlan,
+  type StudioProject,
+  type StudioThread,
+} from "@/lib/noa44StudioTypes";
+import { ArtDirectionPanel } from "./ArtDirectionPanel";
+import { ConsumptionPanel } from "./ConsumptionPanel";
+import { BrandDialog, ImagesDialog, PointDialog, TextFieldDialog, ThreadsDialog } from "./ProjectDialogs";
+import { StudioCanvas } from "./StudioCanvas";
+import { StudioChat } from "./StudioChat";
+import { StudioChatSplit } from "./StudioChatSplit";
+import { IMAGE_ACCEPT, downloadText, readImageFile } from "./studioFiles";
+import { useBackLayer } from "./useBackLayer";
+
+type Panel = "images" | "threads" | "client" | "rename" | "brand" | "consumption" | "direction" | { point: number } | null;
+
+export type ProjectUpdater = (change: (p: StudioProject) => StudioProject, options?: { touch?: boolean }) => void;
+
+/** Lienzo a pantalla completa de un proyecto. */
+export function StudioWorkspace({
+  project,
+  projects,
+  ledger,
+  update,
+  onImportEvents,
+  onSubmitPlan,
+  notice,
+  onClose,
+}: {
+  project: StudioProject;
+  projects: StudioProject[];
+  ledger: ChargeEvent[];
+  update: ProjectUpdater;
+  onImportEvents: (text: string, bytes: number) => Promise<ChargeEvent[]>;
+  onSubmitPlan?: (plan: StudioPlan) => Promise<string | void>;
+  /** Aviso de almacenamiento (sin persistencia, privado…). */
+  notice: string | null;
+  onClose: () => void;
+}) {
+  const [panel, setPanel] = useState<Panel>(null);
+  const [markMode, setMarkMode] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const close = useBackLayer(onClose);
+  const thread = activeThread(project);
+  const plan = buildPlan(project, thread);
+
+  const editThread = (change: (t: StudioThread) => StudioThread, touch = false, threadId = thread.id) =>
+    update((p) => updateThread(p, threadId, change), { touch });
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = e.target as HTMLElement;
+      if (el.closest("input, textarea, select, [contenteditable], [role=dialog]:not([data-studio-workspace])")) return;
+      if (e.key.toLowerCase() === "m") setMarkMode((v) => !v);
+      else if (e.key === "Escape") setMarkMode(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const toggle = (assetId: string) => {
+    if (toggleSelection(thread, assetId).reason === "full") toast.warning(`Máximo ${MAX_REFS} referencias.`);
+    else if (toggleSelection(thread, assetId).reason === "has-points")
+      toast.info("Tiene puntos: quita la referencia desde el chat.");
+    editThread((t) => toggleSelection(t, assetId).thread);
+  };
+
+  const mark = (assetId: string, x: number, y: number) => {
+    const result = addPoint(thread, assetId, x, y);
+    if (!result.point) {
+      toast.warning(result.reason === "points-full" ? `Máximo ${MAX_POINTS} puntos.` : `Máximo ${MAX_REFS} referencias.`);
+      return;
+    }
+    editThread(() => result.thread, true);
+  };
+
+  const addImages = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const added: Omit<StudioAsset, "x" | "y">[] = [];
+    for (const file of Array.from(files)) {
+      try {
+        added.push({ id: newId("a"), ...(await readImageFile(file)) });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "No se pudo añadir la imagen.");
+      }
+    }
+    if (!added.length) return;
+    update((p) => {
+      const assets = [...p.assets];
+      for (const a of added) assets.push({ ...a, ...nextSlot(assets) });
+      return { ...p, assets };
+    });
+  };
+
+  const send = async () => {
+    if (sending.current) return;
+    const current = buildPlan(project, thread);
+    if (current.errors.length) {
+      toast.error(current.errors.join(" "));
+      return;
+    }
+    sending.current = true;
+    setBusy(true);
+    const threadId = thread.id;
+    const append = (message: Omit<StudioMessage, "id" | "at">) =>
+      editThread((t) => ({ ...t, messages: [...t.messages, { ...message, id: newId("msg"), at: Date.now() }] }), true, threadId);
+
+    append({ from: "user", text: current.source || current.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: current });
+    editThread((t) => ({ ...t, draft: "" }), false, threadId);
+    try {
+      if (!onSubmitPlan) {
+        append({
+          from: "noa",
+          text: "Plan preparado (vista previa). No se generó ninguna imagen ni hubo cargos: la ejecución todavía no está conectada.",
+        });
+        return;
+      }
+      const reply = await onSubmitPlan(current);
+      append({ from: "noa", text: reply || "Solicitud enviada." });
+      editThread((t) => ({ ...t, points: [] }), false, threadId);
+    } catch {
+      // Puede haber habido cargo: no se reintenta solo.
+      append({ from: "noa", text: "No pude confirmar el envío. Revisa el consumo antes de reintentar." });
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  };
+
+  const point = typeof panel === "object" && panel ? thread.points.find((p) => p.n === panel.point) : undefined;
+  const closePanel = () => setPanel(null);
+  const pickFiles = () => fileInput.current?.click();
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Lienzo de ${project.name}`}
+      data-studio-workspace
+      className="fixed inset-x-0 top-0 z-40 flex flex-col bg-[var(--color-bg)] text-white"
+      style={{ height: "var(--vvh, 100dvh)", transform: "translateY(var(--vv-shift, 0px))" }}
+    >
+      <header className="flex shrink-0 items-center gap-1 border-b border-[var(--color-border-hi)] bg-[var(--color-bg-elevated)] px-2 pb-1.5 pt-[max(0.375rem,env(safe-area-inset-top))]">
+        <IconButton label="Volver" icon={<ArrowLeft className="size-5" />} onClick={close} />
+        <Dropdown
+          align="start"
+          trigger={
+            <button type="button" className="flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left hover:bg-white/[0.06]">
+              <span className="min-w-0">
+                <span className="block truncate font-[family-name:var(--font-display)] text-[14px] font-semibold">
+                  {project.name}
+                </span>
+                <span className="block truncate text-[11px] text-white/50">
+                  {[thread.name, project.client].filter(Boolean).join(" · ")}
+                </span>
+              </span>
+              <ChevronDown className="size-4 shrink-0 text-white/60" />
+            </button>
+          }
+        >
+          <DropdownItem icon={<Images className="size-4" />} onClick={() => setPanel("images")}>
+            Imágenes
+          </DropdownItem>
+          <DropdownItem icon={<MessagesSquare className="size-4" />} onClick={() => setPanel("threads")}>
+            Hilos
+          </DropdownItem>
+          <DropdownItem icon={<User className="size-4" />} onClick={() => setPanel("client")}>
+            Cliente
+          </DropdownItem>
+          <DropdownItem icon={<Pencil className="size-4" />} onClick={() => setPanel("rename")}>
+            Renombrar
+          </DropdownItem>
+          <DropdownItem icon={<Palette className="size-4" />} onClick={() => setPanel("brand")}>
+            Identidad de marca
+          </DropdownItem>
+          <DropdownItem icon={<BarChart3 className="size-4" />} onClick={() => setPanel("consumption")}>
+            Consumo
+          </DropdownItem>
+          <DropdownSeparator />
+          <DropdownItem
+            icon={<Download className="size-4" />}
+            onClick={() => downloadText(`${fileSlug(project.name)}-NOA.json`, projectToJson(project), "application/json")}
+          >
+            Exportar JSON (copia editable)
+          </DropdownItem>
+        </Dropdown>
+      </header>
+      {notice && (
+        <p role="status" className="shrink-0 bg-[var(--color-warning-soft)] px-3 py-1 text-[12px] text-[var(--color-warning)]">
+          {notice}
+        </p>
+      )}
+
+      <StudioChatSplit
+        markMode={markMode}
+        canvas={
+          <StudioCanvas
+            assets={project.assets}
+            selection={thread.selection}
+            points={thread.points}
+            markMode={markMode}
+            onToggle={toggle}
+            onAddPoint={mark}
+            onEditPoint={(n) => setPanel({ point: n })}
+            onToggleMarkMode={() => setMarkMode((v) => !v)}
+            onAddImages={pickFiles}
+          />
+        }
+        chat={
+          <StudioChat
+            project={project}
+            thread={thread}
+            plan={plan}
+            busy={busy}
+            onDraft={(draft) => editThread((t) => ({ ...t, draft }))}
+            onSend={() => void send()}
+            onRemoveRef={(id) => editThread((t) => removeReference(t, id))}
+            onEditPoint={(n) => setPanel({ point: n })}
+            onEngine={(engine) => editThread((t) => ({ ...t, engine }))}
+            onDirection={() => setPanel("direction")}
+          />
+        }
+      />
+
+      <input
+        ref={fileInput}
+        type="file"
+        accept={IMAGE_ACCEPT}
+        multiple
+        hidden
+        onChange={(e) => {
+          void addImages(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
+      {panel === "images" && (
+        <ImagesDialog
+          project={project}
+          selection={thread.selection}
+          onToggle={toggle}
+          onRemove={(id) => update((p) => removeAsset(p, id))}
+          onAdd={pickFiles}
+          onClose={closePanel}
+        />
+      )}
+      {panel === "threads" && (
+        <ThreadsDialog
+          threads={project.threads}
+          activeId={thread.id}
+          onClose={closePanel}
+          onOpen={(id) => update((p) => ({ ...p, activeThreadId: id }), { touch: false })}
+          onNew={() =>
+            update((p) => {
+              const next = newThread(`Hilo ${p.threads.length + 1}`, thread.engine);
+              return { ...p, threads: [...p.threads, next], activeThreadId: next.id };
+            })
+          }
+          onRename={(id, name) => editThread((t) => ({ ...t, name }), true, id)}
+        />
+      )}
+      {panel === "client" && (
+        <TextFieldDialog
+          title="Cliente"
+          label="Nombre del cliente"
+          initial={project.client}
+          maxLength={100}
+          onSave={(client) => update((p) => ({ ...p, client }))}
+          onClose={closePanel}
+        />
+      )}
+      {panel === "rename" && (
+        <TextFieldDialog
+          title="Renombrar proyecto"
+          label="Nombre"
+          initial={project.name}
+          maxLength={80}
+          required
+          onSave={(name) => update((p) => ({ ...p, name }))}
+          onClose={closePanel}
+        />
+      )}
+      {panel === "brand" && (
+        <BrandDialog brand={project.brand} onSave={(brand) => update((p) => ({ ...p, brand }))} onClose={closePanel} />
+      )}
+      {panel === "consumption" && (
+        <ConsumptionPanel
+          ledger={ledger}
+          projects={projects}
+          initialProjectId={project.id}
+          onImport={onImportEvents}
+          onClose={closePanel}
+        />
+      )}
+      {panel === "direction" && (
+        <ArtDirectionPanel
+          project={project}
+          thread={thread}
+          onClose={closePanel}
+          onApply={(direction, brand, engine) => {
+            update((p) => updateThread({ ...p, brand }, thread.id, (t) => ({ ...t, direction, engine })));
+            closePanel();
+            toast.success("Dirección guardada en este hilo");
+          }}
+        />
+      )}
+      {point && (
+        <PointDialog
+          key={point.id}
+          point={point}
+          src={project.assets.find((a) => a.id === point.assetId)?.src ?? ""}
+          onClose={closePanel}
+          onSave={(note, tol) =>
+            editThread((t) => ({ ...t, points: t.points.map((p) => (p.id === point.id ? { ...p, note, tol } : p)) }), true)
+          }
+          onRemove={() => editThread((t) => ({ ...t, points: t.points.filter((p) => p.id !== point.id) }), true)}
+        />
+      )}
+    </div>,
+    document.body,
+  );
+}

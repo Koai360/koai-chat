@@ -1,0 +1,704 @@
+/**
+ * NOA 4.4 · Creación de imágenes — tipos y helpers PUROS (sin DOM, sin red).
+ *
+ * El plan de Dirección de arte y el registro de consumo siguen el contrato de
+ * `motor-noa.mjs` / `formato-eventos.json` del prototipo 4.4. Nada aquí llama a un
+ * proveedor: el navegador nunca ve claves ni despacha trabajos facturables.
+ */
+
+export const MAX_REFS = 10;
+export const MAX_POINTS = 10;
+export const GROK_MAX_REFS = 5;
+export const MAX_LEDGER_ROWS = 20_000;
+export const MAX_LEDGER_BYTES = 8 * 1024 * 1024;
+
+/* ------------------------------------------------------------------ motores */
+
+export type EngineId =
+  | "auto"
+  | "gpt-image-2.6-flare"
+  | "gpt-image-2.6-sunburst"
+  | "gemini-nano-banana-3"
+  | "flux-3-image"
+  | "grok-imagine-image-2.0"
+  | "recraft"
+  | "topaz";
+
+export interface EngineInfo {
+  id: EngineId;
+  label: string;
+  hint: string;
+}
+
+export const ENGINES: readonly EngineInfo[] = [
+  { id: "auto", label: "Auto", hint: "NOA elige según la tarea: crear, editar, combinar, zonas, vectorizar o ampliar." },
+  { id: "gpt-image-2.6-flare", label: "GPT Image 2.6 Flare", hint: "Crear desde cero, sin referencias." },
+  { id: "gpt-image-2.6-sunburst", label: "GPT Image 2.6 Sunburst", hint: "Editar con referencias y cambios por zonas marcadas." },
+  { id: "gemini-nano-banana-3", label: "Nano Banana 3", hint: "Combinar varias imágenes en una pieza." },
+  { id: "flux-3-image", label: "FLUX 3", hint: "Catálogo, texturas y ángulos de producto." },
+  { id: "grok-imagine-image-2.0", label: "Grok Imagine 2.0", hint: `Alternativa creativa; hasta ${GROK_MAX_REFS} imágenes.` },
+  { id: "recraft", label: "Recraft", hint: "Vectorizar un archivo (SVG)." },
+  { id: "topaz", label: "Topaz", hint: "Ampliar la resolución de un archivo." },
+];
+
+export const engineLabel = (id: EngineId): string => ENGINES.find((e) => e.id === id)?.label ?? id;
+
+export const isEngineId = (v: unknown): v is EngineId => ENGINES.some((e) => e.id === v);
+
+/* ------------------------------------------------------------------ modelo */
+
+export type StudioZone = "general" | "private";
+
+export const ROLES = [
+  "Base",
+  "Referencia",
+  "Producto",
+  "Color",
+  "Estilo",
+  "Fondo",
+  "Iluminación",
+  "Composición",
+  "Logo",
+] as const;
+export type RefRole = (typeof ROLES)[number];
+
+export interface StudioAsset {
+  id: string;
+  name: string;
+  /** URL remota (galería) o data URL (archivo añadido desde el dispositivo). */
+  src: string;
+  width: number;
+  height: number;
+  /** Posición en el tablero (coordenadas del mundo, px). */
+  x: number;
+  y: number;
+  /** Id en la galería cuando la pieza viene de allí. */
+  sourceId?: string;
+}
+
+export interface StudioPoint {
+  id: string;
+  assetId: string;
+  n: number;
+  /** Coordenadas normalizadas 0..1 respecto a la imagen. */
+  x: number;
+  y: number;
+  note: string;
+  /** Tolerancia de color (10..180). */
+  tol: number;
+}
+
+export interface BrandIdentity {
+  name: string;
+  ink: string;
+  accent: string;
+  paper: string;
+}
+
+export interface OutputSpec {
+  format: "png" | "jpg" | "svg";
+  width: number;
+  height: number;
+  count: number;
+}
+
+export interface ArtDirection {
+  roles: Record<string, RefRole>;
+  keep: string;
+  copy: string;
+  output: OutputSpec;
+}
+
+export interface StudioMessage {
+  id: string;
+  from: "user" | "noa";
+  text: string;
+  at: number;
+  plan?: StudioPlan;
+}
+
+export interface StudioThread {
+  id: string;
+  name: string;
+  messages: StudioMessage[];
+  draft: string;
+  /** Referencias seleccionadas, en orden (@Imagen 1..10). */
+  selection: string[];
+  points: StudioPoint[];
+  engine: EngineId;
+  direction: ArtDirection;
+}
+
+export interface StudioProject {
+  id: string;
+  name: string;
+  client: string;
+  zone: StudioZone;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+  brand: BrandIdentity;
+  assets: StudioAsset[];
+  threads: StudioThread[];
+  activeThreadId: string;
+}
+
+export interface InitialAsset {
+  id: string;
+  url: string;
+  prompt?: string;
+  width?: number | null;
+  height?: number | null;
+  hidden?: boolean;
+}
+
+export const newId = (prefix: string): string =>
+  `${prefix}-${typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
+
+export const emptyBrand = (): BrandIdentity => ({ name: "", ink: "#000c2d", accent: "#d1ff03", paper: "#ffffff" });
+
+export const emptyDirection = (): ArtDirection => ({
+  roles: {},
+  keep: "",
+  copy: "",
+  output: { format: "png", width: 1080, height: 1350, count: 1 },
+});
+
+export const newThread = (name: string, engine: EngineId = "auto"): StudioThread => ({
+  id: newId("h"),
+  name,
+  messages: [],
+  draft: "",
+  selection: [],
+  points: [],
+  engine,
+  direction: emptyDirection(),
+});
+
+export function newProject(name: string, client: string, zone: StudioZone, now: number): StudioProject {
+  const thread = newThread("Hilo 1");
+  return {
+    id: newId("p"),
+    name: name.trim().slice(0, 80) || "Sin título",
+    client: client.trim().slice(0, 100),
+    zone,
+    pinned: false,
+    createdAt: now,
+    updatedAt: now,
+    brand: emptyBrand(),
+    assets: [],
+    threads: [thread],
+    activeThreadId: thread.id,
+  };
+}
+
+export const activeThread = (p: StudioProject): StudioThread =>
+  p.threads.find((t) => t.id === p.activeThreadId) ?? p.threads[0];
+
+export const updateThread = (
+  p: StudioProject,
+  threadId: string,
+  change: (t: StudioThread) => StudioThread,
+): StudioProject => ({ ...p, threads: p.threads.map((t) => (t.id === threadId ? change(t) : t)) });
+
+/* ------------------------------------------------------------------ tablero */
+
+const BOARD_GAP = 40;
+export const BOARD_CARD = 320;
+
+/** Tamaño con el que una pieza se dibuja en el tablero (lado mayor = BOARD_CARD). */
+export function boardSize(a: Pick<StudioAsset, "width" | "height">): { w: number; h: number } {
+  const w = a.width > 0 ? a.width : 1;
+  const h = a.height > 0 ? a.height : 1;
+  const scale = BOARD_CARD / Math.max(w, h);
+  return { w: w * scale, h: h * scale };
+}
+
+/** Celda libre siguiente en una cuadrícula de 3 columnas. */
+export function nextSlot(assets: readonly StudioAsset[]): { x: number; y: number } {
+  const step = BOARD_CARD + BOARD_GAP;
+  const used = new Set(assets.map((a) => `${Math.round(a.x / step)}:${Math.round(a.y / step)}`));
+  for (let i = 0; ; i++) {
+    const col = i % 3;
+    const row = Math.floor(i / 3);
+    if (!used.has(`${col}:${row}`)) return { x: col * step, y: row * step };
+  }
+}
+
+/* ------------------------------------------------------------ referencias */
+
+/** Alterna una referencia. Una pieza con puntos no se quita con un toque. */
+export function toggleSelection(
+  t: StudioThread,
+  assetId: string,
+): { thread: StudioThread; reason?: "full" | "has-points" } {
+  if (t.selection.includes(assetId)) {
+    if (t.points.some((p) => p.assetId === assetId)) return { thread: t, reason: "has-points" };
+    return { thread: { ...t, selection: t.selection.filter((id) => id !== assetId) } };
+  }
+  if (t.selection.length >= MAX_REFS) return { thread: t, reason: "full" };
+  return { thread: { ...t, selection: [...t.selection, assetId] } };
+}
+
+export function removeReference(t: StudioThread, assetId: string): StudioThread {
+  return {
+    ...t,
+    selection: t.selection.filter((id) => id !== assetId),
+    points: t.points.filter((p) => p.assetId !== assetId),
+  };
+}
+
+const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
+
+export const nextPointNumber = (points: readonly StudioPoint[]): number | null => {
+  for (let n = 1; n <= MAX_POINTS; n++) if (!points.some((p) => p.n === n)) return n;
+  return null;
+};
+
+export function addPoint(
+  t: StudioThread,
+  assetId: string,
+  x: number,
+  y: number,
+): { thread: StudioThread; point?: StudioPoint; reason?: "points-full" | "refs-full" } {
+  const n = nextPointNumber(t.points);
+  if (n === null) return { thread: t, reason: "points-full" };
+  const selected = t.selection.includes(assetId);
+  if (!selected && t.selection.length >= MAX_REFS) return { thread: t, reason: "refs-full" };
+  const point: StudioPoint = { id: newId("m"), assetId, n, x: clamp01(x), y: clamp01(y), note: "", tol: 70 };
+  return {
+    point,
+    thread: {
+      ...t,
+      selection: selected ? t.selection : [...t.selection, assetId],
+      points: [...t.points, point],
+    },
+  };
+}
+
+/** Quita una pieza del proyecto y limpia referencias, puntos y roles de todos los hilos. */
+export function removeAsset(p: StudioProject, assetId: string): StudioProject {
+  return {
+    ...p,
+    assets: p.assets.filter((a) => a.id !== assetId),
+    threads: p.threads.map((t) => {
+      const roles = { ...t.direction.roles };
+      delete roles[assetId];
+      return { ...removeReference(t, assetId), direction: { ...t.direction, roles } };
+    }),
+  };
+}
+
+/* ------------------------------------------------------- plan de dirección */
+
+export type StudioTask = "crear" | "editar" | "combinar" | "zonas" | "vectorizar" | "ampliar";
+
+export interface PlanRef {
+  id: string;
+  tag: string;
+  name: string;
+  role: RefRole;
+}
+
+export interface StudioPlan {
+  version: 1;
+  projectId: string;
+  threadId: string;
+  client: string;
+  scope: StudioZone;
+  task: StudioTask;
+  engine: Exclude<EngineId, "auto">;
+  selection: "auto" | "explicit";
+  source: string;
+  refs: PlanRef[];
+  points: { id: string; n: number; x: number; y: number; note: string; tolerance: number }[];
+  brand: BrandIdentity;
+  keep: string;
+  copy: string;
+  output: OutputSpec;
+  qa: string[];
+  errors: string[];
+  warnings: string[];
+  instructions: string;
+  execution: "preview";
+}
+
+const MENTIONS: [EngineId, RegExp][] = [
+  ["auto", /@auto\b/i],
+  ["gemini-nano-banana-3", /@(?:nano\s*banana|nbp)\b/i],
+  ["gpt-image-2.6-flare", /@gpt(?:\s*image)?(?:\s*2\.6)?\s*flare\b/i],
+  ["gpt-image-2.6-sunburst", /@gpt(?:\s*image)?\b/i],
+  ["grok-imagine-image-2.0", /@grok\b/i],
+  ["flux-3-image", /@flux\s*3?\b/i],
+  ["recraft", /@recraft\b/i],
+  ["topaz", /@topaz\b/i],
+];
+
+/** Motor nombrado con @ en el mensaje (gana al selector). Primera mención. */
+export function mentionedEngine(text: string): EngineId | null {
+  let best: { at: number; id: EngineId } | null = null;
+  for (const [id, re] of MENTIONS) {
+    const m = re.exec(text);
+    if (m && (!best || m.index < best.at)) best = { at: m.index, id };
+  }
+  return best?.id ?? null;
+}
+
+function detectTask(text: string, refs: number, points: number): StudioTask {
+  if (points) return "zonas";
+  if (/vectoriz|convertir a svg/i.test(text)) return "vectorizar";
+  if (/ampl[ií]a|upscale|aumenta.*resoluci/i.test(text)) return "ampliar";
+  return refs > 1 ? "combinar" : refs ? "editar" : "crear";
+}
+
+function autoEngine(task: StudioTask, text: string, refs: number): Exclude<EngineId, "auto"> {
+  if (task === "vectorizar") return "recraft";
+  if (task === "ampliar") return "topaz";
+  if (task === "zonas") return "gpt-image-2.6-sunburst";
+  if (refs >= 2) return "gemini-nano-banana-3";
+  if (/cat[aá]logo|textura|[áa]ngulo de producto/i.test(text)) return "flux-3-image";
+  return refs ? "gpt-image-2.6-sunburst" : "gpt-image-2.6-flare";
+}
+
+export function buildPlan(project: StudioProject, thread: StudioThread, text = thread.draft): StudioPlan {
+  const source = text.trim();
+  const byId = new Map(project.assets.map((a) => [a.id, a]));
+  const refIds = thread.selection.filter((id) => byId.has(id));
+  const refs: PlanRef[] = refIds.map((id, i) => ({
+    id,
+    tag: `@Imagen ${i + 1}`,
+    name: byId.get(id)!.name,
+    role: thread.direction.roles[id] ?? (i === 0 ? "Base" : "Referencia"),
+  }));
+  const points = thread.points.map((p) => ({ id: p.assetId, n: p.n, x: p.x, y: p.y, note: p.note, tolerance: p.tol }));
+  const task = detectTask(source, refs.length, points.length);
+  const requested = mentionedEngine(source) ?? thread.engine;
+  const engine = requested === "auto" ? autoEngine(task, source, refs.length) : requested;
+
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  if (!source && !points.some((p) => p.note.trim())) errors.push("Describe qué quieres crear o cambiar.");
+  if (thread.selection.length > MAX_REFS || points.length > MAX_POINTS) errors.push("Divide el trabajo en dos solicitudes.");
+  if (engine === "grok-imagine-image-2.0" && refs.length > GROK_MAX_REFS)
+    errors.push(`Grok acepta hasta ${GROK_MAX_REFS} imágenes. Reduce la selección o cambia el motor.`);
+  if ((task === "vectorizar" || task === "ampliar" || engine === "recraft" || engine === "topaz") && !refs.length)
+    errors.push("Selecciona el archivo que quieres procesar.");
+  if (project.zone === "private") errors.push("Los proyectos privados no se envían a proveedores externos.");
+  if (points.some((p) => !refIds.includes(p.id))) errors.push("Hay un punto sin imagen de origen.");
+  for (const m of source.matchAll(/@imagen\s*(\d+)/gi))
+    if (!refs[Number(m[1]) - 1]) errors.push(`Falta la referencia ${m[0]}.`);
+  if (points.length && !engine.startsWith("gpt-image"))
+    warnings.push("La edición por zonas con máscara solo tiene adaptador para GPT Image.");
+
+  const brand = project.brand;
+  const output = thread.direction.output;
+  const copy = thread.direction.copy.trim();
+  const keep =
+    thread.direction.keep.trim() ||
+    "Conservar los elementos no solicitados, las proporciones y la identidad del producto. No redibujar logotipos ni inventar texto.";
+  const qa = ["Revisar el encuadre y las medidas de salida", "Comparar producto, colores y logotipo con los originales"];
+  if (copy) qa.push("Verificar letra por letra el texto aprobado y aplicarlo como capa final.");
+  if (points.length) qa.push("Comparar las regiones no marcadas con la base y verificar cada cambio solicitado.");
+
+  const instructions = [
+    source,
+    ...refs.map((r) => `${r.tag} · ${r.role} · ${r.name}`),
+    ...points.map(
+      (p) =>
+        `Punto ${p.n} en ${refs.find((r) => r.id === p.id)?.tag ?? "?"} (${(p.x * 100).toFixed(2)}%, ${(p.y * 100).toFixed(2)}%) · ${p.note || "Seguir la solicitud"}`,
+    ),
+    keep,
+    copy ? `Texto exacto en capa separada · ${copy}` : "",
+    brand.name ? `Marca · ${brand.name} · ${[brand.ink, brand.accent, brand.paper].filter(Boolean).join(" · ")}` : "",
+    `Salida · ${output.width} × ${output.height} px · ${output.format.toUpperCase()} · ${output.count} variante(s)`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return {
+    version: 1,
+    projectId: project.id,
+    threadId: thread.id,
+    client: project.client,
+    scope: project.zone,
+    task,
+    engine,
+    selection: requested === "auto" ? "auto" : "explicit",
+    source,
+    refs,
+    points,
+    brand,
+    keep,
+    copy,
+    output,
+    qa,
+    errors,
+    warnings,
+    instructions,
+    execution: "preview",
+  };
+}
+
+/* ------------------------------------------------------------- proyectos */
+
+/** Fijados primero; dentro de cada grupo, actividad más reciente. */
+export function filterProjects(projects: readonly StudioProject[], query: string): StudioProject[] {
+  const q = query.trim().toLocaleLowerCase("es");
+  const match = (p: StudioProject) =>
+    !q ||
+    [p.name, ...p.threads.map((t) => t.name), ...p.threads.map((t) => t.messages.at(-1)?.text ?? "")].some((s) =>
+      s.toLocaleLowerCase("es").includes(q),
+    );
+  return projects
+    .filter(match)
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
+}
+
+/** Copia editable en JSON. No incluye el registro de cobros. */
+export const projectToJson = (p: StudioProject): string =>
+  JSON.stringify({ format: "noa-studio-project", version: 1, project: p }, null, 2);
+
+export const fileSlug = (name: string): string =>
+  name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60) || "proyecto";
+
+/* ---------------------------------------------------------------- consumo */
+
+export type ChargeStatus = "confirmed" | "estimated" | "pending";
+
+/** Evento de consumo: mismas claves que `formato-eventos.json`. */
+export interface ChargeEvent {
+  provider: string;
+  model: string;
+  project_id: string;
+  client: string;
+  asset_id: string;
+  request_id: string;
+  event_id: string;
+  occurred_at: string;
+  status: ChargeStatus;
+  operation: string;
+  currency: "USD";
+  cost_usd: number | null;
+}
+
+const RANK: Record<ChargeStatus, number> = { pending: 0, estimated: 1, confirmed: 2 };
+const ISO_ZONED = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(Z|[+-]\d\d:\d\d)$/;
+
+const monthFormat = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+});
+
+/** Mes de facturación `AAAA-MM` en America/New_York. */
+export function billingMonth(value: string | number): string {
+  const t = new Date(value);
+  if (!Number.isFinite(t.getTime())) throw new Error("Fecha de consumo no válida.");
+  const parts = monthFormat.formatToParts(t);
+  const part = (type: string) => parts.find((x) => x.type === type)!.value;
+  return `${part("year")}-${part("month")}`;
+}
+
+export function parseCharge(raw: unknown): ChargeEvent {
+  if (!raw || typeof raw !== "object") throw new Error("Cada movimiento debe ser un objeto.");
+  const r = raw as Record<string, unknown>;
+  const text = (key: string): string => {
+    const v = r[key];
+    if (typeof v !== "string" || !v.trim() || v.length > 180)
+      throw new Error(`Falta el campo ${key} o tiene un formato incorrecto.`);
+    return v;
+  };
+  const event_id = text("event_id");
+  const request_id = text("request_id");
+  const project_id = text("project_id");
+  const provider = text("provider");
+  const model = text("model");
+  const occurred_at = text("occurred_at");
+  const status = text("status") as ChargeStatus;
+  if (r.currency !== "USD" || !Object.hasOwn(RANK, status) || !ISO_ZONED.test(occurred_at))
+    throw new Error("Revisa moneda, estado y fecha ISO con zona horaria.");
+  const [yy, mm, dd] = occurred_at.slice(0, 10).split("-").map(Number);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > new Date(Date.UTC(yy, mm, 0)).getUTCDate())
+    throw new Error("Día fuera de rango.");
+  if (!Number.isFinite(Date.parse(occurred_at))) throw new Error("Fecha de consumo no válida.");
+  const cost = r.cost_usd ?? null;
+  if (status === "pending" && cost !== null) throw new Error("Un importe pendiente debe ir sin monto.");
+  if (status !== "pending" && (typeof cost !== "number" || !Number.isFinite(cost) || Math.abs(cost) > 900_000))
+    throw new Error("Importe en USD no válido.");
+  return {
+    provider,
+    model,
+    project_id,
+    client: String(r.client ?? "").slice(0, 100),
+    asset_id: String(r.asset_id ?? "").slice(0, 120),
+    request_id,
+    event_id,
+    occurred_at,
+    status,
+    operation: String(r.operation || "imagen").slice(0, 100),
+    currency: "USD",
+    cost_usd: cost as number | null,
+  };
+}
+
+/**
+ * Une por `(provider, event_id)` conservando el estado más definitivo.
+ * Lanza (y no devuelve nada a medias) si el lote es inválido o contradictorio.
+ */
+export function mergeCharges(prev: readonly ChargeEvent[], added: unknown): ChargeEvent[] {
+  if (!Array.isArray(added) || added.length > MAX_LEDGER_ROWS)
+    throw new Error("Usa una lista de hasta 20 000 movimientos.");
+  const items = new Map<string, ChargeEvent>();
+  for (const raw of [...prev, ...added]) {
+    const row = parseCharge(raw);
+    const key = JSON.stringify([row.provider, row.event_id]);
+    const old = items.get(key);
+    if (old) {
+      const same =
+        old.request_id === row.request_id &&
+        old.project_id === row.project_id &&
+        old.asset_id === row.asset_id &&
+        old.model === row.model &&
+        billingMonth(old.occurred_at) === billingMonth(row.occurred_at);
+      if (!same) throw new Error("El mismo movimiento está vinculado a dos trabajos.");
+      if (old.status === "confirmed" && row.status === "confirmed" && old.cost_usd !== row.cost_usd)
+        throw new Error("Hay un importe confirmado en conflicto. Registra un ajuste con otro ID.");
+    }
+    if (!old || RANK[row.status] >= RANK[old.status]) items.set(key, row);
+  }
+  return [...items.values()];
+}
+
+/** Lee un archivo de eventos (lista u objeto con `events`) y lo une al registro. */
+export function importCharges(prev: readonly ChargeEvent[], fileText: string, bytes: number): ChargeEvent[] {
+  if (bytes > MAX_LEDGER_BYTES) throw new Error("El archivo supera los 8 MB.");
+  let data: unknown;
+  try {
+    data = JSON.parse(fileText.replace(/^\ufeff/, ""));
+  } catch {
+    throw new Error("El archivo no es un JSON válido.");
+  }
+  const list = Array.isArray(data) ? data : (data as { events?: unknown } | null)?.events;
+  if (!Array.isArray(list) || list.length > MAX_LEDGER_ROWS)
+    throw new Error("Usa una lista de hasta 20 000 movimientos.");
+  const merged = mergeCharges(prev, list);
+  if (merged.length > MAX_LEDGER_ROWS) throw new Error("El registro superaría los 20 000 movimientos.");
+  return merged;
+}
+
+/** Escala entera (1e10) para sumar sin errores de coma flotante. */
+const SCALE = 10_000_000_000;
+
+export function sumUsd(rows: readonly ChargeEvent[], status: "confirmed" | "estimated"): number {
+  let total = 0n;
+  for (const r of rows) if (r.status === status) total += BigInt(Math.round((r.cost_usd ?? 0) * SCALE));
+  return Number(total) / SCALE;
+}
+
+export interface ChargeTotals {
+  confirmed: number;
+  estimated: number;
+  /** Cantidad de movimientos sin importe. */
+  pending: number;
+  requests: number;
+}
+
+export const chargeTotals = (rows: readonly ChargeEvent[]): ChargeTotals => ({
+  confirmed: sumUsd(rows, "confirmed"),
+  estimated: sumUsd(rows, "estimated"),
+  pending: rows.filter((r) => r.status === "pending").length,
+  requests: new Set(rows.map((r) => JSON.stringify([r.provider, r.request_id]))).size,
+});
+
+export type ChargeGroup = "model" | "client" | "project" | "month";
+
+export function groupCharges(
+  rows: readonly ChargeEvent[],
+  by: ChargeGroup,
+): { key: string; totals: ChargeTotals }[] {
+  const groups = new Map<string, ChargeEvent[]>();
+  for (const r of rows) {
+    const key =
+      by === "client"
+        ? r.client || "Sin cliente"
+        : by === "project"
+          ? r.project_id
+          : by === "month"
+            ? billingMonth(r.occurred_at)
+            : `${r.provider} · ${r.model}`;
+    const list = groups.get(key);
+    if (list) list.push(r);
+    else groups.set(key, [r]);
+  }
+  return [...groups]
+    .map(([key, list]) => ({ key, totals: chargeTotals(list) }))
+    .sort((a, b) => b.totals.confirmed - a.totals.confirmed || a.key.localeCompare(b.key, "es"));
+}
+
+export const formatUsd = (n: number): string =>
+  new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 10,
+  }).format(n);
+
+export const chargesToJson = (rows: readonly ChargeEvent[]): string => JSON.stringify({ events: rows }, null, 2);
+
+const CSV_COLUMNS = [
+  "provider",
+  "model",
+  "project_id",
+  "client",
+  "asset_id",
+  "request_id",
+  "event_id",
+  "occurred_at",
+  "status",
+  "operation",
+  "currency",
+  "cost_usd",
+] as const;
+
+/** CSV para revisión. Las celdas de texto que una hoja leería como fórmula van con apóstrofo. */
+export function chargesToCsv(rows: readonly ChargeEvent[]): string {
+  const cell = (v: string | number | null): string => {
+    if (v === null) return "";
+    if (typeof v === "number") return String(v);
+    const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+    return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  return [CSV_COLUMNS.join(","), ...rows.map((r) => CSV_COLUMNS.map((c) => cell(r[c])).join(","))].join("\r\n");
+}
+
+/** Datos FICTICIOS para "Ver ejemplo". Nunca se guardan en el registro real. */
+export function sampleCharges(now: number): ChargeEvent[] {
+  const occurred_at = `${billingMonth(now)}-08T15:00:00Z`;
+  const rows: [string, string, string, string, ChargeStatus, number | null][] = [
+    ["ejemplo-producto-a", "Taller ficticio", "OpenAI", "gpt-image-2.6-flare", "confirmed", 0.0625],
+    ["ejemplo-producto-a", "Taller ficticio", "Google", "gemini-nano-banana-3", "confirmed", 0.045],
+    ["ejemplo-anuncios", "Taller ficticio", "xAI", "grok-imagine-image-2.0", "estimated", 0.051],
+    ["ejemplo-campana-b", "Café ficticio", "BFL", "flux-3-image", "pending", null],
+    ["ejemplo-campana-b", "Café ficticio", "OpenAI", "gpt-image-2.6-sunburst", "confirmed", 0.071],
+  ];
+  return rows.map(([project_id, client, provider, model, status, cost_usd], i) => ({
+    provider,
+    model,
+    project_id,
+    client,
+    asset_id: `ejemplo-pieza-${i + 1}`,
+    request_id: `ejemplo-solicitud-${i + 1}`,
+    event_id: `ejemplo-movimiento-${i + 1}`,
+    occurred_at,
+    status,
+    operation: "crear",
+    currency: "USD",
+    cost_usd,
+  }));
+}

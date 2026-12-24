@@ -91,7 +91,7 @@ export function StudioChatSplit({ chat, canvas, markMode }: { chat: ReactNode; c
         style={
           wide
             ? { width: `${ratio.wide * 100}%`, minWidth: 280 }
-            : { height: `${ratio.narrow * 100}%`, minHeight: 190 }
+            : { height: `${ratio.narrow * 100}%`, minHeight: 200 }
         }
       >
         {chat}

@@ -8,7 +8,7 @@ import {
   billingMonth,
   chargeTotals,
   chargesToCsv,
-  chargesToJson,
+  chargesToJsonFiles,
   formatUsd,
   groupCharges,
   sampleCharges,
@@ -163,7 +163,11 @@ export function ConsumptionPanel({
             size="sm"
             disabled={showSample || !visible.length}
             leadingIcon={<Download className="size-4" />}
-            onClick={() => void downloadText("noa-consumo.json", chargesToJson(visible), "application/json")}
+            onClick={async () => {
+              const files = chargesToJsonFiles(visible);
+              for (const [i, text] of files.entries())
+                await downloadText(files.length > 1 ? `noa-consumo-${i + 1}.json` : "noa-consumo.json", text, "application/json");
+            }}
           >
             JSON
           </Button>

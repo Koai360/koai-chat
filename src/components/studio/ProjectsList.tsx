@@ -8,9 +8,18 @@ import { filterProjects, type StudioProject } from "@/lib/noa44StudioTypes";
 import { FIELD, LABEL } from "./fieldStyles";
 
 /** Búsqueda y posición de la visita: se recuperan al volver (solo en memoria de la sesión). */
-const lastView = { query: "", scroll: 0 };
+const views = new Map<string, { query: string; scroll: number }>();
+
+function viewFor(key: string) {
+  let view = views.get(key);
+  if (!view) views.set(key, (view = { query: "", scroll: 0 }));
+  return view;
+}
+
+const keepView = (key: string, patch: Partial<{ query: string; scroll: number }>) => Object.assign(viewFor(key), patch);
 
 export function ProjectsList({
+  viewKey,
   projects,
   ready,
   onOpen,
@@ -20,6 +29,8 @@ export function ProjectsList({
   onOpenGallery,
   onOpenConsumption,
 }: {
+  /** Cuenta: la búsqueda de una no aparece en otra. */
+  viewKey: string;
   projects: StudioProject[];
   ready: boolean;
   onOpen: (id: string) => void;
@@ -29,6 +40,7 @@ export function ProjectsList({
   onOpenGallery: () => void;
   onOpenConsumption: () => void;
 }) {
+  const lastView = viewFor(viewKey);
   const [query, setQuery] = useState(lastView.query);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
@@ -38,7 +50,7 @@ export function ProjectsList({
 
   useLayoutEffect(() => {
     if (ready && scroller.current) scroller.current.scrollTop = lastView.scroll;
-  }, [ready]);
+  }, [ready, lastView]);
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
@@ -52,7 +64,7 @@ export function ProjectsList({
   return (
     <div
       ref={scroller}
-      onScroll={(e) => (lastView.scroll = e.currentTarget.scrollTop)}
+      onScroll={(e) => keepView(viewKey, { scroll: e.currentTarget.scrollTop })}
       className="h-full overflow-y-auto overscroll-contain"
     >
       <div className="mx-auto w-full max-w-[1180px] px-3 sm:px-6 py-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
@@ -73,7 +85,7 @@ export function ProjectsList({
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
-                lastView.query = e.target.value;
+                keepView(viewKey, { query: e.target.value });
               }}
               placeholder="Buscar proyecto, hilo o mensaje"
               aria-label="Buscar proyectos"

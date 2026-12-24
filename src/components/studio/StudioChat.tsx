@@ -84,7 +84,9 @@ export function StudioChat({
         <div ref={end} />
       </div>
 
-      <div className="shrink-0 space-y-2 border-t border-[var(--color-border)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      <div className="flex min-h-0 flex-col gap-2 border-t border-[var(--color-border)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        {/* Lo variable se desplaza; el campo y el botón de enviar quedan siempre visibles. */}
+        <div className="min-h-0 space-y-2 overflow-y-auto empty:hidden">
         {thread.selection.length > 0 && (
           <ul aria-label="Referencias" className="flex gap-1.5 overflow-x-auto">
             {thread.selection.map((id, i) => {
@@ -142,6 +144,7 @@ export function StudioChat({
           </p>
         )}
 
+        </div>
         <textarea
           value={thread.draft}
           onChange={(e) => onDraft(e.target.value)}
@@ -155,9 +158,9 @@ export function StudioChat({
           maxLength={4000}
           placeholder="Describe qué crear o cambiar. Ej. Usa el color de @Imagen 2"
           aria-label="Instrucciones para la imagen"
-          className={TEXTAREA}
+          className={`${TEXTAREA} shrink-0`}
         />
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <StudioEnginePicker value={thread.engine} resolved={plan.engine} onChange={onEngine} />
           <Button
             type="button"

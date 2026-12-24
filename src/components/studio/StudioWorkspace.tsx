@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { ArrowLeft, BarChart3, ChevronDown, Download, Images, MessagesSquare, Palette, Pencil, User } from "lucide-react";
+import { Dialog } from "radix-ui";
 import { toast } from "sonner";
 import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
 import { IconButton } from "@/components/ui/IconButton";
@@ -37,6 +37,18 @@ import { useBackLayer } from "./useBackLayer";
 
 const inFlight = new Set<string>();
 
+/** Imagen que acompaña a la solicitud, en el orden de `plan.refs`. */
+export interface PlanInput {
+  id: string;
+  tag: string;
+  /** Id en la galería, si vino de allí. */
+  sourceId?: string;
+  /** URL remota o data URL con los bytes. */
+  src: string;
+}
+
+export type SubmitPlan = (plan: StudioPlan, inputs: PlanInput[]) => Promise<string | void>;
+
 type Panel = "images" | "threads" | "client" | "rename" | "brand" | "consumption" | "direction" | { point: number } | null;
 
 export type ProjectUpdater = (change: (p: StudioProject) => StudioProject, options?: { touch?: boolean }) => void;
@@ -49,6 +61,7 @@ export function StudioWorkspace({
   update,
   onImportEvents,
   onSubmitPlan,
+  saveNow,
   notice,
   onClose,
 }: {
@@ -57,7 +70,9 @@ export function StudioWorkspace({
   ledger: ChargeEvent[];
   update: ProjectUpdater;
   onImportEvents: (text: string, bytes: number) => Promise<ChargeEvent[]>;
-  onSubmitPlan?: (plan: StudioPlan) => Promise<string | void>;
+  onSubmitPlan?: SubmitPlan;
+  /** Guardado inmediato; ausente si no hay almacenamiento persistente. */
+  saveNow?: () => Promise<"saved" | "conflict" | "failed">;
   /** Aviso de almacenamiento (sin persistencia, privado…). */
   notice: string | null;
   onClose: () => void;
@@ -82,7 +97,6 @@ export function StudioWorkspace({
       const el = e.target as HTMLElement;
       if (el.closest("input, textarea, select, [contenteditable], [role=dialog]:not([data-studio-workspace])")) return;
       if (e.key.toLowerCase() === "m") setMarkMode((v) => !v);
-      else if (e.key === "Escape") setMarkMode(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -146,11 +160,21 @@ export function StudioWorkspace({
       return;
     }
     const sentPoints = new Set(thread.points.map((p) => p.id));
+    const assets = new Map(project.assets.map((a) => [a.id, a]));
+    const inputs: PlanInput[] = request.refs.map((r) => {
+      const asset = assets.get(r.id)!;
+      return { id: r.id, tag: r.tag, sourceId: asset.sourceId, src: asset.src };
+    });
     sending.current = true;
     inFlight.add(requestId);
     editThread((t) => ({ ...t, pending: requestId }), true, threadId);
     try {
-      const reply = await onSubmitPlan(request);
+      // La llave queda escrita ANTES de enviar: si la pestaña muere, se sabe que hubo un envío.
+      if (saveNow && (await saveNow()) !== "saved") {
+        append({ from: "noa", text: "No se envió: no se pudo guardar la solicitud. Revisa el aviso y vuelve a intentarlo." });
+        return;
+      }
+      const reply = await onSubmitPlan(request, inputs);
       append({ from: "noa", text: reply || "Solicitud enviada." });
       // Solo los puntos enviados: los marcados mientras se esperaba se quedan.
       editThread((t) => ({ ...t, points: t.points.filter((p) => !sentPoints.has(p.id)) }), false, threadId);
@@ -168,15 +192,22 @@ export function StudioWorkspace({
   const closePanel = () => setPanel(null);
   const pickFiles = () => fileInput.current?.click();
 
-  return createPortal(
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Lienzo de ${project.name}`}
-      data-studio-workspace
-      className="fixed inset-x-0 top-0 z-40 flex flex-col bg-[var(--color-bg)] text-white"
-      style={{ height: "var(--vvh, 100dvh)", transform: "translateY(var(--vv-shift, 0px))" }}
-    >
+  return (
+    <Dialog.Root open>
+      <Dialog.Portal>
+        <Dialog.Content
+          aria-describedby={undefined}
+          data-studio-workspace
+          // Se cierra solo con "Volver" o "atrás"; un toque en un aviso no lo cierra.
+          onInteractOutside={(e) => e.preventDefault()}
+          onEscapeKeyDown={(e) => {
+            e.preventDefault();
+            setMarkMode(false);
+          }}
+          className="fixed inset-x-0 top-0 z-40 flex flex-col bg-[var(--color-bg)] text-white outline-none"
+          style={{ height: "var(--vvh, 100dvh)", transform: "translateY(var(--vv-shift, 0px))" }}
+        >
+          <Dialog.Title className="sr-only">Lienzo de {project.name}</Dialog.Title>
       <header className="flex shrink-0 items-center gap-1 border-b border-[var(--color-border-hi)] bg-[var(--color-bg-elevated)] px-2 pb-1.5 pt-[max(0.375rem,env(safe-area-inset-top))]">
         <IconButton label="Volver" icon={<ArrowLeft className="size-5" />} onClick={close} />
         <Dropdown
@@ -359,7 +390,8 @@ export function StudioWorkspace({
           onRemove={() => editThread((t) => ({ ...t, points: t.points.filter((p) => p.id !== point.id) }), true)}
         />
       )}
-    </div>,
-    document.body,
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

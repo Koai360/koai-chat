@@ -46,6 +46,8 @@ interface SaveResult {
 
 interface Backend {
   persistent: boolean;
+  /** Recibe lo guardado en el respaldo de memoria, sin pisar lo de otra pestaña. */
+  adopt?(p: StudioProject): Promise<void>;
   loadProjects(): Promise<StudioProject[]>;
   saveProject(p: StudioProject, seen: Seen): Promise<SaveResult | null>;
   loadLedger(): Promise<ChargeEvent[]>;
@@ -108,6 +110,14 @@ function idbBackend(db: IDBDatabase): Backend {
 
   return {
     persistent: true,
+    adopt: async (p) => {
+      const tx = db.transaction([PROJECTS, IMAGES], "readwrite");
+      const finished = done(tx);
+      const read = tx.objectStore(PROJECTS).get(p.id) as IDBRequest<StudioProject | undefined>;
+      // Conserva la marca que la página ya conoce para que el siguiente guardado no choque.
+      read.onsuccess = () => put(tx, !read.result || read.result.rev === p.rev ? p : copyOf(p));
+      await finished;
+    },
     // Lee proyectos e imágenes y, de paso, borra las imágenes que ya no usa ningún proyecto.
     loadProjects: async () => {
       const tx = db.transaction([PROJECTS, IMAGES], "readwrite");
@@ -193,6 +203,27 @@ function idbBackend(db: IDBDatabase): Backend {
 }
 
 const backends = new Map<string, Promise<Backend>>();
+/** UN respaldo por cuenta: lo guardado ahí no desaparece al cambiar de página. */
+const fallbacks = new Map<string, Backend>();
+
+function fallbackFor(ownerKey: string): Backend {
+  let fallback = fallbacks.get(ownerKey);
+  if (!fallback) fallbacks.set(ownerKey, (fallback = memoryBackend()));
+  return fallback;
+}
+
+/** IndexedDB volvió: se le pasa lo que quedó en memoria. Si falla, el respaldo se conserva. */
+async function drain(ownerKey: string, target: Backend): Promise<void> {
+  const fallback = fallbacks.get(ownerKey);
+  if (!fallback) return;
+  for (const p of await fallback.loadProjects()) await target.adopt?.(p);
+  const events = await fallback.loadLedger();
+  if (events.length) {
+    const text = JSON.stringify(events);
+    await target.importLedger(text, text.length);
+  }
+  fallbacks.delete(ownerKey);
+}
 
 function openBackend(ownerKey: string): Promise<Backend> {
   let backend = backends.get(ownerKey);
@@ -220,17 +251,21 @@ function openBackend(ownerKey: string): Promise<Backend> {
             db.close();
             backends.delete(ownerKey);
           };
-          finish(idbBackend(db));
+          const backend = idbBackend(db);
+          drain(ownerKey, backend).then(
+            () => finish(backend),
+            () => finish(backend),
+          );
         };
-        open.onerror = () => finish(memoryBackend());
+        open.onerror = () => finish(fallbackFor(ownerKey));
         // Base trabada: no dejar la página cargando, y NO recordar este respaldo (se reintenta).
         setTimeout(() => {
           if (settled) return;
           backends.delete(ownerKey);
-          finish(memoryBackend());
+          finish(fallbackFor(ownerKey));
         }, OPEN_TIMEOUT);
       } catch {
-        finish(memoryBackend());
+        finish(fallbackFor(ownerKey));
       }
     });
     backends.set(ownerKey, backend);
@@ -250,7 +285,9 @@ async function withBackend<T>(ownerKey: string, run: (b: Backend) => Promise<T>)
 }
 
 /** Montar con `key={ownerKey}`: el estado no se comparte entre cuentas. */
-export function useStudioData(ownerKey: string, onConflict: (copyName: string) => void) {
+export type SaveOutcome = "saved" | "conflict" | "failed";
+
+export function useStudioData(ownerKey: string, onConflict: (originalId: string, copy: StudioProject) => void) {
   const [projects, setProjects] = useState<StudioProject[]>([]);
   const [ledger, setLedger] = useState<ChargeEvent[]>([]);
   const [ready, setReady] = useState(false);
@@ -266,35 +303,60 @@ export function useStudioData(ownerKey: string, onConflict: (copyName: string) =
     onConflictRef.current = onConflict;
   }, [onConflict]);
 
+  const save = useCallback(
+    async (p: StudioProject): Promise<SaveOutcome> => {
+      const id = p.id;
+      try {
+        const clash = await withBackend(ownerKey, (b) => b.saveProject(p, seenRef.current));
+        failedRef.current.delete(id);
+        setStorageError(failedRef.current.size > 0);
+        if (!clash) return "saved";
+        remember(seenRef.current, clash.disk);
+        // Lo que se haya tecleado desde el guardado también va a la copia.
+        const current = projectsRef.current.find((x) => x.id === id) ?? p;
+        const copy = { ...current, id: clash.copy.id, name: clash.copy.name, rev: clash.copy.rev };
+        dirtyRef.current.delete(id);
+        dirtyRef.current.add(copy.id);
+        setProjects((prev) => [...prev.map((x) => (x.id === id ? clash.disk : x)), copy]);
+        onConflictRef.current(id, copy);
+        return "conflict";
+      } catch {
+        dirtyRef.current.add(id);
+        failedRef.current.add(id);
+        setStorageError(true);
+        return "failed";
+      }
+    },
+    [ownerKey],
+  );
+
   const flush = useCallback(() => {
     if (!readyRef.current) return;
     const ids = [...dirtyRef.current];
     dirtyRef.current.clear();
     for (const id of ids) {
       const p = projectsRef.current.find((x) => x.id === id);
-      if (!p || p.zone === "private") continue;
-      withBackend(ownerKey, (b) => b.saveProject(p, seenRef.current)).then(
-        (clash) => {
-          failedRef.current.delete(id);
-          setStorageError(failedRef.current.size > 0);
-          if (!clash) return;
-          remember(seenRef.current, clash.disk);
-          // Lo que se haya tecleado desde el guardado también va a la copia.
-          const current = projectsRef.current.find((x) => x.id === id) ?? p;
-          const copy = { ...current, id: clash.copy.id, name: clash.copy.name, rev: clash.copy.rev };
-          dirtyRef.current.delete(id);
-          dirtyRef.current.add(copy.id);
-          setProjects((prev) => [...prev.map((x) => (x.id === id ? clash.disk : x)), copy]);
-          onConflictRef.current(copy.name);
-        },
-        () => {
-          dirtyRef.current.add(id);
-          failedRef.current.add(id);
-          setStorageError(true);
-        },
-      );
+      if (p && p.zone !== "private") void save(p);
     }
-  }, [ownerKey]);
+  }, [save]);
+
+  /** Guarda YA el estado que incluye los cambios recién pedidos (antes de un envío facturable). */
+  const saveNow = useCallback(
+    async (id: string): Promise<SaveOutcome> => {
+      const latest = await new Promise<StudioProject[]>((resolve) =>
+        setProjects((prev) => {
+          resolve(prev);
+          return prev;
+        }),
+      );
+      projectsRef.current = latest;
+      const p = latest.find((x) => x.id === id);
+      if (!p || p.zone === "private") return "failed";
+      dirtyRef.current.delete(id);
+      return save(p);
+    },
+    [save],
+  );
 
   /** Relee el disco: trae lo de otras pestañas sin tocar lo que aquí está sin guardar. */
   const reload = useCallback(async () => {
@@ -387,5 +449,16 @@ export function useStudioData(ownerKey: string, onConflict: (copyName: string) =
     [ownerKey],
   );
 
-  return { projects, ledger, ready, persistent, storageError, addProject, updateProject, purgePrivate, importEvents };
+  return {
+    projects,
+    ledger,
+    ready,
+    persistent,
+    storageError,
+    addProject,
+    updateProject,
+    saveNow,
+    purgePrivate,
+    importEvents,
+  };
 }

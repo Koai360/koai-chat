@@ -346,14 +346,16 @@ const MENTIONS: [EngineId, RegExp][] = [
 ];
 
 /** Motor nombrado con @ en el mensaje (gana al selector). Primera mención. */
-export function mentionedEngine(text: string): EngineId | null {
-  let best: { at: number; id: EngineId } | null = null;
+function firstMention(text: string): { id: EngineId; word: string } | null {
+  let best: { at: number; id: EngineId; word: string } | null = null;
   for (const [id, re] of MENTIONS) {
     const m = re.exec(text);
-    if (m && (!best || m.index < best.at)) best = { at: m.index, id };
+    if (m && (!best || m.index < best.at)) best = { at: m.index, id, word: m[0] };
   }
-  return best?.id ?? null;
+  return best;
 }
+
+export const mentionedEngine = (text: string): EngineId | null => firstMention(text)?.id ?? null;
 
 function detectTask(text: string, refs: number, points: number): StudioTask {
   if (points) return "zonas";
@@ -389,12 +391,14 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
   }));
   const points = thread.points.map((p) => ({ id: p.assetId, n: p.n, x: p.x, y: p.y, note: p.note, tolerance: p.tol }));
   const task = detectTask(source, refs.length, points.length);
-  const requested = mentionedEngine(source) ?? thread.engine;
-  const bareGpt = /@gpt(?:\s*image)?\b/i.test(source) && !/flare|sunburst/i.test(source);
+  const mention = firstMention(source);
+  const requested = mention?.id ?? thread.engine;
+  // "@gpt" a secas (según la mención que ganó, no el resto del texto).
+  const bareGpt = mention !== null && /^@gpt(?:\s*image)?$/i.test(mention.word);
   const engine =
     requested === "auto"
       ? autoEngine(task, source, refs.length)
-      : bareGpt && requested === "gpt-image-2.6-sunburst" && !refs.length && !points.length
+      : bareGpt && !refs.length && !points.length
         ? "gpt-image-2.6-flare"
         : requested;
 
@@ -597,7 +601,14 @@ export function mergeCharges(prev: readonly ChargeEvent[], added: unknown): Char
       if (old.status === "confirmed" && row.status === "confirmed" && old.cost_usd !== row.cost_usd)
         throw new Error("Hay un importe confirmado en conflicto. Registra un ajuste con otro ID.");
     }
-    if (!old || RANK[row.status] >= RANK[old.status]) items.set(key, row);
+    if (!old || RANK[row.status] >= RANK[old.status]) {
+      // Una conciliación que omite cliente u operación no borra lo que ya se sabía.
+      const given = raw as Partial<ChargeEvent>;
+      items.set(
+        key,
+        old ? { ...row, client: row.client || old.client, operation: given.operation ? row.operation : old.operation } : row,
+      );
+    }
   }
   return [...items.values()];
 }
@@ -676,7 +687,13 @@ export const formatUsd = (n: number): string =>
     maximumFractionDigits: 10,
   }).format(n);
 
-export const chargesToJson = (rows: readonly ChargeEvent[]): string => JSON.stringify({ events: rows }, null, 2);
+/** JSON compacto, partido si hace falta para que cada archivo se pueda volver a importar. */
+export function chargesToJsonFiles(rows: readonly ChargeEvent[]): string[] {
+  const text = JSON.stringify({ events: rows });
+  if (rows.length < 2 || new TextEncoder().encode(text).length <= MAX_LEDGER_BYTES) return [text];
+  const half = Math.ceil(rows.length / 2);
+  return [...chargesToJsonFiles(rows.slice(0, half)), ...chargesToJsonFiles(rows.slice(half))];
+}
 
 const CSV_COLUMNS = [
   "provider",

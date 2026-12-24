@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ConsumptionPanel } from "@/components/studio/ConsumptionPanel";
 import { ProjectsList } from "@/components/studio/ProjectsList";
-import { StudioWorkspace } from "@/components/studio/StudioWorkspace";
+import { StudioWorkspace, type SubmitPlan } from "@/components/studio/StudioWorkspace";
 import { measureImage } from "@/components/studio/studioFiles";
 import { useStudioData } from "@/components/studio/studioStore";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
@@ -13,7 +13,6 @@ import {
   newThread,
   nextSlot,
   type InitialAsset,
-  type StudioPlan,
   type StudioProject,
   type StudioZone,
 } from "@/lib/noa44StudioTypes";
@@ -29,11 +28,8 @@ export interface ImageStudioPageProps {
   onBack?: () => void;
   onOpenGallery?: () => void;
   /** Conector a `/api/noa44/orders`. Sin él, la solicitud queda en vista previa. */
-  onSubmitPlan?: (plan: StudioPlan) => Promise<string | void>;
+  onSubmitPlan?: SubmitPlan;
 }
-
-const onConflict = (copyName: string) =>
-  toast.warning(`Este proyecto cambió en otra pestaña. Tus cambios quedaron en «${copyName}».`);
 
 /**
  * Coloca la pieza en su proyecto de origen (o en uno nuevo de su mismo espacio) y deja
@@ -82,10 +78,25 @@ function Studio({
   onOpenGallery,
   onSubmitPlan,
 }: ImageStudioPageProps) {
-  const { projects, ledger, ready, persistent, storageError, addProject, updateProject, purgePrivate, importEvents } =
-    useStudioData(ownerKey, onConflict);
-  const { isUnlocked } = usePrivateMode();
   const [openId, setOpenId] = useState<string | null>(null);
+  // Si otra pestaña cambió el proyecto abierto, se sigue editando la copia con lo nuestro.
+  const onConflict = useCallback((originalId: string, copy: StudioProject) => {
+    setOpenId((current) => (current === originalId ? copy.id : current));
+    toast.warning(`Este proyecto cambió en otra pestaña. Tus cambios quedaron en «${copy.name}».`);
+  }, []);
+  const {
+    projects,
+    ledger,
+    ready,
+    persistent,
+    storageError,
+    addProject,
+    updateProject,
+    saveNow,
+    purgePrivate,
+    importEvents,
+  } = useStudioData(ownerKey, onConflict);
+  const { isUnlocked } = usePrivateMode();
   const [showConsumption, setShowConsumption] = useState(false);
   const handled = useRef<string | null>(null);
   const mounted = useRef(true);
@@ -96,6 +107,11 @@ function Studio({
     };
   }, []);
 
+  /** Lo vigente AHORA, para revalidar después de esperar. */
+  const latest = useRef({ assetId: initialAsset?.id, unlocked: isUnlocked });
+  useEffect(() => {
+    latest.current = { assetId: initialAsset?.id, unlocked: isUnlocked };
+  });
   const visible = isUnlocked ? projects : projects.filter((p) => p.zone !== "private");
   const open = visible.find((p) => p.id === openId);
 
@@ -121,8 +137,13 @@ function Studio({
       if (!size.width || !size.height) {
         size = await measureImage(initialAsset.url).catch(() => ({ width: 1024, height: 1024 }));
       }
-      // Se salió de la página mientras se medía: el próximo montaje la atiende.
-      if (!mounted.current) return;
+      // Se salió de la página mientras se medía (la atiende el próximo montaje), llegó otra
+      // imagen o se bloqueó el modo privado.
+      if (!mounted.current || latest.current.assetId !== initialAsset.id) return;
+      if (initialAsset.hidden && !latest.current.unlocked) {
+        onInitialAssetHandled?.(initialAsset.id);
+        return;
+      }
       const zone: StudioZone = initialAsset.hidden ? "private" : "general";
       const origin = projects.find((p) => p.zone === zone && p.assets.some((a) => a.sourceId === initialAsset.id));
       const now = Date.now();
@@ -150,6 +171,7 @@ function Studio({
       )}
       <div className="min-h-0 flex-1">
         <ProjectsList
+          viewKey={ownerKey}
           projects={visible}
           ready={ready}
           onOpen={setOpenId}
@@ -174,6 +196,7 @@ function Studio({
           update={(change, options) => updateProject(open.id, change, options)}
           onImportEvents={importEvents}
           onSubmitPlan={onSubmitPlan}
+          saveNow={persistent ? () => saveNow(open.id) : undefined}
           notice={
             open.zone === "private" ? "Proyecto privado: no se guarda en este dispositivo ni se envía a proveedores." : notice
           }

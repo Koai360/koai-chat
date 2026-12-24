@@ -55,6 +55,11 @@ function onPop() {
   }
   const at = layerAt();
   if (at > depth) {
+    // Sin capas abiertas es navegación entre páginas: no tocarla (la entrada se reutiliza).
+    if (!stack.length) {
+      depth = at;
+      return;
+    }
     // "Adelante" hacia una capa ya cerrada: no hay qué reabrir, se vuelve donde estábamos.
     ignorePop = true;
     history.go(depth - at);

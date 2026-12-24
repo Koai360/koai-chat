@@ -169,13 +169,14 @@ export function StudioCanvas({
     const marking = markMode || e.ctrlKey || e.metaKey;
     const now = e.timeStamp;
     const last = lastTap.current;
+    // Dos marcas seguidas son dos puntos, no un zoom.
     const double =
-      now - last.at < DOUBLE_TAP_MS && last.asset === g.asset && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 26;
-    lastTap.current = { at: double ? 0 : now, x: e.clientX, y: e.clientY, asset: g.asset, selection };
+      !marking && now - last.at < DOUBLE_TAP_MS && last.asset === g.asset && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 26;
+    lastTap.current = { at: double || marking ? 0 : now, x: e.clientX, y: e.clientY, asset: g.asset, selection };
 
     if (double) {
       // El primer toque ya alternó la referencia: se repone la selección (y su orden @Imagen N).
-      if (g.asset && !marking) onRestoreSelection(last.selection);
+      if (g.asset) onRestoreSelection(last.selection);
       autoFit.current = !g.asset;
       fit(g.asset || undefined);
       return;

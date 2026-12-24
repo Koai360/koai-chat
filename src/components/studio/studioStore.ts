@@ -43,12 +43,15 @@ interface SaveResult {
   /** La versión de la otra pestaña, si hubo choque. */
   disk: StudioProject;
   copy: StudioProject;
+  /** La instantánea nuestra que ya quedó escrita en la copia. */
+  source: StudioProject;
 }
 
 interface Backend {
   persistent: boolean;
   loadProjects(): Promise<StudioProject[]>;
-  saveProject(p: StudioProject, seen: Seen): Promise<SaveResult | null>;
+  /** Si hay choque, la copia se arma con `latest()`: lo más reciente de esta pestaña. */
+  saveProject(p: StudioProject, seen: Seen, latest: () => StudioProject): Promise<SaveResult | null>;
   loadLedger(): Promise<ChargeEvent[]>;
   importLedger(text: string, bytes: number): Promise<ChargeEvent[]>;
 }
@@ -134,18 +137,19 @@ function idbBackend(db: IDBDatabase): Backend {
       await finished;
       return records.map((p) => hydrate(images, p));
     },
-    saveProject: async (p, seen) => {
+    saveProject: async (p, seen, latest) => {
       const tx = db.transaction([PROJECTS, IMAGES], "readwrite");
       const finished = done(tx);
-      let clash: { disk: StudioProject; copy: StudioProject } | null = null;
+      let clash: SaveResult | null = null;
       const read = tx.objectStore(PROJECTS).get(p.id) as IDBRequest<StudioProject | undefined>;
       read.onsuccess = () => {
         const disk = read.result;
         if (disk?.rev && !seen.get(p.id)?.has(disk.rev)) {
-          const copy = copyOf(p);
+          const source = latest();
+          const copy = copyOf(source);
           remember(seen, copy);
           put(tx, copy);
-          clash = { disk, copy };
+          clash = { disk, copy, source };
           return;
         }
         const next = { ...p, rev: newId("r") };
@@ -154,7 +158,7 @@ function idbBackend(db: IDBDatabase): Backend {
       };
       await finished;
       // TypeScript no ve la asignación dentro del callback.
-      const found = clash as { disk: StudioProject; copy: StudioProject } | null;
+      const found = clash as SaveResult | null;
       if (!found) return null;
       const images = new Map<string, string>();
       const store = db.transaction(IMAGES).objectStore(IMAGES);
@@ -166,7 +170,7 @@ function idbBackend(db: IDBDatabase): Backend {
             images.set(key, ((await request(store.get(key))) as string | undefined) ?? "");
           }),
       );
-      return { disk: hydrate(images, found.disk), copy: found.copy };
+      return { ...found, disk: hydrate(images, found.disk) };
     },
     loadLedger: async () =>
       ((await request(db.transaction(META).objectStore(META).get(LEDGER_KEY))) as ChargeEvent[] | undefined) ?? [],
@@ -248,9 +252,20 @@ async function withBackend<T>(ownerKey: string, run: (b: Backend) => Promise<T>)
   }
 }
 
-/** Montar con `key={ownerKey}`: el estado no se comparte entre cuentas. */
 export type SaveOutcome = "saved" | "conflict" | "failed";
 
+/**
+ * Guardados en curso por cuenta. Sobreviven a la página: si se sale del estudio a mitad de uno,
+ * termina solo, y quien vuelve a entrar lo espera antes de leer.
+ */
+const writing = new Map<string, Set<Promise<unknown>>>();
+
+async function settled(ownerKey: string) {
+  const pending = writing.get(ownerKey);
+  while (pending?.size) await Promise.all(pending);
+}
+
+/** Montar con `key={ownerKey}`: el estado no se comparte entre cuentas. */
 export function useStudioData(ownerKey: string, onConflict: (originalId: string, copy: StudioProject) => void) {
   const [projects, setProjects] = useState<StudioProject[]>([]);
   const [ledger, setLedger] = useState<ChargeEvent[]>([]);
@@ -258,6 +273,7 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
   const [slow, setSlow] = useState(false);
   const [persistent, setPersistent] = useState(true);
   const [storageError, setStorageError] = useState(false);
+  /** La versión más reciente, al día en el acto y viva aunque la página ya no esté. */
   const projectsRef = useRef<StudioProject[]>([]);
   const readyRef = useRef(false);
   const dirtyRef = useRef(new Set<string>());
@@ -271,50 +287,59 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
     onConflictRef.current = onConflict;
   }, [onConflict]);
 
-  const write = useCallback(
-    async (p: StudioProject, clashes: number): Promise<SaveOutcome> => {
-      const id = p.id;
-      // Instantánea anterior a un choque: escribirla pisaría la versión de la otra pestaña.
-      if ((clashesRef.current.get(id) ?? 0) !== clashes) return "conflict";
-      try {
-        const clash = await withBackend(ownerKey, (b) => b.saveProject(p, seenRef.current));
-        failedRef.current.delete(id);
-        setStorageError(failedRef.current.size > 0);
-        if (!clash) return "saved";
-        remember(seenRef.current, clash.disk);
-        clashesRef.current.set(id, clashes + 1);
-        dirtyRef.current.delete(id);
-        dirtyRef.current.add(clash.copy.id);
-        setProjects((prev) => {
-          // Lo último de esta pestaña (incluido lo tecleado desde el guardado) va a la copia.
-          const mine = prev.find((x) => x.id === id) ?? p;
-          const copy = { ...mine, id: clash.copy.id, name: clash.copy.name, rev: clash.copy.rev };
-          return [...prev.map((x) => (x.id === id ? clash.disk : x)), copy];
-        });
-        onConflictRef.current(id, clash.copy);
-        return "conflict";
-      } catch {
-        dirtyRef.current.add(id);
-        failedRef.current.add(id);
-        setStorageError(true);
-        return "failed";
-      }
-    },
-    [ownerKey],
-  );
+  /** Todo cambio pasa por aquí: la referencia nunca va por detrás del estado. */
+  const mutate = useCallback((change: (prev: StudioProject[]) => StudioProject[]) => {
+    const next = change(projectsRef.current);
+    if (next === projectsRef.current) return;
+    projectsRef.current = next;
+    setProjects(next);
+  }, []);
 
   const save = useCallback(
-    (p: StudioProject): Promise<SaveOutcome> => {
-      const clashes = clashesRef.current.get(p.id) ?? 0;
-      const previous = queueRef.current.get(p.id) ?? Promise.resolve<SaveOutcome>("saved");
-      const next = previous.then(() => write(p, clashes));
-      queueRef.current.set(p.id, next);
+    function save(p: StudioProject): Promise<SaveOutcome> {
+      const id = p.id;
+      const clashes = clashesRef.current.get(id) ?? 0;
+
+      const write = async (): Promise<SaveOutcome> => {
+        // Instantánea anterior a un choque: lo más reciente ya se guardó como copia.
+        if ((clashesRef.current.get(id) ?? 0) !== clashes) return "conflict";
+        const latest = () => projectsRef.current.find((x) => x.id === id) ?? p;
+        try {
+          const clash = await withBackend(ownerKey, (b) => b.saveProject(p, seenRef.current, latest));
+          failedRef.current.delete(id);
+          setStorageError(failedRef.current.size > 0);
+          if (!clash) return "saved";
+          remember(seenRef.current, clash.disk);
+          clashesRef.current.set(id, clashes + 1);
+          dirtyRef.current.delete(id);
+          // Lo último de esta pestaña (incluido lo tecleado mientras tanto) es la copia.
+          const mine = latest();
+          const copy = { ...mine, id: clash.copy.id, name: clash.copy.name, rev: clash.copy.rev };
+          mutate((prev) => [...prev.map((x) => (x.id === id ? clash.disk : x)), copy]);
+          // Sin depender de la página: si cambió desde la transacción, se escribe ya.
+          if (mine !== clash.source) void save(copy);
+          onConflictRef.current(id, clash.copy);
+          return "conflict";
+        } catch {
+          dirtyRef.current.add(id);
+          failedRef.current.add(id);
+          setStorageError(true);
+          return "failed";
+        }
+      };
+
+      const previous = queueRef.current.get(id) ?? Promise.resolve<SaveOutcome>("saved");
+      const next = previous.then(write);
+      queueRef.current.set(id, next);
+      const pending = writing.get(ownerKey) ?? new Set<Promise<unknown>>();
+      writing.set(ownerKey, pending.add(next));
       void next.then(() => {
-        if (queueRef.current.get(p.id) === next) queueRef.current.delete(p.id);
+        pending.delete(next);
+        if (queueRef.current.get(id) === next) queueRef.current.delete(id);
       });
       return next;
     },
-    [write],
+    [ownerKey, mutate],
   );
 
   const flush = useCallback(() => {
@@ -330,14 +355,7 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
   /** Guarda YA el estado que incluye los cambios recién pedidos (antes de un envío facturable). */
   const saveNow = useCallback(
     async (id: string): Promise<SaveOutcome> => {
-      const latest = await new Promise<StudioProject[]>((resolve) =>
-        setProjects((prev) => {
-          resolve(prev);
-          return prev;
-        }),
-      );
-      projectsRef.current = latest;
-      const p = latest.find((x) => x.id === id);
+      const p = projectsRef.current.find((x) => x.id === id);
       if (!p || p.zone === "private") return "failed";
       dirtyRef.current.delete(id);
       return save(p);
@@ -347,6 +365,7 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
 
   /** Relee el disco: trae lo de otras pestañas sin tocar lo que aquí está sin guardar. */
   const reload = useCallback(async () => {
+    await settled(ownerKey);
     const [persisted, loaded, events] = await withBackend(ownerKey, async (b) => [
       b.persistent,
       await b.loadProjects(),
@@ -361,12 +380,12 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
         !(l.rev && seenRef.current.get(l.id)?.has(l.rev)),
     );
     for (const p of fresh) remember(seenRef.current, p);
-    setProjects((prev) => {
+    mutate((prev) => {
       const next = new Map(prev.map((p) => [p.id, p]));
       for (const p of fresh) next.set(p.id, p);
       return fresh.length ? [...next.values()] : prev;
     });
-  }, [ownerKey]);
+  }, [ownerKey, mutate]);
 
   useEffect(() => {
     let alive = true;
@@ -386,7 +405,6 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
   }, [reload]);
 
   useEffect(() => {
-    projectsRef.current = projects;
     if (!ready || !dirtyRef.current.size) return;
     const timer = setTimeout(flush, SAVE_DELAY);
     return () => clearTimeout(timer);
@@ -409,15 +427,15 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
 
   const addProject = useCallback((p: StudioProject) => {
     dirtyRef.current.add(p.id);
-    setProjects((prev) => [...prev, p]);
-  }, []);
+    mutate((prev) => [...prev, p]);
+  }, [mutate]);
 
   /** `touch: false` para cambios que no son "actividad" (borrador, selección, fijar). */
   const updateProject = useCallback(
     (id: string, change: (p: StudioProject) => StudioProject, { touch = true } = {}) => {
       dirtyRef.current.add(id);
       const now = Date.now();
-      setProjects((prev) =>
+      mutate((prev) =>
         prev.map((p) => {
           if (p.id !== id) return p;
           const next = change(p);
@@ -425,24 +443,24 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
         }),
       );
     },
-    [],
+    [mutate],
   );
 
   /** Cierra una solicitud en el hilo que tenga su llave, esté donde esté (también en una copia). */
   const settleRequest = useCallback((requestId: string, change: (t: StudioThread) => StudioThread) => {
     const now = Date.now();
-    setProjects((prev) =>
+    mutate((prev) =>
       prev.map((p) => {
         if (!p.threads.some((t) => t.pending === requestId)) return p;
         dirtyRef.current.add(p.id);
         return { ...p, updatedAt: now, threads: p.threads.map((t) => (t.pending === requestId ? change(t) : t)) };
       }),
     );
-  }, []);
+  }, [mutate]);
 
   const purgePrivate = useCallback(() => {
-    setProjects((prev) => (prev.some((p) => p.zone === "private") ? prev.filter((p) => p.zone !== "private") : prev));
-  }, []);
+    mutate((prev) => (prev.some((p) => p.zone === "private") ? prev.filter((p) => p.zone !== "private") : prev));
+  }, [mutate]);
 
   const importEvents = useCallback(
     async (text: string, bytes: number) => {

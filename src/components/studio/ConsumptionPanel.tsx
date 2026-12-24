@@ -80,8 +80,11 @@ export function ConsumptionPanel({
   const [group, setGroup] = useState<ChargeGroup>("model");
   const [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null);
-  /** Export partido: cada parte necesita su propio toque para poder compartirse. */
-  const [split, setSplit] = useState<{ key: string; ledger: ChargeEvent[]; files: string[] } | null>(null);
+  /**
+   * Export partido: cada parte necesita su propio toque para poder compartirse. Es una
+   * instantánea: dura hasta cerrar el panel o exportar otra vez, aunque el registro se relea.
+   */
+  const [split, setSplit] = useState<string[] | null>(null);
 
   const byId = new Map(projects.map((p) => [p.id, p]));
   const projectName = (id: string) => byId.get(id)?.name ?? id;
@@ -95,12 +98,16 @@ export function ConsumptionPanel({
       (!provider || r.provider === provider),
   );
   const totals = chargeTotals(visible);
-  const filterKey = JSON.stringify([month, client, project, provider]);
-  const parts = !showSample && split?.key === filterKey && split.ledger === ledger ? split.files : null;
+  const parts = showSample ? null : split;
   const exportJson = () => {
     const files = chargesToJsonFiles(visible);
+    setSplit(files.length === 1 ? null : files);
     if (files.length === 1) void downloadText("noa-consumo.json", files[0], "application/json");
-    else setSplit({ key: filterKey, ledger, files });
+  };
+  const exportCsv = () => {
+    setSplit(null);
+    // BOM: sin él Excel en Windows rompe los acentos.
+    void downloadText("noa-consumo.csv", String.fromCharCode(0xfeff) + chargesToCsv(visible), "text/csv;charset=utf-8");
   };
   const groups = groupCharges(
     visible.map((r) => ({ ...r, client: clientOf(r) })),
@@ -181,8 +188,7 @@ export function ConsumptionPanel({
             size="sm"
             disabled={showSample || !visible.length}
             leadingIcon={<Download className="size-4" />}
-            // BOM: sin él Excel en Windows rompe los acentos.
-            onClick={() => void downloadText("noa-consumo.csv", String.fromCharCode(0xfeff) + chargesToCsv(visible), "text/csv;charset=utf-8")}
+            onClick={exportCsv}
           >
             CSV
           </Button>
@@ -193,7 +199,7 @@ export function ConsumptionPanel({
         {parts && (
           <div role="status" className="space-y-2 rounded-[12px] border border-[var(--color-warning)]/40 p-3">
             <p className="text-[12px] text-[var(--color-warning)]">
-              El registro se divide en {parts.length} archivos para poder volver a importarlo. Guarda todos.
+              La exportación se divide en {parts.length} archivos para poder volver a importarla. Guarda todos.
             </p>
             <div className="flex flex-wrap gap-2">
               {parts.map((text, i) => (

@@ -579,15 +579,35 @@ export function parseCharge(raw: unknown): ChargeEvent {
 }
 
 /**
+ * Lo que guarda el registro local. `*_from` anota de qué estado salió `client`/`operation`
+ * cuando no es el de la fila; no forma parte del esquema de eventos y no se exporta.
+ */
+export interface LedgerCharge extends ChargeEvent {
+  client_from?: ChargeStatus;
+  operation_from?: ChargeStatus;
+}
+
+const FILLED = ["client", "operation"] as const;
+
+/** Una fila ya guardada conserva sus anotaciones; las de un archivo se ignoran. */
+function parseStored(row: LedgerCharge): LedgerCharge {
+  const out: LedgerCharge = parseCharge(row);
+  for (const field of FILLED) {
+    const from = row[`${field}_from`];
+    if (from && Object.hasOwn(RANK, from)) out[`${field}_from`] = from;
+  }
+  return out;
+}
+
+/**
  * Une por `(provider, event_id)` conservando el estado más definitivo.
  * Lanza (y no devuelve nada a medias) si el lote es inválido o contradictorio.
  */
-export function mergeCharges(prev: readonly ChargeEvent[], added: unknown): ChargeEvent[] {
+export function mergeCharges(prev: readonly LedgerCharge[], added: unknown): LedgerCharge[] {
   if (!Array.isArray(added) || added.length > MAX_LEDGER_ROWS)
     throw new Error("Usa una lista de hasta 20 000 movimientos.");
-  const items = new Map<string, ChargeEvent>();
-  for (const raw of [...prev, ...added]) {
-    const row = parseCharge(raw);
+  const items = new Map<string, LedgerCharge>();
+  for (const row of [...prev.map(parseStored), ...added.map(parseCharge) as LedgerCharge[]]) {
     const key = JSON.stringify([row.provider, row.event_id]);
     const old = items.get(key);
     if (old) {
@@ -605,16 +625,24 @@ export function mergeCharges(prev: readonly ChargeEvent[], added: unknown): Char
       items.set(key, row);
       continue;
     }
-    // El estado más definitivo manda; cliente y operación se completan desde cualquiera,
-    // sea cual sea el orden de importación.
-    const [win, other] = RANK[row.status] >= RANK[old.status] ? [row, old] : [old, row];
-    items.set(key, { ...win, client: win.client || other.client, operation: win.operation || other.operation });
+    // El estado más definitivo manda. Cliente y operación se completan desde cualquiera, y cada
+    // uno vale según el estado del que salió: un estado superior gana llegue cuando llegue, y
+    // entre dos del mismo estado gana el recién importado.
+    const win = RANK[row.status] >= RANK[old.status] ? row : old;
+    const merged: LedgerCharge = parseCharge(win);
+    for (const field of FILLED) {
+      const origin = (r: LedgerCharge) => r[`${field}_from`] ?? r.status;
+      const source = !old[field] || (row[field] && RANK[origin(row)] >= RANK[origin(old)]) ? row : old;
+      merged[field] = source[field];
+      if (source[field] && origin(source) !== win.status) merged[`${field}_from`] = origin(source);
+    }
+    items.set(key, merged);
   }
   return [...items.values()];
 }
 
 /** Lee un archivo de eventos (lista u objeto con `events`) y lo une al registro. */
-export function importCharges(prev: readonly ChargeEvent[], fileText: string, bytes: number): ChargeEvent[] {
+export function importCharges(prev: readonly LedgerCharge[], fileText: string, bytes: number): LedgerCharge[] {
   if (bytes > MAX_LEDGER_BYTES) throw new Error("El archivo supera los 8 MB.");
   let data: unknown;
   try {
@@ -689,7 +717,8 @@ export const formatUsd = (n: number): string =>
 
 /** JSON compacto, partido si hace falta para que cada archivo se pueda volver a importar. */
 export function chargesToJsonFiles(rows: readonly ChargeEvent[]): string[] {
-  const text = JSON.stringify({ events: rows });
+  // `parseCharge` deja solo los campos del esquema: las anotaciones locales no salen.
+  const text = JSON.stringify({ events: rows.map(parseCharge) });
   if (rows.length < 2 || new TextEncoder().encode(text).length <= MAX_LEDGER_BYTES) return [text];
   const half = Math.ceil(rows.length / 2);
   return [...chargesToJsonFiles(rows.slice(0, half)), ...chargesToJsonFiles(rows.slice(half))];

@@ -213,8 +213,10 @@ export function StudioWorkspace({
           onInteractOutside={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => {
             e.preventDefault();
-            // Vuelve a la ficha del proyecto (aunque se haya creado desde el formulario).
-            document.querySelector<HTMLElement>(`[data-project-tile="${CSS.escape(project.id)}"]`)?.focus();
+            // Vuelve a la ficha del proyecto (aunque se haya creado desde el formulario). Si la
+            // búsqueda la oculta, a «Nuevo proyecto».
+            const tile = document.querySelector<HTMLElement>(`[data-project-tile="${CSS.escape(project.id)}"]`);
+            (tile ?? document.querySelector<HTMLElement>("[data-new-project]"))?.focus();
           }}
           onEscapeKeyDown={(e) => {
             e.preventDefault();

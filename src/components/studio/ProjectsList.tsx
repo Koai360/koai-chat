@@ -97,6 +97,7 @@ export function ProjectsList({
             size="md"
             type="button"
             aria-expanded={creating}
+            data-new-project
             leadingIcon={<Plus className="size-4" />}
             onClick={() => setCreating((v) => !v)}
             disabled={!ready}

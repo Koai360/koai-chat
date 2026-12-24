@@ -193,6 +193,12 @@ html[data-keyboard="open"] #root {
   transform: translateY(var(--vv-shift, 0px));
 }
 
+/* NOA 4.4: el teclado ya cubre el indicador de inicio — sin reservar su margen otra vez
+   debajo de los botones (iOS standalone puede seguir reportando el inset con teclado). */
+html[data-keyboard="open"] {
+  --sab: 0px;
+}
+
 /* PIXEL CFO Trust System: tabular-nums automático en mono y en cifras financieras.
    Evita jitter de columnas en cards de balance/transacciones cuando los números
    cambian dinámicamente (PIXEL spec). */
@@ -280,6 +286,15 @@ pre {
     ),
     /* Black base */
     #000000;
+}
+
+/* NOA 4.4: instalada, el fondo mide lo mismo que la app (100vh) para llegar al borde
+   físico; `inset: 0` puede quedarse corto en iOS y dejar una banda bajo el campo. */
+@media (display-mode: standalone) {
+  .app-bg {
+    bottom: auto;
+    height: 100vh;
+  }
 }
 
 /* S161: con teclado abierto, .app-bg (fixed) seguía cubriendo la pantalla
@@ -943,7 +958,9 @@ html[data-noa="live"] .app-bg::after {
   animation: breathe 4.5s ease-in-out infinite;
 }
 
-/* ── Borde mágico del input (conic gradient rotando) ───────── */
+/* ── Borde mágico del input (conic gradient rotando) ─────────
+   Visible al enfocar o con texto escrito. Sin soporte de @property
+   queda el mismo contorno, quieto. */
 @property --noa-angle {
   syntax: "<angle>";
   inherits: false;
@@ -959,12 +976,16 @@ html[data-noa="live"] .app-bg::after {
   border-radius: 27px;
   padding: 1.5px;
   background: conic-gradient(
-    from var(--noa-angle),
-    transparent 0deg,
-    rgba(209, 255, 3, 0.9) 40deg,
-    transparent 115deg,
-    rgba(139, 92, 246, 0.75) 205deg,
-    transparent 285deg
+    from var(--noa-angle, 0deg),
+    #d1ff03 0%,
+    #b3d918 10%,
+    transparent 23%,
+    #7553e5 37%,
+    #9660ff 48%,
+    #3465dd 56%,
+    transparent 72%,
+    #819e08 88%,
+    #d1ff03 100%
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
@@ -974,12 +995,50 @@ html[data-noa="live"] .app-bg::after {
   transition: opacity 0.35s ease;
   pointer-events: none;
 }
-.magic-border:focus-within::before {
-  opacity: 1;
-  animation: noaSpin 3.2s linear infinite;
+.magic-border:focus-within::before,
+.magic-border[data-writing]::before {
+  opacity: 0.8;
+  animation: noaSpin 6s linear infinite;
 }
 @keyframes noaSpin {
   to { --noa-angle: 360deg; }
+}
+
+/* ── Deslizador del selector de modelo (NOA 4.4) ───────────── */
+input[type="range"].noa-model-range {
+  display: block;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  border-radius: 6px;
+  cursor: pointer;
+  touch-action: pan-y;
+  background: linear-gradient(90deg, var(--color-noa-dim) var(--level), rgba(255, 255, 255, 0.16) var(--level))
+    center / 100% 3px no-repeat;
+}
+.noa-model-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-noa);
+  border: 2px solid var(--color-bg);
+}
+.noa-model-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-noa);
+  border: 2px solid var(--color-bg);
+}
+.noa-model-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: var(--ring-focus);
+}
+.noa-model-range:focus-visible::-moz-range-thumb {
+  box-shadow: var(--ring-focus);
 }
 
 /* ── Reduced motion: todo el pack se apaga ─────────────────── */
@@ -987,6 +1046,7 @@ html[data-noa="live"] .app-bg::after {
   .noa-pulse,
   .msg-cv,
   .magic-border:focus-within::before,
+  .magic-border[data-writing]::before,
   html[data-noa="live"] .app-bg::after,
   .stream-caret > :last-child::after {
     animation: none !important;

@@ -154,6 +154,25 @@ export function useAuth(): UseAuthReturn {
     return () => window.removeEventListener("noa:unauthorized", onUnauthorized);
   }, []);
 
+  // Otra pestaña cambió de cuenta o cerró sesión: esta ya usaría el token nuevo con el estado
+  // (chat, galería, proyectos del lienzo) de la cuenta anterior. Se recarga para no mezclarlos.
+  const userId = state.user?.id;
+  useEffect(() => {
+    if (!userId) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== USER_KEY && event.key !== null) return;
+      let next: string | undefined;
+      try {
+        next = (JSON.parse(localStorage.getItem(USER_KEY) ?? "null") as AuthUser | null)?.id;
+      } catch {
+        next = undefined;
+      }
+      if (next !== userId) window.location.reload();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [userId]);
+
   const handleCredential = useCallback(async (credential: string) => {
     setState((prev) => ({ ...prev, loading: true, error: null }));
     try {

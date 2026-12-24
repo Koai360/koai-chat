@@ -167,6 +167,13 @@ export function ModelPicker({ mode, onChange, className, variant = "header" }: M
           align="center"
           sideOffset={8}
           collisionPadding={10}
+          // Escape descarta lo movido con las flechas; «Listo» o tocar fuera lo aplican.
+          // Sin onBlur en el deslizador: aplicaría el modo intermedio al tocar otro.
+          onEscapeKeyDown={(e) => {
+            e.preventDefault();
+            setDraft(null);
+            setOpen(false);
+          }}
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             rangeRef.current?.focus({ preventScroll: true });
@@ -210,9 +217,6 @@ export function ModelPicker({ mode, onChange, className, variant = "header" }: M
               onChange={(e) => setDraft(Number(e.target.value))}
               onPointerUp={(e) => commit(Number(e.currentTarget.value))}
               onPointerCancel={() => setDraft(null)}
-              onBlur={() => {
-                if (draft !== null) commit(draft);
-              }}
               onKeyDown={handleRangeKeyDown}
             />
           </div>

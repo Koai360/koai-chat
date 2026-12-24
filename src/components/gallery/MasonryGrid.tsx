@@ -118,6 +118,7 @@ function Tile({
         onTap();
       }}
       onPointerDown={(e) => {
+        clearPress();
         fired.current = false;
         if (selectMode) return;
         origin.current = { x: e.clientX, y: e.clientY };

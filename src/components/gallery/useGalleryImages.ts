@@ -29,6 +29,15 @@ export function useGalleryImages(view: GalleryView) {
   const generation = useRef(0);
   const busy = useRef(false);
   const cursorRef = useRef<string | null>(null);
+  // Lo ya quitado de una vista no vuelve por una respuesta que se pidió antes
+  const removed = useRef(new Set<string>());
+  const present = useCallback(
+    (from: GalleryView, list: GalleryImage[]) =>
+      list.filter((i) => !removed.current.has(`${from}:${i.id}`)),
+    [],
+  );
+  const [ratingsError, setRatingsError] = useState(false);
+  const [ratingsAttempt, setRatingsAttempt] = useState(0);
 
   const reload = useCallback(() => {
     setState((s) => ({ ...s, items: [], loading: true, loadError: false }));
@@ -49,7 +58,7 @@ export function useGalleryImages(view: GalleryView) {
         cursorRef.current = page.next_cursor || null;
         setState((s) => ({
           ...s,
-          items: merge(s.items, page.items),
+          items: merge(s.items, present(view, page.items)),
           cursor: cursorRef.current,
           loading: false,
         }));
@@ -62,7 +71,7 @@ export function useGalleryImages(view: GalleryView) {
       busy.current = false;
       return ok;
     },
-    [view],
+    [view, present],
   );
 
   /** Trae todo lo que falta: buscar y filtrar trabajan sobre lo cargado. */
@@ -89,7 +98,7 @@ export function useGalleryImages(view: GalleryView) {
       setState({ view, items, cursor, loading: false, loadError, pageError: false });
     };
     listImages({ limit: 24, hidden: view === "private" }).then(
-      (page) => settle(page.items, page.next_cursor || null, false),
+      (page) => settle(present(view, page.items), page.next_cursor || null, false),
       (err) => {
         console.warn("[Gallery] load failed", err);
         settle([], null, true);
@@ -98,13 +107,17 @@ export function useGalleryImages(view: GalleryView) {
     return () => {
       token.current++;
     };
-  }, [view, attempt]);
+  }, [view, attempt, present]);
 
   useEffect(() => {
-    fetchRatingsMap()
-      .then(setRatings)
-      .catch(() => {});
-  }, []);
+    fetchRatingsMap().then(
+      (map) => {
+        setRatings(map);
+        setRatingsError(false);
+      },
+      () => setRatingsError(true),
+    );
+  }, [ratingsAttempt]);
 
   // Imagen nueva generada en el chat (S136): el backend tarda 1-3 s en persistirla.
   useEffect(() => {
@@ -117,7 +130,9 @@ export function useGalleryImages(view: GalleryView) {
         try {
           const page = await listImages({ limit: 24 });
           if (gen !== generation.current) return;
-          setState((s) => (s.view === "all" ? { ...s, items: merge(page.items, s.items) } : s));
+          setState((s) =>
+            s.view === "all" ? { ...s, items: merge(present("all", page.items), s.items) } : s,
+          );
         } catch (err) {
           console.warn("[Gallery] refresh failed", err);
         }
@@ -128,11 +143,19 @@ export function useGalleryImages(view: GalleryView) {
       window.removeEventListener("noa:image-generated", handler);
       window.clearTimeout(timer);
     };
-  }, [view]);
+  }, [view, present]);
 
-  const removeItems = useCallback((ids: Set<string>) => {
-    setState((s) => ({ ...s, items: s.items.filter((i) => !ids.has(i.id)) }));
-  }, []);
+  /** Quita `ids` de la vista de origen, aunque mientras tanto se esté mirando la otra. */
+  const removeItems = useCallback(
+    (ids: string[], from: GalleryView) => {
+      for (const id of ids) {
+        removed.current.add(`${from}:${id}`);
+        removed.current.delete(`${from === "all" ? "private" : "all"}:${id}`);
+      }
+      setState((s) => ({ ...s, items: present(s.view, s.items) }));
+    },
+    [present],
+  );
 
   // Entre el cambio de vista y el efecto que recarga, no se pinta la vista anterior.
   const stale = state.view !== view;
@@ -145,6 +168,8 @@ export function useGalleryImages(view: GalleryView) {
     pageError: !stale && state.pageError,
     loadingAll: !stale && loadingAll,
     ratings,
+    ratingsError,
+    reloadRatings: () => setRatingsAttempt((n) => n + 1),
     reload,
     loadMore,
     loadAll,

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ApiError } from "@/lib/api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { imagesLabel, projectNames } from "./imageMeta";
 import type { GalleryImage } from "./types";
@@ -38,8 +39,13 @@ export function MoveConfirmModal({
     try {
       // Al desbloquear, `unlock` pasa a undefined y el diálogo pide confirmar el traslado
       if (!(await unlock(pin))) setError("PIN incorrecto");
-    } catch {
-      setError("No se pudo verificar el PIN. Intentá de nuevo.");
+    } catch (err) {
+      // 429 = bloqueo por intentos: el backend dice cuánto esperar
+      setError(
+        err instanceof ApiError && err.status === 429
+          ? err.message
+          : "No se pudo verificar el PIN. Intentá de nuevo.",
+      );
     }
     setPin("");
     setChecking(false);
@@ -57,7 +63,7 @@ export function MoveConfirmModal({
       onConfirm={confirm}
     >
       {needsSetup ? (
-        <p>Primero configurá tu PIN en Configuración → Privacidad.</p>
+        <p>No hay un PIN disponible. Configuralo en Configuración → Privacidad o revisá tu conexión.</p>
       ) : (
         <>
           {!toPrivate && <p>En la galería general se ven sin PIN.</p>}

@@ -42,6 +42,8 @@ async function runInBatches(ids: string[], op: (id: string) => Promise<void>): P
 interface PendingAction {
   kind: "delete" | "move";
   ids: string[];
+  /** Abierta sobre el visor: el diálogo no usa su propia entrada del historial */
+  fromViewer?: boolean;
 }
 
 export function GalleryPage({
@@ -145,6 +147,16 @@ export function GalleryPage({
     return () => observer.disconnect();
   }, [sentinel, autoLoad, loadMore]);
 
+  const viewRef = useRef(view);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+
+  const request = (action: PendingAction) => {
+    if (busyRef.current) toast.info("Esperá a que termine la acción en curso");
+    else setPending(action);
+  };
+
   const toggleSelected = (image: GalleryImage) => {
     setSelected((prev) => {
       const next = new Set(prev);
@@ -158,12 +170,12 @@ export function GalleryPage({
   const toPrivate = view === "all";
   const customMove = toPrivate ? onMoveToPrivate : onMoveToGeneral;
 
-  const finish = (requested: string[], done: string[]) => {
-    removeItems(new Set(done));
-    setPending(null);
-    // Lo que falló queda seleccionado para reintentar
-    const failed = requested.filter((id) => !done.includes(id));
-    if (selectMode) {
+  const finish = (action: PendingAction, from: GalleryView, done: string[]) => {
+    removeItems(done, from);
+    setPending((current) => (current === action ? null : current));
+    const failed = action.ids.filter((id) => !done.includes(id));
+    // Lo que falló queda seleccionado para reintentar, si se sigue en la misma vista
+    if (selectMode && !action.fromViewer && viewRef.current === from) {
       setSelected(new Set(failed));
       if (!failed.length) setSelectMode(false);
     }
@@ -172,20 +184,22 @@ export function GalleryPage({
 
   const runPending = async () => {
     if (!pending || busyRef.current || !pendingImages.length) return;
+    const action = pending;
+    const from = view;
     const ids = pendingImages.map((i) => i.id);
     busyRef.current = true;
     setBusy(true);
     try {
-      if (pending.kind === "delete") {
+      if (action.kind === "delete") {
         const done = await runInBatches(ids, deleteImage);
-        const failed = finish(ids, done);
+        const failed = finish(action, from, done);
         if (done.length) toast.success(`Eliminado: ${imagesLabel(done.length)}`);
         if (failed) toast.error(`No se pudo eliminar: ${imagesLabel(failed)}`);
       } else {
         const done = customMove
           ? await customMove(pendingImages)
           : await runInBatches(ids, (id) => hideImage(id, toPrivate));
-        const failed = finish(ids, done);
+        const failed = finish(action, from, done);
         if (done.length) {
           const destination: GalleryView = toPrivate ? "private" : "all";
           toast.success(
@@ -223,7 +237,7 @@ export function GalleryPage({
   const dialogProps = {
     images: pendingImages,
     busy,
-    overViewer: !!viewerImage,
+    overViewer: !!pending?.fromViewer,
     onConfirm: () => void runPending(),
     onCancel: cancelPending,
   };
@@ -293,8 +307,8 @@ export function GalleryPage({
             onAll={() => setSelected(new Set(visible.map((i) => i.id)))}
             onNone={() => setSelected(new Set())}
             onCancel={exitSelectMode}
-            onMove={() => setPending({ kind: "move", ids: [...selected] })}
-            onDelete={() => setPending({ kind: "delete", ids: [...selected] })}
+            onMove={() => request({ kind: "move", ids: [...selected] })}
+            onDelete={() => request({ kind: "delete", ids: [...selected] })}
           />
         ) : (
           <div className="flex items-center justify-between gap-2">
@@ -353,7 +367,11 @@ export function GalleryPage({
                 setSelected(new Set([image.id]));
               }}
             />
-            {narrowed && visible.length === 0 && items.length > 0 && (
+            {gallery.ratingsError && (filter === "favorites" || sort === "rating") ? (
+              <Message title="No se pudieron cargar las valoraciones" text="Sin ellas no hay favoritas.">
+                <SoftButton onClick={gallery.reloadRatings}>Reintentar</SoftButton>
+              </Message>
+            ) : narrowed && visible.length === 0 && items.length > 0 && (
               <Message title="Sin resultados" text="Probá con otra búsqueda o filtro." />
             )}
             <div ref={setSentinel} className="min-h-20 flex flex-col items-center justify-center gap-2 pt-3">
@@ -382,11 +400,12 @@ export function GalleryPage({
           suspended={!!pending}
           onClose={() => {
             setViewerId(null);
-            setPending(null);
+            // Con la acción en curso el diálogo queda hasta que termine
+            if (!busyRef.current) setPending(null);
           }}
           onStep={step}
-          onMove={(image) => setPending({ kind: "move", ids: [image.id] })}
-          onDelete={(image) => setPending({ kind: "delete", ids: [image.id] })}
+          onMove={(image) => request({ kind: "move", ids: [image.id], fromViewer: true })}
+          onDelete={(image) => request({ kind: "delete", ids: [image.id], fromViewer: true })}
           onOpenInStudio={onOpenInStudio}
         />
       )}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronLeft,
@@ -63,7 +63,12 @@ export function ImageViewerModal({
   onDelete,
   onOpenInStudio,
 }: ImageViewerModalProps) {
-  const close = useModalBack(onClose);
+  // El lienzo navega: se llama después del popstate, o `useModalBack` desharía la navegación
+  const studio = useRef(false);
+  const close = useModalBack(() => {
+    onClose();
+    if (studio.current) onOpenInStudio?.(image);
+  });
   const [showInfo, setShowInfo] = useState(() => window.matchMedia(DESKTOP).matches);
   const [saving, setSaving] = useState(false);
   const { frameRef, imageRef, transform, zoomBy, fit } = useZoomPan(image.id, onStep);
@@ -79,7 +84,11 @@ export function ImageViewerModal({
   useEffect(() => {
     if (suspended) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      // Un buscador abierto encima (⌘K) se queda con sus teclas
+      if (e.target instanceof Element && e.target.closest("input, textarea, [contenteditable]")) {
+        return;
+      }
       if (e.key === "Escape") close();
       else if (e.key === "ArrowLeft") onStep(-1);
       else if (e.key === "ArrowRight") onStep(1);
@@ -233,7 +242,13 @@ export function ImageViewerModal({
           size={size}
           onMove={() => onMove(image)}
           onDelete={() => onDelete(image)}
-          onOpenInStudio={onOpenInStudio && (() => onOpenInStudio(image))}
+          onOpenInStudio={
+            onOpenInStudio &&
+            (() => {
+              studio.current = true;
+              close();
+            })
+          }
         />
       )}
     </div>,
@@ -275,7 +290,7 @@ function ViewerImage({
       alt={image.prompt || ""}
       draggable={false}
       className="max-w-full max-h-full select-none"
-      style={style}
+      style={{ ...style, WebkitTouchCallout: "none" }}
     />
   );
 }

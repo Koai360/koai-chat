@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef } from "react";
 
+/** Entradas de modales que se desmontaron porque se navegó encima de ellas. */
+const abandoned = new Set<string>();
+
+// Al volver atrás sobre una de ellas se salta: no queda un «Atrás» que no hace nada
+window.addEventListener("popstate", (e) => {
+  if (abandoned.has(e.state?.noaModal)) history.back();
+});
+
 /**
  * Como `useModalBack`, con una diferencia: al desmontar solo consume su entrada
  * del historial si todavía es la actual. Si el modal se desmonta porque se navegó
@@ -23,7 +31,10 @@ export function useBackToClose(onClose: () => void): () => void {
     window.addEventListener("popstate", onPop);
     return () => {
       window.removeEventListener("popstate", onPop);
-      if (entry.current && history.state?.noaModal === entry.current) history.back();
+      if (entry.current) {
+        if (history.state?.noaModal === entry.current) history.back();
+        else abandoned.add(entry.current);
+      }
       entry.current = null;
     };
   }, []);

@@ -53,6 +53,8 @@ function DialogShell({
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) close();
+      // ⌘K / Ctrl+K abre la paleta encima: la confirmación se cancela
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !busy) close();
       if (e.key !== "Tab" || !panel.current) return;
       // Tab no sale del diálogo hacia el visor o la galería de atrás
       const focusable = [
@@ -62,6 +64,8 @@ function DialogShell({
       const last = focusable[focusable.length - 1];
       const active = document.activeElement;
       const inside = active instanceof Node && panel.current.contains(active);
+      // Con el foco en otra capa de encima, el Tab es de ella: nunca se trae a «Eliminar»
+      if (!inside && active && active !== document.body) return;
       if (!first) e.preventDefault();
       else if (!inside || (e.shiftKey ? active === first : active === last)) {
         e.preventDefault();

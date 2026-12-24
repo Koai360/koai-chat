@@ -104,6 +104,11 @@ export function GalleryPage({
     setSelectMode(false);
     setSelected(new Set());
     setPending(null);
+    // Privada empieza limpia; General recupera lo suyo
+    const saved = view === "all" ? recall() : null;
+    setFilter(saved?.filter ?? "all");
+    setSort(saved?.sort ?? "recent");
+    setQuery(saved?.query ?? "");
   }
 
   // Lo que sale del filtro sale de la selección: nunca se borra algo que no se ve
@@ -220,6 +225,8 @@ export function GalleryPage({
                   action: {
                     label: "Ver",
                     onClick: () => {
+                      // Sin filtros que oculten lo trasladado
+                      Object.assign(memory, { filter: "all", sort: "recent", query: "" });
                       setFilter("all");
                       setSort("recent");
                       setQuery("");

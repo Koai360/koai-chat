@@ -4,6 +4,10 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { imagesLabel, projectNames } from "./imageMeta";
 import type { GalleryImage } from "./types";
 
+/** Intentos de PIN en orden, y el último que se aceptó con su diálogo abierto */
+let attempts = 0;
+let accepted = 0;
+
 interface MoveConfirmModalProps {
   images: GalleryImage[];
   toPrivate: boolean;
@@ -48,8 +52,10 @@ export function MoveConfirmModal({
     setError("");
     try {
       // Al desbloquear, `unlock` pasa a undefined y el diálogo pide confirmar el traslado
+      const attempt = ++attempts;
       const ok = await unlock(pin);
-      if (ok && !open.current) relock();
+      if (ok && open.current) accepted = attempt;
+      else if (ok && accepted < attempt) relock();
       if (!ok) setError("PIN incorrecto");
     } catch (err) {
       // 429 = bloqueo por intentos: el backend dice cuánto esperar

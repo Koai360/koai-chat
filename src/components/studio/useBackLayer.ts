@@ -18,6 +18,10 @@ let depth = 0;
 let ignorePop = false;
 let scheduled = false;
 let listening = false;
+/** Página (hash) sobre la que se apilaron las capas. */
+let layerHash = "";
+/** "", "#" y "#/" son la misma página. */
+const pageOf = (hash: string) => hash.replace(/^#\/?/, "");
 /**
  * Generación de las entradas vigentes. Las de una carga anterior, o las que quedaron
  * enterradas al navegar a otra página, se tratan como ajenas: ni cierran ni rebotan.
@@ -35,6 +39,7 @@ function sync() {
   if (ignorePop) return; // hay un history.go en vuelo; onPop vuelve a sincronizar
   while (depth < stack.length) {
     depth++;
+    layerHash = pageOf(window.location.hash);
     history.pushState({ noaStudioLayer: depth, noaStudioGen: generation }, "", window.location.hash || "#/");
   }
   if (depth > stack.length) {
@@ -60,6 +65,12 @@ function onPop() {
   if (ignorePop) {
     ignorePop = false;
     schedule();
+    return;
+  }
+  if (stack.length && pageOf(window.location.hash) !== layerHash) {
+    // Salto directo a otra página: las entradas que quedan detrás ya no cuentan.
+    generation = `${Date.now()}-${Math.random()}`;
+    depth = 0;
     return;
   }
   const at = layerAt();

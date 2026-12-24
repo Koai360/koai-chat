@@ -262,28 +262,36 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
   const readyRef = useRef(false);
   const dirtyRef = useRef(new Set<string>());
   const failedRef = useRef(new Set<string>());
+  /** Cola de guardado por proyecto, y cuántos choques lleva (invalida lo ya encolado). */
+  const queueRef = useRef(new Map<string, Promise<SaveOutcome>>());
+  const clashesRef = useRef(new Map<string, number>());
   const seenRef = useRef<Seen>(new Map());
   const onConflictRef = useRef(onConflict);
   useEffect(() => {
     onConflictRef.current = onConflict;
   }, [onConflict]);
 
-  const save = useCallback(
-    async (p: StudioProject): Promise<SaveOutcome> => {
+  const write = useCallback(
+    async (p: StudioProject, clashes: number): Promise<SaveOutcome> => {
       const id = p.id;
+      // Instantánea anterior a un choque: escribirla pisaría la versión de la otra pestaña.
+      if ((clashesRef.current.get(id) ?? 0) !== clashes) return "conflict";
       try {
         const clash = await withBackend(ownerKey, (b) => b.saveProject(p, seenRef.current));
         failedRef.current.delete(id);
         setStorageError(failedRef.current.size > 0);
         if (!clash) return "saved";
         remember(seenRef.current, clash.disk);
-        // Lo que se haya tecleado desde el guardado también va a la copia.
-        const current = projectsRef.current.find((x) => x.id === id) ?? p;
-        const copy = { ...current, id: clash.copy.id, name: clash.copy.name, rev: clash.copy.rev };
+        clashesRef.current.set(id, clashes + 1);
         dirtyRef.current.delete(id);
-        dirtyRef.current.add(copy.id);
-        setProjects((prev) => [...prev.map((x) => (x.id === id ? clash.disk : x)), copy]);
-        onConflictRef.current(id, copy);
+        dirtyRef.current.add(clash.copy.id);
+        setProjects((prev) => {
+          // Lo último de esta pestaña (incluido lo tecleado desde el guardado) va a la copia.
+          const mine = prev.find((x) => x.id === id) ?? p;
+          const copy = { ...mine, id: clash.copy.id, name: clash.copy.name, rev: clash.copy.rev };
+          return [...prev.map((x) => (x.id === id ? clash.disk : x)), copy];
+        });
+        onConflictRef.current(id, clash.copy);
         return "conflict";
       } catch {
         dirtyRef.current.add(id);
@@ -293,6 +301,20 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
       }
     },
     [ownerKey],
+  );
+
+  const save = useCallback(
+    (p: StudioProject): Promise<SaveOutcome> => {
+      const clashes = clashesRef.current.get(p.id) ?? 0;
+      const previous = queueRef.current.get(p.id) ?? Promise.resolve<SaveOutcome>("saved");
+      const next = previous.then(() => write(p, clashes));
+      queueRef.current.set(p.id, next);
+      void next.then(() => {
+        if (queueRef.current.get(p.id) === next) queueRef.current.delete(p.id);
+      });
+      return next;
+    },
+    [write],
   );
 
   const flush = useCallback(() => {
@@ -333,7 +355,10 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
     setPersistent(persisted);
     setLedger(events);
     const fresh = loaded.filter(
-      (l) => !dirtyRef.current.has(l.id) && !(l.rev && seenRef.current.get(l.id)?.has(l.rev)),
+      (l) =>
+        !dirtyRef.current.has(l.id) &&
+        !queueRef.current.has(l.id) &&
+        !(l.rev && seenRef.current.get(l.id)?.has(l.rev)),
     );
     for (const p of fresh) remember(seenRef.current, p);
     setProjects((prev) => {

@@ -84,8 +84,6 @@ export function StudioWorkspace({
   const sending = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const close = useBackLayer(onClose);
-  // La ficha que abrió el lienzo recupera el foco al volver.
-  const [opener] = useState(() => document.activeElement as HTMLElement | null);
   const thread = activeThread(project);
   const plan = buildPlan(project, thread);
   const busy = Boolean(thread.pending);
@@ -215,7 +213,8 @@ export function StudioWorkspace({
           onInteractOutside={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => {
             e.preventDefault();
-            if (opener?.isConnected) opener.focus();
+            // Vuelve a la ficha del proyecto (aunque se haya creado desde el formulario).
+            document.querySelector<HTMLElement>(`[data-project-tile="${CSS.escape(project.id)}"]`)?.focus();
           }}
           onEscapeKeyDown={(e) => {
             e.preventDefault();

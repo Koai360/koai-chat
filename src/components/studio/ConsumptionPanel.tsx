@@ -18,7 +18,7 @@ import {
 } from "@/lib/noa44StudioTypes";
 import { FIELD, LABEL } from "./fieldStyles";
 import { StudioDialog } from "./StudioDialog";
-import { downloadText, downloadTexts } from "./studioFiles";
+import { downloadText } from "./studioFiles";
 
 const GROUPS: [ChargeGroup, string][] = [
   ["model", "Modelo"],
@@ -80,6 +80,8 @@ export function ConsumptionPanel({
   const [group, setGroup] = useState<ChargeGroup>("model");
   const [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null);
+  /** Export partido: cada parte necesita su propio toque para poder compartirse. */
+  const [split, setSplit] = useState<{ key: string; ledger: ChargeEvent[]; files: string[] } | null>(null);
 
   const byId = new Map(projects.map((p) => [p.id, p]));
   const projectName = (id: string) => byId.get(id)?.name ?? id;
@@ -93,6 +95,13 @@ export function ConsumptionPanel({
       (!provider || r.provider === provider),
   );
   const totals = chargeTotals(visible);
+  const filterKey = JSON.stringify([month, client, project, provider]);
+  const parts = !showSample && split?.key === filterKey && split.ledger === ledger ? split.files : null;
+  const exportJson = () => {
+    const files = chargesToJsonFiles(visible);
+    if (files.length === 1) void downloadText("noa-consumo.json", files[0], "application/json");
+    else setSplit({ key: filterKey, ledger, files });
+  };
   const groups = groupCharges(
     visible.map((r) => ({ ...r, client: clientOf(r) })),
     group,
@@ -163,13 +172,7 @@ export function ConsumptionPanel({
             size="sm"
             disabled={showSample || !visible.length}
             leadingIcon={<Download className="size-4" />}
-            onClick={() => {
-              const parts = chargesToJsonFiles(visible);
-              void downloadTexts(
-                parts.map((text, i) => ({ name: parts.length > 1 ? `noa-consumo-${i + 1}.json` : "noa-consumo.json", text })),
-                "application/json",
-              );
-            }}
+            onClick={exportJson}
           >
             JSON
           </Button>
@@ -187,6 +190,25 @@ export function ConsumptionPanel({
       }
     >
       <div className="space-y-4">
+        {parts && (
+          <div role="status" className="space-y-2 rounded-[12px] border border-[var(--color-warning)]/40 p-3">
+            <p className="text-[12px] text-[var(--color-warning)]">
+              El registro se divide en {parts.length} archivos para poder volver a importarlo. Guarda todos.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {parts.map((text, i) => (
+                <Button
+                  key={i}
+                  type="button"
+                  size="sm"
+                  onClick={() => void downloadText(`noa-consumo-${i + 1}.json`, text, "application/json")}
+                >
+                  Parte {i + 1}
+                </Button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-3">
           <p className={cn("text-[12px]", showSample ? "font-semibold text-[var(--color-warning)]" : "text-white/55")}>
             {showSample ? "EJEMPLO · datos ilustrativos ficticios, sin cargos reales" : "Mis registros · costos de API en USD"}

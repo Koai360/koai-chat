@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ConsumptionPanel } from "@/components/studio/ConsumptionPanel";
 import { ProjectsList } from "@/components/studio/ProjectsList";
@@ -111,7 +111,8 @@ function Studio({
 
   /** Lo vigente AHORA, para revalidar después de esperar. */
   const latest = useRef({ asset: initialAsset, unlocked: isUnlocked, projects });
-  useEffect(() => {
+  // De layout: se actualiza en el mismo commit, antes de que corra una medición que termine.
+  useLayoutEffect(() => {
     latest.current = { asset: initialAsset, unlocked: isUnlocked, projects };
   });
   const visible = isUnlocked ? projects : projects.filter((p) => p.zone !== "private");

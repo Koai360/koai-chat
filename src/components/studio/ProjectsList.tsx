@@ -143,7 +143,7 @@ export function ProjectsList({
               const cover = p.assets.at(-1);
               return (
                 <li key={p.id} className="relative min-w-0">
-                  <button type="button" onClick={() => onOpen(p.id)} title={p.name} className="group block w-full text-left">
+                  <button type="button" data-project-tile={p.id} onClick={() => onOpen(p.id)} title={p.name} className="group block w-full text-left">
                     <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-bg-elevated)] group-hover:border-[var(--color-border-strong)] group-focus-visible:border-[var(--color-noa)]">
                       {cover ? (
                         <img src={cover.src} alt="" loading="lazy" decoding="async" className="size-full object-contain" />

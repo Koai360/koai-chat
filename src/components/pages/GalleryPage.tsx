@@ -11,7 +11,8 @@ import { ImageViewerModal } from "@/components/gallery/ImageViewerModal";
 import { MasonryGrid } from "@/components/gallery/MasonryGrid";
 import { MoveConfirmModal } from "@/components/gallery/MoveConfirmModal";
 import { filterImages, imagesLabel, ratingOf } from "@/components/gallery/imageMeta";
-import { useGalleryImages, type GalleryView } from "@/components/gallery/useGalleryImages";
+import { confirmRemoval, currentOwner, type GalleryView } from "@/components/gallery/removals";
+import { useGalleryImages } from "@/components/gallery/useGalleryImages";
 import type {
   GalleryFilter,
   GalleryImage,
@@ -29,7 +30,7 @@ const memory: { owner: string; filter: GalleryFilter; sort: GallerySort; query: 
 
 /** Cerrar sesión no recarga la página: otra cuenta no hereda filtro ni búsqueda. */
 function recall() {
-  const owner = localStorage.getItem("noa.user") ?? "";
+  const owner = currentOwner();
   if (memory.owner !== owner) {
     Object.assign(memory, { owner, filter: "all", sort: "recent", query: "" });
   }
@@ -68,7 +69,7 @@ export function GalleryPage({
   if (chosenView !== view) setView(view);
 
   const gallery = useGalleryImages(view);
-  const { items, ratings, hasMore, loading, loadMore, removeItems } = gallery;
+  const { items, ratings, hasMore, loading, loadMore } = gallery;
 
   const [filter, setFilter] = useState(() => recall().filter);
   const [sort, setSort] = useState(() => recall().sort);
@@ -88,7 +89,8 @@ export function GalleryPage({
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<PendingAction | null>(null);
-  const [busy, setBusy] = useState(false);
+  // Las piezas de la acción en curso: el diálogo no se vacía a medida que se confirman
+  const [inFlight, setInFlight] = useState<GalleryImage[] | null>(null);
   const busyRef = useRef(false);
 
   const exitSelectMode = useCallback(() => {
@@ -181,12 +183,13 @@ export function GalleryPage({
   };
 
   // ── Acciones confirmadas ──────────────────────────────────────────────
-  const pendingImages = pending ? items.filter((i) => pending.ids.includes(i.id)) : [];
+  const pendingImages = pending
+    ? (inFlight ?? items.filter((i) => pending.ids.includes(i.id)))
+    : [];
   const toPrivate = view === "all";
   const customMove = toPrivate ? onMoveToPrivate : onMoveToGeneral;
 
   const finish = (action: PendingAction, from: GalleryView, done: string[]) => {
-    removeItems(done, from);
     setPending((current) => (current === action ? null : current));
     const failed = action.ids.filter((id) => !done.includes(id));
     // Lo que falló queda seleccionado para reintentar, si se sigue en la misma vista
@@ -201,19 +204,32 @@ export function GalleryPage({
     if (!pending || busyRef.current || !pendingImages.length) return;
     const action = pending;
     const from = view;
+    const owner = currentOwner();
     const ids = pendingImages.map((i) => i.id);
+    // Cada pieza se confirma apenas responde: puede haber ya otra Galería en pantalla
+    const confirmed = (op: (id: string) => Promise<void>) => async (id: string) => {
+      await op(id);
+      confirmRemoval(owner, from, [id]);
+    };
     busyRef.current = true;
-    setBusy(true);
+    setInFlight(pendingImages);
     try {
       if (action.kind === "delete") {
-        const done = await runInBatches(ids, deleteImage);
+        const done = await runInBatches(ids, confirmed(deleteImage));
         const failed = finish(action, from, done);
         if (done.length) toast.success(`Eliminado: ${imagesLabel(done.length)}`);
         if (failed) toast.error(`No se pudo eliminar: ${imagesLabel(failed)}`);
       } else {
-        const done = customMove
-          ? await customMove(pendingImages)
-          : await runInBatches(ids, (id) => hideImage(id, toPrivate));
+        let done: string[];
+        if (customMove) {
+          done = await customMove(pendingImages);
+          confirmRemoval(owner, from, done);
+        } else {
+          done = await runInBatches(
+            ids,
+            confirmed((id) => hideImage(id, toPrivate)),
+          );
+        }
         const failed = finish(action, from, done);
         if (done.length) {
           const destination: GalleryView = toPrivate ? "private" : "all";
@@ -246,7 +262,7 @@ export function GalleryPage({
       toast.error("No se pudo completar la acción");
     }
     busyRef.current = false;
-    setBusy(false);
+    setInFlight(null);
   };
 
   const cancelPending = () => {
@@ -255,7 +271,7 @@ export function GalleryPage({
 
   const dialogProps = {
     images: pendingImages,
-    busy,
+    busy: !!inFlight,
     overViewer: !!pending?.fromViewer,
     onConfirm: () => void runPending(),
     onCancel: cancelPending,

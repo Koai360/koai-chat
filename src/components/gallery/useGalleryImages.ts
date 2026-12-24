@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchRatingsMap, listImages } from "@/lib/api";
 import type { GalleryImage } from "./types";
 import type { Ratings } from "./imageMeta";
-
-export type GalleryView = "all" | "private";
+import { currentOwner, loadMark, onRemoval, stillPresent, type GalleryView } from "./removals";
 
 const merge = (prev: GalleryImage[], next: GalleryImage[]) => {
   const known = new Set(prev.map((i) => i.id));
@@ -30,15 +29,18 @@ export function useGalleryImages(view: GalleryView) {
   const busy = useRef(false);
   const cursorRef = useRef<string | null>(null);
   const failed = useRef(false);
-  const refreshed = useRef<{ gen: number; items: GalleryImage[]; cursor: string | null } | null>(
-    null,
-  );
-  // Lo ya quitado de una vista no vuelve por una respuesta que se pidió antes
-  const removed = useRef(new Set<string>());
+  const refreshed = useRef<{
+    gen: number;
+    since: number;
+    items: GalleryImage[];
+    cursor: string | null;
+  } | null>(null);
+  const [owner] = useState(currentOwner);
+  // Lo confirmado después de pedir una respuesta no vuelve a entrar con ella
   const present = useCallback(
-    (from: GalleryView, list: GalleryImage[]) =>
-      list.filter((i) => !removed.current.has(`${from}:${i.id}`)),
-    [],
+    (from: GalleryView, list: GalleryImage[], since: number) =>
+      stillPresent(owner, from, list, since),
+    [owner],
   );
   const [ratingsError, setRatingsError] = useState(false);
   const [ratingsAttempt, setRatingsAttempt] = useState(0);
@@ -56,13 +58,14 @@ export function useGalleryImages(view: GalleryView) {
       busy.current = true;
       setState((s) => ({ ...s, loading: true, pageError: false }));
       let ok = false;
+      const since = loadMark();
       try {
         const page = await listImages({ limit, before, hidden: view === "private" });
         if (gen !== generation.current) return false;
         cursorRef.current = page.next_cursor || null;
         setState((s) => ({
           ...s,
-          items: merge(s.items, present(view, page.items)),
+          items: merge(s.items, present(view, page.items, since)),
           cursor: cursorRef.current,
           loading: false,
         }));
@@ -94,15 +97,17 @@ export function useGalleryImages(view: GalleryView) {
     const gen = ++token.current;
     busy.current = true;
     cursorRef.current = null;
-    const settle = (items: GalleryImage[], cursor: string | null, loadError: boolean) => {
+    const since = loadMark();
+    const settle = (page: GalleryImage[], cursor: string | null, loadError: boolean) => {
       if (gen !== token.current) return;
+      let items = present(view, page, since);
       // Un refresco pudo llegar antes: sus imágenes no se pierden, falle o no esta carga
       const early = refreshed.current?.gen === gen ? refreshed.current : null;
       if (early) {
-        items = loadError ? early.items : merge(early.items, items);
+        const kept = present(view, early.items, early.since);
+        items = loadError ? kept : merge(kept, items);
         if (loadError) cursor = early.cursor;
         loadError = false;
-        items = present(view, items);
       }
       cursorRef.current = cursor;
       failed.current = loadError;
@@ -111,7 +116,7 @@ export function useGalleryImages(view: GalleryView) {
       setState({ view, items, cursor, loading: false, loadError, pageError: false });
     };
     listImages({ limit: 24, hidden: view === "private" }).then(
-      (page) => settle(present(view, page.items), page.next_cursor || null, false),
+      (page) => settle(page.items, page.next_cursor || null, false),
       (err) => {
         console.warn("[Gallery] load failed", err);
         settle([], null, true);
@@ -140,11 +145,12 @@ export function useGalleryImages(view: GalleryView) {
       window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
         const gen = generation.current;
+        const since = loadMark();
         try {
           const page = await listImages({ limit: 24 });
           if (gen !== generation.current) return;
-          const items = present("all", page.items);
-          refreshed.current = { gen, items, cursor: page.next_cursor || null };
+          const items = present("all", page.items, since);
+          refreshed.current = { gen, since, items, cursor: page.next_cursor || null };
           // Si la primera carga había fallado, este refresco la recupera entera
           if (failed.current) {
             failed.current = false;
@@ -166,16 +172,16 @@ export function useGalleryImages(view: GalleryView) {
     };
   }, [view, present]);
 
-  /** Quita `ids` de la vista de origen, aunque mientras tanto se esté mirando la otra. */
-  const removeItems = useCallback(
-    (ids: string[], from: GalleryView) => {
-      for (const id of ids) {
-        removed.current.add(`${from}:${id}`);
-        removed.current.delete(`${from === "all" ? "private" : "all"}:${id}`);
-      }
-      setState((s) => ({ ...s, items: present(s.view, s.items) }));
-    },
-    [present],
+  // Confirmado por esta Galería o por una anterior que ya se desmontó
+  useEffect(
+    () =>
+      onRemoval((who, from, ids) => {
+        if (who !== owner) return;
+        setState((s) =>
+          s.view === from ? { ...s, items: s.items.filter((i) => !ids.has(i.id)) } : s,
+        );
+      }),
+    [owner],
   );
 
   // Entre el cambio de vista y el efecto que recarga, no se pinta la vista anterior.
@@ -194,6 +200,5 @@ export function useGalleryImages(view: GalleryView) {
     reload,
     loadMore,
     loadAll,
-    removeItems,
   };
 }

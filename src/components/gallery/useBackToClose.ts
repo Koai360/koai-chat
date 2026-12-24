@@ -1,18 +1,35 @@
 import { useCallback, useEffect, useRef } from "react";
 
-/**
- * Entradas de modales que se desmontaron porque se navegó encima de ellas, y de
- * qué lado de cada una está el usuario.
- */
-const abandoned = new Map<string, "after" | "before">();
+/** Entradas de modales que se desmontaron porque se navegó encima de ellas. */
+const abandoned = new Set<string>();
 
-// Al pisar una se sigue de largo, hacia atrás o hacia adelante según de dónde se viene
+/*
+ * Cada entrada lleva una posición creciente: un push descarta lo que había delante,
+ * así que la nueva es mayor que todo lo que queda detrás. Comparando la de origen
+ * con la de destino se sabe la dirección, aunque el recorrido salte varias. Las
+ * anteriores a este módulo no tienen posición y valen 0: son las más viejas.
+ */
+let newest = 0;
+let here = 0;
+const nextPosition = () => (newest = Math.max(newest + 1, Date.now()));
+const positionOf = (state: unknown) => (state as { noaPos?: number } | null)?.noaPos ?? 0;
+
+/** Marca la entrada actual si es nueva (`navigate()` las crea sin estado). */
+function stamp() {
+  if (!positionOf(history.state)) {
+    history.replaceState({ ...history.state, noaPos: nextPosition() }, "");
+  }
+  here = positionOf(history.state);
+}
+stamp();
+window.addEventListener("noa:navigate", stamp);
+
+// Al pisar una abandonada se sigue de largo en la misma dirección
 window.addEventListener("popstate", (e) => {
-  const id = e.state?.noaModal;
-  const side = abandoned.get(id);
-  if (!side) return;
-  abandoned.set(id, side === "after" ? "before" : "after");
-  if (side === "after") history.back();
+  const from = here;
+  here = positionOf(e.state);
+  if (!abandoned.has(e.state?.noaModal)) return;
+  if (from > here) history.back();
   else history.forward();
 });
 
@@ -30,7 +47,8 @@ export function useBackToClose(onClose: () => void): () => void {
 
   useEffect(() => {
     const id = `${Date.now()}-${Math.random()}`;
-    history.pushState({ noaModal: id }, "", window.location.hash || "#/");
+    here = nextPosition();
+    history.pushState({ noaModal: id, noaPos: here }, "", window.location.hash || "#/");
     entry.current = id;
     const onPop = () => {
       entry.current = null;
@@ -41,7 +59,7 @@ export function useBackToClose(onClose: () => void): () => void {
       window.removeEventListener("popstate", onPop);
       if (entry.current) {
         if (history.state?.noaModal === entry.current) history.back();
-        else abandoned.set(entry.current, "after");
+        else abandoned.add(entry.current);
       }
       entry.current = null;
     };

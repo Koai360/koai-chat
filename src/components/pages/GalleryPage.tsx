@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EyeOff, Image as ImageIcon, Lock, Search } from "lucide-react";
 import { toast } from "sonner";
-import { deleteImage, hideImage } from "@/lib/api";
+import { deleteImage, hideImage, verifyPrivatePin } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
@@ -61,7 +61,7 @@ export function GalleryPage({
   onMoveToPrivate,
   onMoveToGeneral,
 }: GalleryIntegrationProps = {}) {
-  const { hasPin, isUnlocked, unlock, lock } = usePrivateMode();
+  const { hasPin, isUnlocked } = usePrivateMode();
   const [chosenView, setView] = useState<GalleryView>("all");
   // Bloquear saca la vista privada en el mismo render, sin esperar un efecto
   const view: GalleryView = isUnlocked ? chosenView : "all";
@@ -225,8 +225,10 @@ export function GalleryPage({
                   action: {
                     label: "Ver",
                     onClick: () => {
-                      // Sin filtros que oculten lo trasladado
-                      Object.assign(memory, { filter: "all", sort: "recent", query: "" });
+                      // Sin filtros que oculten lo trasladado; solo los del destino
+                      if (destination === "all") {
+                        Object.assign(memory, { filter: "all", sort: "recent", query: "" });
+                      }
                       setFilter("all");
                       setSort("recent");
                       setQuery("");
@@ -435,8 +437,7 @@ export function GalleryPage({
           {...dialogProps}
           toPrivate={toPrivate}
           needsSetup={toPrivate && !customMove && !hasPin}
-          unlock={toPrivate && !customMove && hasPin && !isUnlocked ? unlock : undefined}
-          relock={lock}
+          verify={toPrivate && !customMove && hasPin && !isUnlocked ? verifyPrivatePin : undefined}
         />
       )}
     </div>

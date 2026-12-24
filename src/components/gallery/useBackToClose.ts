@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useRef } from "react";
 
-/** Entradas de modales que se desmontaron porque se navegó encima de ellas. */
-const abandoned = new Set<string>();
+/**
+ * Entradas de modales que se desmontaron porque se navegó encima de ellas, y de
+ * qué lado de cada una está el usuario.
+ */
+const abandoned = new Map<string, "after" | "before">();
 
-// Al volver atrás sobre una de ellas se salta: no queda un «Atrás» que no hace nada
+// Al pisar una se sigue de largo, hacia atrás o hacia adelante según de dónde se viene
 window.addEventListener("popstate", (e) => {
-  if (abandoned.has(e.state?.noaModal)) history.back();
+  const id = e.state?.noaModal;
+  const side = abandoned.get(id);
+  if (!side) return;
+  abandoned.set(id, side === "after" ? "before" : "after");
+  if (side === "after") history.back();
+  else history.forward();
 });
 
 /**
@@ -33,7 +41,7 @@ export function useBackToClose(onClose: () => void): () => void {
       window.removeEventListener("popstate", onPop);
       if (entry.current) {
         if (history.state?.noaModal === entry.current) history.back();
-        else abandoned.add(entry.current);
+        else abandoned.set(entry.current, "after");
       }
       entry.current = null;
     };

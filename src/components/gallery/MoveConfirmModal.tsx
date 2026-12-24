@@ -1,22 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ApiError } from "@/lib/api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { imagesLabel, projectNames } from "./imageMeta";
 import type { GalleryImage } from "./types";
-
-/** Intentos de PIN en orden, y el último que se aceptó con su diálogo abierto */
-let attempts = 0;
-let accepted = 0;
 
 interface MoveConfirmModalProps {
   images: GalleryImage[];
   toPrivate: boolean;
   /** Falta configurar el PIN: no se puede mover a privado */
   needsSetup: boolean;
-  /** Sesión privada bloqueada: pedir PIN antes de mover */
-  unlock?: (pin: string) => Promise<boolean>;
-  /** Vuelve a bloquear si el diálogo se cerró mientras se verificaba el PIN */
-  relock: () => void;
+  /**
+   * Sesión privada bloqueada: el PIN autoriza este traslado y nada más. No abre la
+   * sesión, así que una respuesta tardía o descartada no cambia ningún estado.
+   */
+  verify?: (pin: string) => Promise<boolean>;
   busy: boolean;
   overViewer: boolean;
   onConfirm: () => void;
@@ -27,8 +24,7 @@ export function MoveConfirmModal({
   images,
   toPrivate,
   needsSetup,
-  unlock,
-  relock,
+  verify,
   onConfirm,
   busy,
   ...props
@@ -36,27 +32,19 @@ export function MoveConfirmModal({
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
+  const [verified, setVerified] = useState(false);
+  const askPin = !!verify && !verified;
   const projects = [...new Set(images.flatMap(projectNames))];
-  const open = useRef(true);
-  useEffect(() => {
-    open.current = true;
-    return () => {
-      open.current = false;
-    };
-  }, []);
 
   const confirm = async () => {
-    if (!unlock) return onConfirm();
+    if (!askPin) return onConfirm();
     if (checking || !pin) return;
     setChecking(true);
     setError("");
     try {
-      // Al desbloquear, `unlock` pasa a undefined y el diálogo pide confirmar el traslado
-      const attempt = ++attempts;
-      const ok = await unlock(pin);
-      if (ok && open.current) accepted = attempt;
-      else if (ok && accepted < attempt) relock();
-      if (!ok) setError("PIN incorrecto");
+      // Con el PIN aceptado el diálogo pasa a pedir la confirmación del traslado
+      if (await verify(pin)) setVerified(true);
+      else setError("PIN incorrecto");
     } catch (err) {
       // 429 = bloqueo por intentos: el backend dice cuánto esperar
       setError(
@@ -74,10 +62,10 @@ export function MoveConfirmModal({
       {...props}
       images={images}
       title={`¿Mover ${imagesLabel(images.length)} a ${toPrivate ? "privado" : "la galería general"}?`}
-      confirmLabel={unlock ? "Desbloquear" : "Mover"}
+      confirmLabel={askPin ? "Verificar PIN" : "Mover"}
       busyLabel={checking ? "Verificando…" : "Moviendo…"}
       busy={busy || checking}
-      confirmDisabled={needsSetup || (!!unlock && !pin)}
+      confirmDisabled={needsSetup || (askPin && !pin)}
       onConfirm={confirm}
     >
       {needsSetup ? (
@@ -90,7 +78,7 @@ export function MoveConfirmModal({
           )}
         </>
       )}
-      {!needsSetup && unlock && (
+      {!needsSetup && askPin && (
         <label className="block">
           Ingresá tu PIN
           <input

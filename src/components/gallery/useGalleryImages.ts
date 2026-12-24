@@ -102,6 +102,7 @@ export function useGalleryImages(view: GalleryView) {
         items = loadError ? early.items : merge(early.items, items);
         if (loadError) cursor = early.cursor;
         loadError = false;
+        items = present(view, items);
       }
       cursorRef.current = cursor;
       failed.current = loadError;

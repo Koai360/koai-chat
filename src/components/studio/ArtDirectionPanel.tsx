@@ -17,7 +17,7 @@ import {
   type StudioProject,
   type StudioThread,
 } from "@/lib/noa44StudioTypes";
-import { FIELD, LABEL, TEXTAREA } from "./fieldStyles";
+import { FIELD, FIELD_BASE, LABEL, TEXTAREA } from "./fieldStyles";
 import { StudioDialog } from "./StudioDialog";
 import { downloadText } from "./studioFiles";
 
@@ -114,7 +114,7 @@ export function ArtDirectionPanel({
                 <select
                   value={r.role}
                   onChange={(e) => setRoles((prev) => ({ ...prev, [r.id]: e.target.value as RefRole }))}
-                  className={`${FIELD} w-36`}
+                  className={`${FIELD_BASE} w-40 shrink-0`}
                 >
                   {ROLES.map((role) => (
                     <option key={role}>{role}</option>

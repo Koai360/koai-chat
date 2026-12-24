@@ -226,6 +226,7 @@ export function StudioWorkspace({
             points={thread.points}
             markMode={markMode}
             onToggle={toggle}
+            onRestoreSelection={(selection) => editThread((t) => ({ ...t, selection }))}
             onAddPoint={mark}
             onEditPoint={(n) => setPanel({ point: n })}
             onToggleMarkMode={() => setMarkMode((v) => !v)}

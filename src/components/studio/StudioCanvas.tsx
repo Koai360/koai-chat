@@ -29,6 +29,7 @@ export function StudioCanvas({
   points,
   markMode,
   onToggle,
+  onRestoreSelection,
   onAddPoint,
   onEditPoint,
   onToggleMarkMode,
@@ -39,6 +40,7 @@ export function StudioCanvas({
   points: StudioPoint[];
   markMode: boolean;
   onToggle: (assetId: string) => void;
+  onRestoreSelection: (selection: string[]) => void;
   onAddPoint: (assetId: string, x: number, y: number) => void;
   onEditPoint: (n: number) => void;
   onToggleMarkMode: () => void;
@@ -49,7 +51,7 @@ export function StudioCanvas({
   const [size, setSize] = useState({ w: 0, h: 0 });
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef({ startX: 0, startY: 0, moved: false, multi: false, asset: "" });
-  const lastTap = useRef({ at: 0, x: 0, y: 0, asset: "" });
+  const lastTap = useRef({ at: 0, x: 0, y: 0, asset: "", selection: [] as string[] });
   /** Mientras el usuario no mueva la cámara, se reencuadra al cambiar el tamaño o las piezas. */
   const autoFit = useRef(true);
   const assetsRef = useRef(assets);
@@ -164,11 +166,11 @@ export function StudioCanvas({
     const last = lastTap.current;
     const double =
       now - last.at < DOUBLE_TAP_MS && last.asset === g.asset && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 26;
-    lastTap.current = { at: double ? 0 : now, x: e.clientX, y: e.clientY, asset: g.asset };
+    lastTap.current = { at: double ? 0 : now, x: e.clientX, y: e.clientY, asset: g.asset, selection };
 
     if (double) {
-      // El primer toque ya alternó la referencia: se deshace para que encuadrar no la cambie.
-      if (g.asset && !marking) onToggle(g.asset);
+      // El primer toque ya alternó la referencia: se repone la selección (y su orden @Imagen N).
+      if (g.asset && !marking) onRestoreSelection(last.selection);
       autoFit.current = !g.asset;
       fit(g.asset || undefined);
       return;

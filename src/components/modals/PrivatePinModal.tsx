@@ -17,6 +17,7 @@ interface PrivatePinModalProps {
   /**
    * La bóveda está abierta y, si se mueven imágenes, la persona confirmó. Quien abre el
    * modal hace aquí el traslado; si la promesa falla, el modal muestra el error y sigue abierto.
+   * Mientras no termine no se puede cerrar: lo que use la red debe tener un tiempo máximo.
    */
   onReady: () => void | Promise<void>;
   /** Cierra el modal. Se llama al cancelar y también después de `onReady`. */
@@ -45,6 +46,7 @@ function PinDialog({
   const vault = usePrivateVault();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [opener] = useState(() => document.activeElement);
 
   const cancel = () => {
     if (!busy) onClose();
@@ -99,6 +101,10 @@ function PinDialog({
         <Dialog.Content
           // En captura desde document: el visor de atrás escucha Escape en window y se cerraría.
           onEscapeKeyDown={(event) => event.stopPropagation()}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (opener instanceof HTMLElement) opener.focus();
+          }}
           className="fixed z-[80] left-1/2 -translate-x-1/2 top-[max(calc(var(--sat)+16px),10dvh)] w-[min(420px,calc(100vw-32px))] max-h-[80dvh] overflow-y-auto rounded-2xl bg-[var(--color-bg-overlay)] border border-[var(--color-border-hi)] shadow-[var(--shadow-deep)] p-5 outline-none"
         >
           <div className="flex items-start gap-3">
@@ -115,6 +121,9 @@ function PinDialog({
               </Dialog.Title>
               <Dialog.Description className="mt-1 text-[13px] leading-relaxed text-[var(--color-text-muted)]">
                 {copy.description}
+                {step === "unlock" &&
+                  !vault.vaultEnabled &&
+                  " La vista privada está desactivada; al entrar se vuelve a activar."}
               </Dialog.Description>
             </div>
           </div>
@@ -236,7 +245,6 @@ function PinForm({ creating, busy, error, lockoutUntil, onSubmit, onCancel }: Pi
     type: "password",
     inputMode: "numeric" as const,
     autoComplete: "off",
-    maxLength: 12,
     readOnly: busy || waiting,
     "aria-invalid": Boolean(message),
     "aria-describedby": message ? errorId : undefined,
@@ -325,38 +333,69 @@ function useSecondsLeft(until: number | null): number {
   return until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0;
 }
 
+/** Del modal abierto. Devuelve true si el «atrás» era suyo. */
+let ownPop: (() => boolean) | null = null;
+/** «Atrás» que provoca el propio modal al cerrarse: no le tocan a nadie más. */
+let expectedPops = 0;
+
+if (typeof window !== "undefined") {
+  // Al cargar el módulo y no en un efecto: Chromium entrega popstate en orden de registro
+  // (ignora `capture` cuando el objetivo es window) y hay que ir antes que el visor. Por
+  // eso la galería debe importar este modal de forma estática, no con lazy().
+  window.addEventListener("popstate", (event) => {
+    if (expectedPops > 0) expectedPops -= 1;
+    else if (!ownPop?.()) return;
+    event.stopImmediatePropagation();
+  });
+}
+
 /**
  * El gesto «atrás» cierra este modal y nada más. No usa useModalBack porque puede abrirse
  * encima del visor de la galería, que también escucha popstate: los dos se cerrarían y se
- * perdería lo que la persona estaba mirando. En captura y con stopImmediatePropagation, el
- * de atrás no se entera. `onBack` devuelve false si ahora no se puede cerrar.
+ * perdería lo que la persona estaba mirando. `onBack` devuelve false si ahora no se puede
+ * cerrar.
+ *
+ * Excepción: al bloquear, lockPrivateSession cierra el visor con un Escape sintético y ese
+ * «atrás» sí es del visor. Este modal sigue abierto (pide el PIN) y se queda con su entrada.
  */
 function useBackCloses(onBack: () => boolean): void {
+  const id = useId();
   const onBackRef = useRef(onBack);
   useEffect(() => {
     onBackRef.current = onBack;
   });
 
   useEffect(() => {
-    const push = () => history.pushState({ noaModal: true }, "", window.location.hash || "#/");
-    let pushed = true;
+    // `noaModal` dice si debajo hay un visor; lo lee lockPrivateSession.
+    const push = () =>
+      history.pushState(
+        { noaModal: history.state?.noaModal === true, noaPin: id },
+        "",
+        window.location.hash || "#/",
+      );
+    let viewerClosing = false;
     push();
-    const onPop = (event: PopStateEvent) => {
-      event.stopImmediatePropagation();
-      pushed = false;
-      if (onBackRef.current()) return;
-      push();
-      pushed = true;
+
+    const onLockEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isTrusted) viewerClosing = true;
     };
-    window.addEventListener("popstate", onPop, { capture: true });
+    ownPop = () => {
+      if (viewerClosing) {
+        viewerClosing = false;
+        history.replaceState({ noaModal: false, noaPin: id }, "");
+        return false;
+      }
+      if (!onBackRef.current()) push();
+      return true;
+    };
+    window.addEventListener("keydown", onLockEscape);
     return () => {
-      window.removeEventListener("popstate", onPop, { capture: true });
-      if (!pushed) return;
-      window.addEventListener("popstate", (event) => event.stopImmediatePropagation(), {
-        capture: true,
-        once: true,
-      });
+      window.removeEventListener("keydown", onLockEscape);
+      ownPop = null;
+      // Si ya se volvió atrás, o se navegó a otra página, la entrada actual no es la nuestra.
+      if (history.state?.noaPin !== id) return;
+      expectedPops += 1;
       history.back();
     };
-  }, []);
+  }, [id]);
 }

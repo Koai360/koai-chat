@@ -135,7 +135,11 @@ export function lockPrivateSession(): void {
   broadcast(false);
   // GalleryPage vuelve a «Todas», pero su visor guarda la imagen abierta: sin esto, la
   // foto privada seguiría en pantalla después de bloquear. Se cierra por su propio Escape.
-  if (wasOpen && window.location.hash.startsWith("#/galeria")) {
+  // Solo con un visor abierto (`noaModal`, ver useModalBack): si no, Escape borraría la
+  // selección. Sin cuenta no hace falta: la app entera se desmonta y cierra el visor.
+  const viewerOpen =
+    window.location.hash.startsWith("#/galeria") && window.history.state?.noaModal === true;
+  if (wasOpen && viewerOpen && getAuthToken()) {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   }
 }
@@ -169,7 +173,15 @@ if (typeof window !== "undefined") {
     else enforcePrivateSession();
   });
   window.addEventListener("noa:unauthorized", lockPrivateSession);
-  window.addEventListener("storage", enforcePrivateSession);
+  window.addEventListener("storage", (event) => {
+    if (event.key === PREFS_KEY) {
+      const wasEnabled = prefs.vaultEnabled;
+      prefs = loadPrefs();
+      if (wasEnabled && !prefs.vaultEnabled) lockPrivateSession();
+      for (const listener of [...prefsListeners]) listener();
+    }
+    enforcePrivateSession();
+  });
 
   // Al cargar: una marca de otra cuenta (o anterior a la huella) no abre nada.
   enforcePrivateSession();

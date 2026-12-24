@@ -50,6 +50,7 @@ function fakeIndexedDB() {
         const copy = structuredClone(value);
         return write(() => {
           if (state.failPut?.(name, key)) throw new DOMException("lleno", "QuotaExceededError");
+          if (tx.done) return;
           if (unique && rows().has(key)) throw new DOMException("repetida", "ConstraintError");
           rows().set(key, copy);
         });
@@ -86,9 +87,11 @@ function fakeIndexedDB() {
     return tx;
   }
 
+  const connections = [];
   return {
     state,
     stores,
+    connections,
     open(name, wanted) {
       assert.equal(name, "noa-private-44");
       assert.equal(wanted, 2);
@@ -98,6 +101,7 @@ function fakeIndexedDB() {
         transaction: openTransaction,
         close() {},
       };
+      connections.push(db);
       const req = { result: db };
       queueMicrotask(() => {
         if (version < wanted) req.onupgradeneeded?.();
@@ -121,13 +125,17 @@ function fakeStorage() {
 
 let idb;
 let instance = 0;
+/** Base vacía. Avisa a las conexiones viejas, como el navegador al borrar la base. */
+function resetDatabase() {
+  for (const db of idb?.connections ?? []) db.onversionchange?.();
+  globalThis.indexedDB = idb = fakeIndexedDB();
+}
 /** Módulo nuevo sobre la misma base: equivale a recargar o a otra pestaña. */
 const loadVault = async () =>
   (await import(`../src/lib/noaPrivateVault.ts?i=${(instance += 1)}`)).privateVault;
 
 beforeEach(() => {
-  idb = fakeIndexedDB();
-  globalThis.indexedDB = idb;
+  resetDatabase();
   globalThis.localStorage = fakeStorage();
   globalThis.sessionStorage = fakeStorage();
 });
@@ -250,7 +258,7 @@ test("pausa: si el reloj se atrasa no queda bloqueada para siempre", async () =>
   await vault.create(PIN);
   vault.lock();
   await fails(vault.unlock(OTHER_PIN), "pin");
-  mock.timers.setTime(1_700_000_000_000);
+  mock.timers.setTime(1_800_000_000_000 - 3 * 3_600_000);
   await fails(vault.unlock(PIN), "lockout");
   mock.timers.tick(30_000);
   await vault.unlock(PIN);
@@ -492,12 +500,15 @@ test("bloquear a mitad: no entrega datos, no confirma el traslado y no reabre", 
   setImmediate(() => vault.lock());
   await fails(listing, "cancelled");
 
-  // Con la transacción ya abierta y sin confirmar.
-  await vault.unlock(PIN);
-  idb.state.beforeWrite = () => void vault.lock();
-  await fails(vault.moveToGeneral(ids, { acknowledged: true }), "cancelled");
-  idb.state.beforeWrite = null;
-  assert.equal(idb.stores.get("general").size, 0);
+  // Antes de escribir y con la escritura ya hecha pero sin confirmar.
+  const lockNow = () => void vault.lock();
+  for (const hook of ["beforeWrite", "failPut"]) {
+    await vault.unlock(PIN);
+    idb.state[hook] = lockNow;
+    await fails(vault.moveToGeneral(ids, { acknowledged: true }), "cancelled");
+    idb.state[hook] = null;
+    assert.equal(idb.stores.get("general").size, 0, hook);
+  }
 
   const opening = vault.unlock(PIN);
   vault.lock();
@@ -543,9 +554,12 @@ registerHooks({
 });
 
 /** Carga el hook en un «navegador» nuevo y devuelve lo que ve un componente. */
-async function openApp({ hash = "#/galeria", clock = false } = {}) {
+async function openApp({ hash = "#/galeria", viewer = true, clock = false } = {}) {
   if (clock) mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_800_000_000_000 });
-  globalThis.window = Object.assign(new EventTarget(), { location: { hash } });
+  globalThis.window = Object.assign(new EventTarget(), {
+    location: { hash },
+    history: { state: viewer ? { noaModal: true } : null },
+  });
   globalThis.document = Object.assign(new EventTarget(), { hidden: false });
   globalThis.KeyboardEvent = class extends Event {
     constructor(type, init) {
@@ -585,14 +599,17 @@ test("sesión: conserva la API que usan Configuración y Galería", async () => 
 test("sesión: salir o cambiar de cuenta limpia la marca y cierra la bóveda", async () => {
   for (const next of [null, "token-b"]) {
     mock.timers.reset();
-    globalThis.indexedDB = idb = fakeIndexedDB();
+    resetDatabase();
     session.token = "token-a";
-    const { api, flag } = await openApp({ clock: true });
+    const { api, flag, vault } = await openApp({ clock: true });
     await api.unlock("1234");
+    await api.createVault(PIN);
+    assert.equal(vault.getSnapshot().ready, true);
     session.token = next;
     mock.timers.tick(1_000);
     assert.equal(flag(), null);
     assert.equal(sessionStorage.getItem("noa.private-owner"), null);
+    assert.equal(vault.getSnapshot().ready, false);
   }
 });
 
@@ -650,14 +667,26 @@ test("sesión: se bloquea por inactividad, al ocultar la pestaña y ante un 401"
   assert.equal(flag(), null);
 });
 
-test("sesión: fuera de la galería, bloquear no manda Escape (cortaría una llamada)", async () => {
+test("sesión: bloquear sin visor abierto no manda Escape (cortaría una llamada o la selección)", async () => {
   session.token = "token-a";
-  const { api } = await openApp({ hash: "#/c/1" });
-  const escapes = mock.fn();
-  window.addEventListener("keydown", escapes);
-  await api.unlock("1234");
-  api.lock();
-  assert.equal(escapes.mock.callCount(), 0);
+  for (const place of [{ hash: "#/c/1" }, { viewer: false }]) {
+    const { api } = await openApp(place);
+    const escapes = mock.fn();
+    window.addEventListener("keydown", escapes);
+    await api.unlock("1234");
+    api.lock();
+    assert.equal(escapes.mock.callCount(), 0);
+  }
+});
+
+test("sesión: desactivar la vista privada en otra pestaña la bloquea en esta", async () => {
+  session.token = "token-a";
+  const { api, vault, view } = await openApp();
+  await api.createVault(PIN);
+  localStorage.setItem("noa.private-prefs", JSON.stringify({ vaultEnabled: false }));
+  window.dispatchEvent(Object.assign(new Event("storage"), { key: "noa.private-prefs" }));
+  assert.equal(vault.getSnapshot().ready, false);
+  assert.equal(view().vaultEnabled, false);
 });
 
 test("sesión: la bóveda se cierra con la cuenta y desactivarla conserva los datos", async () => {

@@ -409,10 +409,10 @@ function readLockout(): Lockout {
   if (!current || !(current.fails > 0) || !Number.isFinite(current.until)) {
     return { fails: 0, until: 0 };
   }
-  const longest = Date.now() + LOCKOUT_STEPS_MS[LOCKOUT_STEPS_MS.length - 1];
+  const longest = Date.now() + lockoutStep(current.fails);
   if (current.until > longest) {
     // El reloj del equipo se atrasó: la espera vuelve a contar desde ahora.
-    current = { fails: current.fails, until: Date.now() + lockoutStep(current.fails) };
+    current = { fails: current.fails, until: longest };
     writeLockout(current);
   }
   return current;
@@ -596,16 +596,23 @@ async function create(pin: string): Promise<void> {
       };
       return () => undefined;
     });
+    publish({ exists: true });
     // Las imágenes privadas pueden no tener otra copia: pedir que no se desalojen.
     void navigator.storage?.persist?.().catch(() => false);
     startSession(key, header.rev, startedAt);
   });
 }
 
+/** Varias pestañas probando a la vez tendrían un intento cada una por cada pausa. */
+async function oneTabAtATime(task: () => Promise<void>): Promise<void> {
+  if (!globalThis.navigator?.locks) return task();
+  await navigator.locks.request(`${DB_NAME}-pin`, task);
+}
+
 /** Comprueba el PIN y abre la bóveda. Un PIN incorrecto no escribe en IndexedDB. */
 async function unlock(pin: string): Promise<void> {
   const startedAt = epoch;
-  return enqueue(async () => {
+  return enqueue(() => oneTabAtATime(async () => {
     const waiting = activeLockout();
     if (waiting) throw new VaultError("lockout", waiting);
     if (!VAULT_PIN_PATTERN.test(pin)) throw new VaultError("format");
@@ -622,7 +629,7 @@ async function unlock(pin: string): Promise<void> {
       throw new VaultError("pin", registerWrongPin());
     }
     startSession(key, header.rev, startedAt);
-  });
+  }));
 }
 
 /** Bloquea ya, sin esperar a lo que esté en curso. No borra ningún dato guardado. */

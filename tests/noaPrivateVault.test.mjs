@@ -510,6 +510,18 @@ test("bloquear a mitad: no entrega datos, no confirma el traslado y no reabre", 
     assert.equal(idb.stores.get("general").size, 0, hook);
   }
 
+  // Un PIN nuevo que se cancela no queda creado a medias.
+  const other = await loadVault();
+  const saved = new Map(idb.stores.get("entries"));
+  idb.stores.set("entries", new Map());
+  for (const hook of ["beforeWrite", "failPut"]) {
+    idb.state[hook] = () => void other.lock();
+    await fails(other.create(PIN), "cancelled");
+    idb.state[hook] = null;
+    assert.equal(idb.stores.get("entries").size, 0, hook);
+  }
+  idb.stores.set("entries", saved);
+
   const opening = vault.unlock(PIN);
   vault.lock();
   await fails(opening, "cancelled");
@@ -608,21 +620,16 @@ test("sesión: salir o cambiar de cuenta limpia la marca y cierra la bóveda", a
     session.token = next;
     mock.timers.tick(1_000);
     assert.equal(flag(), null);
-    assert.equal(sessionStorage.getItem("noa.private-owner"), null);
     assert.equal(vault.getSnapshot().ready, false);
   }
 });
 
-test("sesión: una marca de otra cuenta o sin huella no desbloquea al recargar", async () => {
+test("sesión: recargar bloquea, aunque la marca siga en sessionStorage", async () => {
   session.token = "token-a";
-  const first = await openApp();
-  await first.api.unlock("1234");
-  const same = await openApp();
-  assert.equal(same.flag(), "true");
-  session.token = "token-b";
-  assert.equal((await openApp()).flag(), null);
   sessionStorage.setItem("noa.private-unlocked", "true");
-  assert.equal((await openApp()).flag(), null);
+  const { api, flag } = await openApp();
+  assert.equal(api.isUnlocked, false);
+  assert.equal(flag(), null);
 });
 
 test("sesión: si la cuenta cambia mientras el servidor responde, no se desbloquea", async () => {
@@ -663,8 +670,16 @@ test("sesión: se bloquea por inactividad, al ocultar la pestaña y ante un 401"
   document.hidden = true;
   document.dispatchEvent(new Event("visibilitychange"));
   assert.equal(flag(), "true", "configurable");
+  const before = escapes.mock.callCount();
   window.dispatchEvent(new Event("noa:unauthorized"));
   assert.equal(flag(), null);
+  assert.equal(escapes.mock.callCount(), before, "la app se desmonta: sin segundo «atrás»");
+
+  await api.unlock("1234");
+  session.token = null;
+  window.dispatchEvent(new Event("storage"));
+  assert.equal(flag(), null);
+  assert.equal(escapes.mock.callCount(), before + 1, "cierre de sesión en otra ventana");
 });
 
 test("sesión: bloquear sin visor abierto no manda Escape (cortaría una llamada o la selección)", async () => {

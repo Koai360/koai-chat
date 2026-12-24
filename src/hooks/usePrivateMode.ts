@@ -15,8 +15,6 @@ import {
 } from "@/lib/noaPrivateVault";
 
 const SESSION_KEY = "noa.private-unlocked";
-/** Huella del token con el que se abrió la sesión privada. */
-const OWNER_KEY = "noa.private-owner";
 const PREFS_KEY = "noa.private-prefs";
 const SYNC_EVENT = "noa:private-mode-changed";
 const IDLE_LOCK_MS = 15 * 60_000;
@@ -32,8 +30,8 @@ const WATCH_MS = 1_000;
  *
  * Se cierran con `lock()`, al cerrar sesión o cambiar de cuenta, a los 15 minutos sin
  * actividad y al ocultar la pestaña o pasar la app al fondo (esto último se apaga con
- * `setLockOnHidden(false)`). useAuth no avisa cuando se cierra sesión, así que la sesión
- * queda atada a una huella del token: si el token ya no es el mismo, está cerrada.
+ * `setLockOnHidden(false)`) y al recargar. useAuth no avisa cuando se cierra sesión, así que
+ * la sesión privada queda atada al token con el que se abrió: si ya no es el mismo, se cierra.
  */
 
 // ---------------------------------------------------------------- Preferencias
@@ -89,18 +87,11 @@ function setLockOnHidden(lockOnHidden: boolean): void {
 
 // ---------------------------------------------------------------- Sesión
 
-/** FNV-1a: solo distingue un token de otro sin dejar una copia del token. */
-function fingerprint(token: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < token.length; i += 1) {
-    hash = Math.imul(hash ^ token.charCodeAt(i), 0x01000193);
-  }
-  return (hash >>> 0).toString(36);
-}
+/** Token con el que se abrió la sesión privada. Solo en memoria. */
+let owner: string | null = null;
 
 function ownerMatches(): boolean {
-  const token = getAuthToken();
-  return token !== null && sessionStorage.getItem(OWNER_KEY) === fingerprint(token);
+  return owner !== null && getAuthToken() === owner;
 }
 
 function hasFlag(): boolean {
@@ -124,45 +115,53 @@ function broadcast(unlocked: boolean): void {
   window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: { unlocked } }));
 }
 
-/** Cierra los dos candados y descarta la clave. Exportada para que useAuth pueda llamarla. */
-export function lockPrivateSession(): void {
+/**
+ * Cierra los dos candados y descarta la clave. `closeViewer` es false cuando la app se está
+ * desmontando: el visor ya se cierra solo y un segundo «atrás» sacaría de la página.
+ */
+function closeSession(closeViewer: boolean): void {
   const wasOpen = hasFlag() || privateVault.getSnapshot().ready;
   lockCount += 1;
   stopWatch();
   sessionStorage.removeItem(SESSION_KEY);
-  sessionStorage.removeItem(OWNER_KEY);
+  owner = null;
   privateVault.lock();
   broadcast(false);
   // GalleryPage vuelve a «Todas», pero su visor guarda la imagen abierta: sin esto, la
   // foto privada seguiría en pantalla después de bloquear. Se cierra por su propio Escape.
   // Solo con un visor abierto (`noaModal`, ver useModalBack): si no, Escape borraría la
-  // selección. Sin cuenta no hace falta: la app entera se desmonta y cierra el visor.
+  // selección.
   const viewerOpen =
     window.location.hash.startsWith("#/galeria") && window.history.state?.noaModal === true;
-  if (wasOpen && viewerOpen && getAuthToken()) {
+  if (closeViewer && wasOpen && viewerOpen) {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   }
 }
 
+/** Bloquea ya. */
+export function lockPrivateSession(): void {
+  closeSession(true);
+}
+
 /** Cierra la sesión privada si ya no corresponde: otra cuenta, sin cuenta o sin actividad. */
-export function enforcePrivateSession(): void {
+function enforceSession(closeViewer = true): void {
   if (!hasFlag() && !privateVault.getSnapshot().ready) {
     stopWatch();
     return;
   }
-  if (!ownerMatches() || Date.now() - lastActivity >= IDLE_LOCK_MS) lockPrivateSession();
+  if (!ownerMatches() || Date.now() - lastActivity >= IDLE_LOCK_MS) closeSession(closeViewer);
 }
 
 function bindOwner(token: string): void {
-  sessionStorage.setItem(OWNER_KEY, fingerprint(token));
+  owner = token;
   lastActivity = Date.now();
-  watchTimer ??= setInterval(enforcePrivateSession, WATCH_MS);
+  watchTimer ??= setInterval(() => enforceSession(), WATCH_MS);
 }
 
 if (typeof window !== "undefined") {
   const onActivity = () => {
     // Un equipo que despierta puede recibir el toque antes que el temporizador.
-    if (Date.now() - lastActivity >= IDLE_LOCK_MS) enforcePrivateSession();
+    if (Date.now() - lastActivity >= IDLE_LOCK_MS) enforceSession();
     lastActivity = Date.now();
   };
   for (const type of ["pointerdown", "keydown", "wheel", "touchmove"]) {
@@ -170,9 +169,9 @@ if (typeof window !== "undefined") {
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && prefs.lockOnHidden) lockPrivateSession();
-    else enforcePrivateSession();
+    else enforceSession();
   });
-  window.addEventListener("noa:unauthorized", lockPrivateSession);
+  window.addEventListener("noa:unauthorized", () => closeSession(false));
   window.addEventListener("storage", (event) => {
     if (event.key === PREFS_KEY) {
       const wasEnabled = prefs.vaultEnabled;
@@ -180,12 +179,12 @@ if (typeof window !== "undefined") {
       if (wasEnabled && !prefs.vaultEnabled) lockPrivateSession();
       for (const listener of [...prefsListeners]) listener();
     }
-    enforcePrivateSession();
+    enforceSession();
   });
 
-  // Al cargar: una marca de otra cuenta (o anterior a la huella) no abre nada.
-  enforcePrivateSession();
-  if (hasFlag()) watchTimer = setInterval(enforcePrivateSession, WATCH_MS);
+  // Una marca que sobrevivió a recargar no abre nada: este módulo carga con la galería o
+  // Configuración y nadie vigiló la cuenta ni la inactividad mientras tanto.
+  closeSession(false);
 }
 
 async function unlock(pin: string): Promise<boolean> {
@@ -204,7 +203,7 @@ async function unlock(pin: string): Promise<boolean> {
 }
 
 async function openVault(open: (pin: string) => Promise<void>, pin: string): Promise<void> {
-  enforcePrivateSession();
+  enforceSession();
   const token = getAuthToken();
   if (!token) throw new VaultError("locked");
   const startedAt = lockCount;
@@ -227,7 +226,7 @@ async function moveToPrivate(
   items: MoveToPrivateItem[],
   options?: MoveToPrivateOptions,
 ): Promise<MoveToPrivateResult> {
-  enforcePrivateSession();
+  enforceSession();
   return privateVault.moveToPrivate(items, options);
 }
 
@@ -236,7 +235,7 @@ async function moveToGeneral(
   ids: string[],
   confirmation: { acknowledged: boolean },
 ): Promise<{ ids: string[] }> {
-  enforcePrivateSession();
+  enforceSession();
   return privateVault.moveToGeneral(ids, confirmation);
 }
 
@@ -281,7 +280,7 @@ export function usePrivateVault(): UsePrivateVaultReturn {
     // El error queda en `vaultError`.
     privateVault.refresh().catch(() => {});
     // Cerrar sesión desmonta la app: al salir se comprueba sin esperar al temporizador.
-    return enforcePrivateSession;
+    return () => enforceSession(false);
   }, []);
 
   return {

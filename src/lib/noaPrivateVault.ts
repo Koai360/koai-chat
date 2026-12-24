@@ -318,6 +318,9 @@ function connect(): Promise<IDBDatabase> {
   return opening;
 }
 
+/** Aborta la escritura abierta, si hay una (la cola garantiza que nunca hay dos). */
+let cancelWrite: (() => void) | null = null;
+
 type StoreName = typeof ENTRIES | typeof GENERAL;
 
 /**
@@ -334,8 +337,14 @@ async function transact<T>(
     let reason: VaultError | null = null;
     const tx = db.transaction(stores, mode, mode === "readwrite" ? { durability: "strict" } : {});
     let result: () => T;
-    tx.oncomplete = () => resolve(result());
-    tx.onabort = () => reject(reason ?? asVaultError(tx.error));
+    tx.oncomplete = () => {
+      if (mode === "readwrite") cancelWrite = null;
+      resolve(result());
+    };
+    tx.onabort = () => {
+      if (mode === "readwrite") cancelWrite = null;
+      reject(reason ?? asVaultError(tx.error));
+    };
     const fail = (code: VaultErrorCode) => {
       if (reason) return;
       reason = new VaultError(code);
@@ -345,6 +354,7 @@ async function transact<T>(
         // Ya se estaba confirmando: decide `oncomplete`, no se puede deshacer.
       }
     };
+    if (mode === "readwrite") cancelWrite = () => fail("cancelled");
     try {
       result = run(tx, fail);
     } catch (error) {
@@ -445,8 +455,6 @@ function activeLockout(): number | null {
 let session: Session | null = null;
 /** Cambia en cada bloqueo: lo que estaba en curso compara y se descarta. */
 let epoch = 0;
-/** Aborta la escritura que esté abierta en este momento, si hay una. */
-let cancelWrite: (() => void) | null = null;
 const objectUrls = new Set<string>();
 const listeners = new Set<() => void>();
 let snapshot: VaultSnapshot = { exists: null, ready: false, error: null, lockoutUntil: null };
@@ -496,25 +504,20 @@ async function commitMove(
   assertOpen: () => void,
   write: (entries: IDBObjectStore, general: IDBObjectStore, fail: (code: VaultErrorCode) => void) => void,
 ): Promise<void> {
-  try {
-    await transact([ENTRIES, GENERAL], "readwrite", (tx, fail) => {
-      cancelWrite = () => fail("cancelled");
-      const entries = tx.objectStore(ENTRIES);
-      const check = entries.get(HEADER);
-      check.onsuccess = () => {
-        if ((check.result as HeaderRow | undefined)?.rev !== current.rev) return fail("conflict");
-        try {
-          assertOpen();
-          write(entries, tx.objectStore(GENERAL), fail);
-        } catch (error) {
-          fail(asVaultError(error).code);
-        }
-      };
-      return () => undefined;
-    });
-  } finally {
-    cancelWrite = null;
-  }
+  await transact([ENTRIES, GENERAL], "readwrite", (tx, fail) => {
+    const entries = tx.objectStore(ENTRIES);
+    const check = entries.get(HEADER);
+    check.onsuccess = () => {
+      if ((check.result as HeaderRow | undefined)?.rev !== current.rev) return fail("conflict");
+      try {
+        assertOpen();
+        write(entries, tx.objectStore(GENERAL), fail);
+      } catch (error) {
+        fail(asVaultError(error).code);
+      }
+    };
+    return () => undefined;
+  });
 }
 
 /** Borra una fila solo si sigue siendo la que se leyó. */
@@ -583,11 +586,11 @@ async function create(pin: string): Promise<void> {
       proof: await seal(key, PROOF, encoder.encode(JSON.stringify({ app: "noa", v: 1 }))),
       rev: crypto.randomUUID(),
     };
-    if (epoch !== startedAt) throw new VaultError("cancelled");
     await transact([ENTRIES], "readwrite", (tx, fail) => {
       const store = tx.objectStore(ENTRIES);
       const keys = store.getAllKeys();
       keys.onsuccess = () => {
+        if (epoch !== startedAt) return fail("cancelled");
         // Con otra cabecera (otra ventana ganó) o con registros huérfanos, escribir una
         // nueva los dejaría ilegibles para siempre.
         if (keys.result.includes(HEADER)) fail("exists");

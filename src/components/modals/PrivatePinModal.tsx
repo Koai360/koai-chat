@@ -3,7 +3,7 @@ import { Dialog } from "radix-ui";
 import { Eye, LockKeyhole } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { usePrivateVault } from "@/hooks/usePrivateMode";
-import { VAULT_PIN_PATTERN, VaultError } from "@/lib/noaPrivateVault";
+import { privateVault, VAULT_PIN_PATTERN, VaultError } from "@/lib/noaPrivateVault";
 
 export type PrivatePinIntent = "unlock" | "to-private" | "to-general";
 
@@ -322,7 +322,14 @@ function useSecondsLeft(until: number | null): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!until) return;
-    const tick = () => setNow(Date.now());
+    let last = Date.now();
+    const tick = () => {
+      const current = Date.now();
+      // Reloj atrasado: la bóveda corrige la espera al volver a leerla.
+      if (current < last - 1000) privateVault.refresh().catch(() => {});
+      last = current;
+      setNow(current);
+    };
     const first = setTimeout(tick, 0);
     const timer = setInterval(tick, 500);
     return () => {

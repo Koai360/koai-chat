@@ -21,15 +21,19 @@ import { navigate } from "@/lib/routing";
 
 export interface ImageStudioPageProps {
   /** Separa el almacén local por cuenta. Pasar el id del usuario. */
-  ownerKey?: string;
+  ownerKey: string;
   /** Pieza abierta con "Abrir en lienzo" desde la Galería. */
   initialAsset?: InitialAsset | null;
-  onInitialAssetHandled?: () => void;
+  /** Recibe el id atendido: limpiar `initialAsset` solo si sigue siendo ese. */
+  onInitialAssetHandled?: (id: string) => void;
   onBack?: () => void;
   onOpenGallery?: () => void;
   /** Conector a `/api/noa44/orders`. Sin él, la solicitud queda en vista previa. */
   onSubmitPlan?: (plan: StudioPlan) => Promise<string | void>;
 }
+
+const onConflict = (copyName: string) =>
+  toast.warning(`Este proyecto cambió en otra pestaña. Tus cambios quedaron en «${copyName}».`);
 
 /**
  * Coloca la pieza en su proyecto de origen (o en uno nuevo de su mismo espacio) y deja
@@ -65,8 +69,13 @@ function placeAsset(
 }
 
 /** Creación de imágenes (`#creacion-imagenes`): proyectos, lienzo y consumo. */
-export function ImageStudioPage({
-  ownerKey = "local",
+export function ImageStudioPage(props: ImageStudioPageProps) {
+  // Cambiar de cuenta remonta todo: nada de una cuenta se guarda en la base de otra.
+  return <Studio key={props.ownerKey} {...props} />;
+}
+
+function Studio({
+  ownerKey,
   initialAsset,
   onInitialAssetHandled,
   onBack,
@@ -74,11 +83,18 @@ export function ImageStudioPage({
   onSubmitPlan,
 }: ImageStudioPageProps) {
   const { projects, ledger, ready, persistent, storageError, addProject, updateProject, purgePrivate, importEvents } =
-    useStudioData(ownerKey);
+    useStudioData(ownerKey, onConflict);
   const { isUnlocked } = usePrivateMode();
   const [openId, setOpenId] = useState<string | null>(null);
   const [showConsumption, setShowConsumption] = useState(false);
   const handled = useRef<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const visible = isUnlocked ? projects : projects.filter((p) => p.zone !== "private");
   const open = visible.find((p) => p.id === openId);
@@ -97,7 +113,7 @@ export function ImageStudioPage({
     handled.current = initialAsset.id;
     if (initialAsset.hidden && !isUnlocked) {
       toast.error("Desbloquea la galería privada para abrir esta imagen.");
-      onInitialAssetHandled?.();
+      onInitialAssetHandled?.(initialAsset.id);
       return;
     }
     const open = async () => {
@@ -105,6 +121,8 @@ export function ImageStudioPage({
       if (!size.width || !size.height) {
         size = await measureImage(initialAsset.url).catch(() => ({ width: 1024, height: 1024 }));
       }
+      // Se salió de la página mientras se medía: el próximo montaje la atiende.
+      if (!mounted.current) return;
       const zone: StudioZone = initialAsset.hidden ? "private" : "general";
       const origin = projects.find((p) => p.zone === zone && p.assets.some((a) => a.sourceId === initialAsset.id));
       const now = Date.now();
@@ -112,7 +130,7 @@ export function ImageStudioPage({
       const project = origin ?? placeAsset(undefined, initialAsset, size, now);
       if (!origin) addProject(project);
       setOpenId(project.id);
-      onInitialAssetHandled?.();
+      onInitialAssetHandled?.(initialAsset.id);
     };
     void open();
   }, [initialAsset, ready, isUnlocked, projects, addProject, updateProject, onInitialAssetHandled]);

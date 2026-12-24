@@ -20,6 +20,8 @@ export function StudioChat({
   thread,
   plan,
   busy,
+  unconfirmed,
+  onDismissPending,
   onDraft,
   onSend,
   onRemoveRef,
@@ -32,6 +34,9 @@ export function StudioChat({
   /** Plan calculado con el borrador actual. */
   plan: StudioPlan;
   busy: boolean;
+  /** Hubo un envío cuya respuesta se perdió (se salió del lienzo). */
+  unconfirmed: boolean;
+  onDismissPending: () => void;
   onDraft: (text: string) => void;
   onSend: () => void;
   onRemoveRef: (assetId: string) => void;
@@ -122,6 +127,14 @@ export function StudioChat({
                 </li>
               ))}
           </ul>
+        )}
+        {unconfirmed && (
+          <p role="alert" className="flex items-center gap-2 text-[12px] text-[var(--color-warning)]">
+            <span className="flex-1">Hay un envío sin confirmar. Revisa el consumo antes de reintentar.</span>
+            <Button type="button" size="sm" onClick={onDismissPending}>
+              Ya lo revisé
+            </Button>
+          </p>
         )}
         {grokOver && (
           <p role="alert" className="text-[12px] text-[var(--color-warning)]">

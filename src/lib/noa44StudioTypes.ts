@@ -127,10 +127,14 @@ export interface StudioThread {
   points: StudioPoint[];
   engine: EngineId;
   direction: ArtDirection;
+  /** Id de la solicitud enviada cuya respuesta todavía no se registró. */
+  pending?: string;
 }
 
 export interface StudioProject {
   id: string;
+  /** Marca del último guardado (la pone el almacén). */
+  rev?: string;
   name: string;
   client: string;
   zone: StudioZone;
@@ -149,7 +153,8 @@ export interface InitialAsset {
   prompt?: string;
   width?: number | null;
   height?: number | null;
-  hidden?: boolean;
+  /** Obligatorio: una pieza privada que entre como general acabaría escrita en disco. */
+  hidden: boolean;
 }
 
 export const newId = (prefix: string): string =>
@@ -308,6 +313,10 @@ export interface StudioPlan {
   scope: StudioZone;
   task: StudioTask;
   engine: Exclude<EngineId, "auto">;
+  /** Id de modelo que espera `prepareRequest` de `motor-noa.mjs`. */
+  model: string;
+  /** Lo pone el envío; sirve de llave de idempotencia. */
+  requestId?: string;
   selection: "auto" | "explicit";
   source: string;
   refs: PlanRef[];
@@ -327,6 +336,8 @@ const MENTIONS: [EngineId, RegExp][] = [
   ["auto", /@auto\b/i],
   ["gemini-nano-banana-3", /@(?:nano\s*banana|nbp)\b/i],
   ["gpt-image-2.6-flare", /@gpt(?:\s*image)?(?:\s*2\.6)?\s*flare\b/i],
+  ["gpt-image-2.6-sunburst", /@gpt(?:\s*image)?(?:\s*2\.6)?\s*sunburst\b/i],
+  // "@gpt" a secas: el modelo depende de si hay referencias (lo resuelve buildPlan).
   ["gpt-image-2.6-sunburst", /@gpt(?:\s*image)?\b/i],
   ["grok-imagine-image-2.0", /@grok\b/i],
   ["flux-3-image", /@flux\s*3?\b/i],
@@ -360,6 +371,12 @@ function autoEngine(task: StudioTask, text: string, refs: number): Exclude<Engin
   return refs ? "gpt-image-2.6-sunburst" : "gpt-image-2.6-flare";
 }
 
+/** Vectorizar y ampliar usan nombres internos en `motor-noa.mjs`. */
+const MODEL_NAMES: Partial<Record<EngineId, string>> = {
+  recraft: "Recraft · vectorización",
+  topaz: "Topaz · ampliación",
+};
+
 export function buildPlan(project: StudioProject, thread: StudioThread, text = thread.draft): StudioPlan {
   const source = text.trim();
   const byId = new Map(project.assets.map((a) => [a.id, a]));
@@ -373,7 +390,13 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
   const points = thread.points.map((p) => ({ id: p.assetId, n: p.n, x: p.x, y: p.y, note: p.note, tolerance: p.tol }));
   const task = detectTask(source, refs.length, points.length);
   const requested = mentionedEngine(source) ?? thread.engine;
-  const engine = requested === "auto" ? autoEngine(task, source, refs.length) : requested;
+  const bareGpt = /@gpt(?:\s*image)?\b/i.test(source) && !/flare|sunburst/i.test(source);
+  const engine =
+    requested === "auto"
+      ? autoEngine(task, source, refs.length)
+      : bareGpt && requested === "gpt-image-2.6-sunburst" && !refs.length && !points.length
+        ? "gpt-image-2.6-flare"
+        : requested;
 
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -389,6 +412,9 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
     if (!refs[Number(m[1]) - 1]) errors.push(`Falta la referencia ${m[0]}.`);
   if (points.length && !engine.startsWith("gpt-image"))
     warnings.push("La edición por zonas con máscara solo tiene adaptador para GPT Image.");
+
+  if (engine === "gpt-image-2.6-flare" && (refs.length || points.length))
+    warnings.push("Flare crea desde cero. Para editar con referencias usa Sunburst.");
 
   const brand = project.brand;
   const output = thread.direction.output;
@@ -423,6 +449,7 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
     scope: project.zone,
     task,
     engine,
+    model: MODEL_NAMES[engine] ?? engine,
     selection: requested === "auto" ? "auto" : "explicit",
     source,
     refs,

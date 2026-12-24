@@ -72,7 +72,7 @@ export function ArtDirectionPanel({
             leadingIcon={<Download className="size-4" />}
             disabled={project.zone === "private"}
             onClick={() =>
-              downloadText(`noa-plan-${fileSlug(project.name)}.json`, JSON.stringify(plan, null, 2), "application/json")
+              void downloadText(`noa-plan-${fileSlug(project.name)}.json`, JSON.stringify(plan, null, 2), "application/json")
             }
           >
             Guardar plan JSON

@@ -132,6 +132,11 @@ export function StudioCanvas({
   const move = (e: ReactPointerEvent<HTMLDivElement>) => {
     const prev = pointers.current.get(e.pointerId);
     if (!prev) return;
+    // Ratón sin botón: se perdió el pointerup (p. ej. menú contextual).
+    if (e.pointerType === "mouse" && e.buttons === 0) {
+      pointers.current.delete(e.pointerId);
+      return;
+    }
     const next = { x: e.clientX, y: e.clientY };
     const g = gesture.current;
     const rect = e.currentTarget.getBoundingClientRect();
@@ -194,6 +199,9 @@ export function StudioCanvas({
         onPointerMove={move}
         onPointerUp={up}
         onPointerCancel={up}
+        onLostPointerCapture={(e) => pointers.current.delete(e.pointerId)}
+        // Ctrl+clic en Mac es "marcar", no menú contextual.
+        onContextMenu={(e) => e.preventDefault()}
         aria-label="Tablero del proyecto"
         role="group"
         className={cn(

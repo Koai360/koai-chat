@@ -35,6 +35,8 @@ import { StudioChatSplit } from "./StudioChatSplit";
 import { IMAGE_ACCEPT, downloadText, readImageFile } from "./studioFiles";
 import { useBackLayer } from "./useBackLayer";
 
+const inFlight = new Set<string>();
+
 type Panel = "images" | "threads" | "client" | "rename" | "brand" | "consumption" | "direction" | { point: number } | null;
 
 export type ProjectUpdater = (change: (p: StudioProject) => StudioProject, options?: { touch?: boolean }) => void;
@@ -62,12 +64,14 @@ export function StudioWorkspace({
 }) {
   const [panel, setPanel] = useState<Panel>(null);
   const [markMode, setMarkMode] = useState(false);
-  const [busy, setBusy] = useState(false);
   const sending = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const close = useBackLayer(onClose);
   const thread = activeThread(project);
   const plan = buildPlan(project, thread);
+  const busy = Boolean(thread.pending);
+  /** En vuelo desde ESTE montaje o desde uno anterior de la misma sesión. */
+  const live = Boolean(thread.pending && inFlight.has(thread.pending));
 
   const editThread = (change: (t: StudioThread) => StudioThread, touch = false, threadId = thread.id) =>
     update((p) => updateThread(p, threadId, change), { touch });
@@ -97,7 +101,8 @@ export function StudioWorkspace({
       toast.warning(result.reason === "points-full" ? `Máximo ${MAX_POINTS} puntos.` : `Máximo ${MAX_REFS} referencias.`);
       return;
     }
-    editThread(() => result.thread, true);
+    // Sobre el hilo vigente: una respuesta que llegue a la vez no se pierde.
+    editThread((t) => addPoint(t, assetId, x, y).thread, true);
   };
 
   const addImages = async (files: FileList | null) => {
@@ -119,37 +124,43 @@ export function StudioWorkspace({
   };
 
   const send = async () => {
-    if (sending.current) return;
+    if (sending.current || thread.pending) return;
     const current = buildPlan(project, thread);
     if (current.errors.length) {
       toast.error(current.errors.join(" "));
       return;
     }
-    sending.current = true;
-    setBusy(true);
     const threadId = thread.id;
     const append = (message: Omit<StudioMessage, "id" | "at">) =>
       editThread((t) => ({ ...t, messages: [...t.messages, { ...message, id: newId("msg"), at: Date.now() }] }), true, threadId);
 
-    append({ from: "user", text: current.source || current.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: current });
+    const requestId = newId("req");
+    const request: StudioPlan = { ...current, requestId };
+    append({ from: "user", text: current.source || current.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request });
     editThread((t) => ({ ...t, draft: "" }), false, threadId);
+    if (!onSubmitPlan) {
+      append({
+        from: "noa",
+        text: "Plan preparado (vista previa). No se generó ninguna imagen ni hubo cargos: la ejecución todavía no está conectada.",
+      });
+      return;
+    }
+    const sentPoints = new Set(thread.points.map((p) => p.id));
+    sending.current = true;
+    inFlight.add(requestId);
+    editThread((t) => ({ ...t, pending: requestId }), true, threadId);
     try {
-      if (!onSubmitPlan) {
-        append({
-          from: "noa",
-          text: "Plan preparado (vista previa). No se generó ninguna imagen ni hubo cargos: la ejecución todavía no está conectada.",
-        });
-        return;
-      }
-      const reply = await onSubmitPlan(current);
+      const reply = await onSubmitPlan(request);
       append({ from: "noa", text: reply || "Solicitud enviada." });
-      editThread((t) => ({ ...t, points: [] }), false, threadId);
+      // Solo los puntos enviados: los marcados mientras se esperaba se quedan.
+      editThread((t) => ({ ...t, points: t.points.filter((p) => !sentPoints.has(p.id)) }), false, threadId);
     } catch {
       // Puede haber habido cargo: no se reintenta solo.
       append({ from: "noa", text: "No pude confirmar el envío. Revisa el consumo antes de reintentar." });
     } finally {
+      inFlight.delete(requestId);
       sending.current = false;
-      setBusy(false);
+      editThread((t) => ({ ...t, pending: undefined }), false, threadId);
     }
   };
 
@@ -205,7 +216,10 @@ export function StudioWorkspace({
           <DropdownSeparator />
           <DropdownItem
             icon={<Download className="size-4" />}
-            onClick={() => downloadText(`${fileSlug(project.name)}-NOA.json`, projectToJson(project), "application/json")}
+            onClick={() => {
+              if (project.zone === "private") toast.info("Un proyecto privado no se exporta: quedaría sin cifrar en el dispositivo.");
+              else void downloadText(`${fileSlug(project.name)}-NOA.json`, projectToJson(project), "application/json");
+            }}
           >
             Exportar JSON (copia editable)
           </DropdownItem>
@@ -239,6 +253,8 @@ export function StudioWorkspace({
             thread={thread}
             plan={plan}
             busy={busy}
+            unconfirmed={busy && !live}
+            onDismissPending={() => editThread((t) => ({ ...t, pending: undefined }))}
             onDraft={(draft) => editThread((t) => ({ ...t, draft }))}
             onSend={() => void send()}
             onRemoveRef={(id) => editThread((t) => removeReference(t, id))}

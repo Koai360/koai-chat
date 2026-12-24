@@ -13,26 +13,28 @@ interface Layer {
   close: () => void;
 }
 
+/** Número de capa guardado en la entrada actual (0 = no es una entrada nuestra). */
+const layerAt = () => (history.state as { noaStudioLayer?: number } | null)?.noaStudioLayer ?? 0;
+
 const stack: Layer[] = [];
-let depth = 0;
+// Tras recargar, la entrada actual puede ser una capa antigua: se cuenta para reutilizarla.
+let depth = layerAt();
 let ignorePop = false;
 let scheduled = false;
 let listening = false;
-
-const ours = () => Boolean((history.state as { noaStudioLayer?: boolean } | null)?.noaStudioLayer);
 
 function sync() {
   scheduled = false;
   if (ignorePop) return; // hay un history.go en vuelo; onPop vuelve a sincronizar
   while (depth < stack.length) {
-    history.pushState({ noaStudioLayer: true }, "", window.location.hash || "#/");
     depth++;
+    history.pushState({ noaStudioLayer: depth }, "", window.location.hash || "#/");
   }
   if (depth > stack.length) {
     const extra = depth - stack.length;
     depth = stack.length;
     // Si ya se navegó a otra página, la entrada actual no es nuestra: no deshacer eso.
-    if (ours()) {
+    if (layerAt()) {
       ignorePop = true;
       history.go(-extra);
     }
@@ -51,10 +53,16 @@ function onPop() {
     schedule();
     return;
   }
-  const top = stack.at(-1);
-  if (!top || !depth) return;
-  depth--;
-  top.close();
+  const at = layerAt();
+  if (at > depth) {
+    // "Adelante" hacia una capa ya cerrada: no hay qué reabrir, se vuelve donde estábamos.
+    ignorePop = true;
+    history.go(depth - at);
+    return;
+  }
+  const closing = stack.slice(at, depth).reverse();
+  depth = at;
+  for (const layer of closing) layer.close();
 }
 
 /** Devuelve `close`: úsalo en lugar de `onClose` para los cierres manuales. */

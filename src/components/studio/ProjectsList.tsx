@@ -142,7 +142,7 @@ export function ProjectsList({
                     <span className="mt-1.5 block truncate text-[13px] text-white/90">{p.name}</span>
                     {(p.client || p.zone === "private") && (
                       <span className="block truncate text-[11px] text-white/50">
-                        {p.zone === "private" ? "Privado · solo esta sesión" : p.client}
+                        {p.zone === "private" ? "Privado · se descarta al salir" : p.client}
                       </span>
                     )}
                   </button>

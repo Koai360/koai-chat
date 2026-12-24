@@ -163,7 +163,7 @@ export function ConsumptionPanel({
             size="sm"
             disabled={showSample || !visible.length}
             leadingIcon={<Download className="size-4" />}
-            onClick={() => downloadText("noa-consumo.json", chargesToJson(visible), "application/json")}
+            onClick={() => void downloadText("noa-consumo.json", chargesToJson(visible), "application/json")}
           >
             JSON
           </Button>
@@ -172,7 +172,8 @@ export function ConsumptionPanel({
             size="sm"
             disabled={showSample || !visible.length}
             leadingIcon={<Download className="size-4" />}
-            onClick={() => downloadText("noa-consumo.csv", chargesToCsv(visible), "text/csv;charset=utf-8")}
+            // BOM: sin él Excel en Windows rompe los acentos.
+            onClick={() => void downloadText("noa-consumo.csv", String.fromCharCode(0xfeff) + chargesToCsv(visible), "text/csv;charset=utf-8")}
           >
             CSV
           </Button>

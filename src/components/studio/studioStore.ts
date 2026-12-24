@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   importCharges,
+  newId,
   type ChargeEvent,
   type StudioProject,
 } from "@/lib/noa44StudioTypes";
@@ -11,21 +12,54 @@ import {
  * Regla de privacidad: los proyectos `zone: "private"` NUNCA se escriben a disco ni a la
  * memoria compartida del módulo. Viven solo en el estado de la página y se descartan al
  * salir o al bloquear el modo privado.
+ *
+ * Las imágenes locales (data URL) se guardan aparte y UNA vez: si fueran dentro del
+ * proyecto, cada tecla del borrador reescribiría decenas de MB.
+ *
+ * Cada guardado lleva una marca `rev`. Si en disco hay una marca que esta página no vio
+ * (otra pestaña escribió), no se pisa: lo nuestro queda como copia.
  */
 
 const PROJECTS = "projects";
+const IMAGES = "images";
 const META = "meta";
 const LEDGER_KEY = "ledger";
 const SAVE_DELAY = 400;
+const OPEN_TIMEOUT = 4000;
+const REF = "idb:";
+
+/** Marcas que esta página leyó o escribió, por proyecto. */
+type Seen = Map<string, Set<string>>;
+
+const remember = (seen: Seen, p: StudioProject) => {
+  if (!p.rev) return;
+  const marks = seen.get(p.id) ?? new Set<string>();
+  marks.add(p.rev);
+  seen.set(p.id, marks);
+};
+
+interface SaveResult {
+  /** La versión de la otra pestaña, si hubo choque. */
+  disk: StudioProject;
+  copy: StudioProject;
+}
 
 interface Backend {
   persistent: boolean;
   loadProjects(): Promise<StudioProject[]>;
-  saveProject(p: StudioProject): Promise<void>;
+  saveProject(p: StudioProject, seen: Seen): Promise<SaveResult | null>;
   loadLedger(): Promise<ChargeEvent[]>;
   importLedger(text: string, bytes: number): Promise<ChargeEvent[]>;
 }
 
+const copyOf = (p: StudioProject): StudioProject => ({
+  ...p,
+  id: newId("p"),
+  name: `${p.name.slice(0, 70)} (copia)`,
+  rev: newId("r"),
+});
+
+/** Sin IndexedDB: vive lo que viva la pestaña (se conserva al cambiar de página). */
 function memoryBackend(): Backend {
   const projects = new Map<string, StudioProject>();
   let ledger: ChargeEvent[] = [];
@@ -34,6 +68,7 @@ function memoryBackend(): Backend {
     loadProjects: async () => [...projects.values()],
     saveProject: async (p) => {
       projects.set(p.id, p);
+      return null;
     },
     loadLedger: async () => ledger,
     importLedger: async (text, bytes) => (ledger = importCharges(ledger, text, bytes)),
@@ -41,26 +76,96 @@ function memoryBackend(): Backend {
 }
 
 function idbBackend(db: IDBDatabase): Backend {
-  const done = (tx: IDBTransaction) =>
-    new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error("No se pudo guardar."));
-      tx.onerror = () => reject(tx.error ?? new Error("No se pudo guardar."));
-    });
   const request = <T,>(req: IDBRequest<T>) =>
     new Promise<T>((resolve, reject) => {
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
+  const done = (tx: IDBTransaction) =>
+    new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new DOMException("No se pudo guardar.", "AbortError"));
+    });
+
+  /** Saca las data URL del registro y las deja en su almacén (solo si no están ya). */
+  const put = (tx: IDBTransaction, p: StudioProject) => {
+    const images = tx.objectStore(IMAGES);
+    const assets = p.assets.map((a) => {
+      if (!a.src.startsWith("data:")) return a;
+      const has = images.getKey(a.id);
+      has.onsuccess = () => {
+        if (has.result === undefined) images.put(a.src, a.id);
+      };
+      return { ...a, src: REF + a.id };
+    });
+    tx.objectStore(PROJECTS).put({ ...p, assets });
+  };
+
+  const hydrate = (images: Map<string, string>, p: StudioProject): StudioProject => ({
+    ...p,
+    assets: p.assets.map((a) => (a.src.startsWith(REF) ? { ...a, src: images.get(a.src.slice(REF.length)) ?? "" } : a)),
+  });
+
   return {
     persistent: true,
-    loadProjects: () =>
-      request(db.transaction(PROJECTS).objectStore(PROJECTS).getAll() as IDBRequest<StudioProject[]>),
-    saveProject: async (p) => {
-      const tx = db.transaction(PROJECTS, "readwrite");
+    // Lee proyectos e imágenes y, de paso, borra las imágenes que ya no usa ningún proyecto.
+    loadProjects: async () => {
+      const tx = db.transaction([PROJECTS, IMAGES], "readwrite");
       const finished = done(tx);
-      tx.objectStore(PROJECTS).put(p);
+      const images = new Map<string, string>();
+      let records: StudioProject[] = [];
+      const all = tx.objectStore(PROJECTS).getAll() as IDBRequest<StudioProject[]>;
+      all.onsuccess = () => {
+        records = all.result;
+        const used = new Set(
+          records.flatMap((p) => p.assets.filter((a) => a.src.startsWith(REF)).map((a) => a.src.slice(REF.length))),
+        );
+        const cursor = tx.objectStore(IMAGES).openCursor();
+        cursor.onsuccess = () => {
+          const c = cursor.result;
+          if (!c) return;
+          const key = String(c.key);
+          if (used.has(key)) images.set(key, c.value as string);
+          else c.delete();
+          c.continue();
+        };
+      };
       await finished;
+      return records.map((p) => hydrate(images, p));
+    },
+    saveProject: async (p, seen) => {
+      const tx = db.transaction([PROJECTS, IMAGES], "readwrite");
+      const finished = done(tx);
+      let clash: { disk: StudioProject; copy: StudioProject } | null = null;
+      const read = tx.objectStore(PROJECTS).get(p.id) as IDBRequest<StudioProject | undefined>;
+      read.onsuccess = () => {
+        const disk = read.result;
+        if (disk?.rev && !seen.get(p.id)?.has(disk.rev)) {
+          const copy = copyOf(p);
+          remember(seen, copy);
+          put(tx, copy);
+          clash = { disk, copy };
+          return;
+        }
+        const next = { ...p, rev: newId("r") };
+        remember(seen, next);
+        put(tx, next);
+      };
+      await finished;
+      // TypeScript no ve la asignación dentro del callback.
+      const found = clash as { disk: StudioProject; copy: StudioProject } | null;
+      if (!found) return null;
+      const images = new Map<string, string>();
+      const store = db.transaction(IMAGES).objectStore(IMAGES);
+      await Promise.all(
+        found.disk.assets
+          .filter((a) => a.src.startsWith(REF))
+          .map(async (a) => {
+            const key = a.src.slice(REF.length);
+            images.set(key, ((await request(store.get(key))) as string | undefined) ?? "");
+          }),
+      );
+      return { disk: hydrate(images, found.disk), copy: found.copy };
     },
     loadLedger: async () =>
       ((await request(db.transaction(META).objectStore(META).get(LEDGER_KEY))) as ChargeEvent[] | undefined) ?? [],
@@ -103,15 +208,27 @@ function openBackend(ownerKey: string): Promise<Backend> {
         const open = indexedDB.open(`noa44-studio:${ownerKey}`, 1);
         open.onupgradeneeded = () => {
           open.result.createObjectStore(PROJECTS, { keyPath: "id" });
+          open.result.createObjectStore(IMAGES);
           open.result.createObjectStore(META);
         };
         open.onsuccess = () => {
-          if (settled) open.result.close();
-          else finish(idbBackend(open.result));
+          const db = open.result;
+          if (settled) return db.close();
+          // iOS cierra la conexión al volver de segundo plano: la siguiente vez se reabre.
+          db.onclose = () => backends.delete(ownerKey);
+          db.onversionchange = () => {
+            db.close();
+            backends.delete(ownerKey);
+          };
+          finish(idbBackend(db));
         };
         open.onerror = () => finish(memoryBackend());
-        // Safari privado / base trabada: no dejar la página cargando para siempre.
-        setTimeout(() => finish(memoryBackend()), 4000);
+        // Base trabada: no dejar la página cargando, y NO recordar este respaldo (se reintenta).
+        setTimeout(() => {
+          if (settled) return;
+          backends.delete(ownerKey);
+          finish(memoryBackend());
+        }, OPEN_TIMEOUT);
       } catch {
         finish(memoryBackend());
       }
@@ -121,73 +238,120 @@ function openBackend(ownerKey: string): Promise<Backend> {
   return backend;
 }
 
-export function useStudioData(ownerKey: string) {
+/** Ejecuta sobre la conexión; si la conexión falló (no la cuota), la reabre y reintenta una vez. */
+async function withBackend<T>(ownerKey: string, run: (b: Backend) => Promise<T>): Promise<T> {
+  try {
+    return await run(await openBackend(ownerKey));
+  } catch (err) {
+    if (!(err instanceof DOMException) || err.name === "QuotaExceededError") throw err;
+    backends.delete(ownerKey);
+    return run(await openBackend(ownerKey));
+  }
+}
+
+/** Montar con `key={ownerKey}`: el estado no se comparte entre cuentas. */
+export function useStudioData(ownerKey: string, onConflict: (copyName: string) => void) {
   const [projects, setProjects] = useState<StudioProject[]>([]);
   const [ledger, setLedger] = useState<ChargeEvent[]>([]);
   const [ready, setReady] = useState(false);
   const [persistent, setPersistent] = useState(true);
   const [storageError, setStorageError] = useState(false);
-  const backendRef = useRef<Backend | null>(null);
   const projectsRef = useRef<StudioProject[]>([]);
+  const readyRef = useRef(false);
   const dirtyRef = useRef(new Set<string>());
+  const failedRef = useRef(new Set<string>());
+  const seenRef = useRef<Seen>(new Map());
+  const onConflictRef = useRef(onConflict);
+  useEffect(() => {
+    onConflictRef.current = onConflict;
+  }, [onConflict]);
 
   const flush = useCallback(() => {
-    const backend = backendRef.current;
-    if (!backend) return;
+    if (!readyRef.current) return;
     const ids = [...dirtyRef.current];
     dirtyRef.current.clear();
     for (const id of ids) {
       const p = projectsRef.current.find((x) => x.id === id);
       if (!p || p.zone === "private") continue;
-      backend.saveProject(p).then(
-        () => setStorageError(false),
+      withBackend(ownerKey, (b) => b.saveProject(p, seenRef.current)).then(
+        (clash) => {
+          failedRef.current.delete(id);
+          setStorageError(failedRef.current.size > 0);
+          if (!clash) return;
+          remember(seenRef.current, clash.disk);
+          // Lo que se haya tecleado desde el guardado también va a la copia.
+          const current = projectsRef.current.find((x) => x.id === id) ?? p;
+          const copy = { ...current, id: clash.copy.id, name: clash.copy.name, rev: clash.copy.rev };
+          dirtyRef.current.delete(id);
+          dirtyRef.current.add(copy.id);
+          setProjects((prev) => [...prev.map((x) => (x.id === id ? clash.disk : x)), copy]);
+          onConflictRef.current(copy.name);
+        },
         () => {
           dirtyRef.current.add(id);
+          failedRef.current.add(id);
           setStorageError(true);
         },
       );
     }
-  }, []);
+  }, [ownerKey]);
 
-  useEffect(() => {
-    let alive = true;
-    openBackend(ownerKey).then(async (backend) => {
-      let loaded: StudioProject[] = [];
-      let events: ChargeEvent[] = [];
-      try {
-        [loaded, events] = await Promise.all([backend.loadProjects(), backend.loadLedger()]);
-      } catch {
-        if (alive) setStorageError(true);
-      }
-      if (!alive) return;
-      backendRef.current = backend;
-      setPersistent(backend.persistent);
-      setProjects((prev) => [...loaded.filter((l) => !prev.some((p) => p.id === l.id)), ...prev]);
-      setLedger(events);
-      setReady(true);
+  /** Relee el disco: trae lo de otras pestañas sin tocar lo que aquí está sin guardar. */
+  const reload = useCallback(async () => {
+    const [persisted, loaded, events] = await withBackend(ownerKey, async (b) => [
+      b.persistent,
+      await b.loadProjects(),
+      await b.loadLedger(),
+    ] as const);
+    setPersistent(persisted);
+    setLedger(events);
+    const fresh = loaded.filter(
+      (l) => !dirtyRef.current.has(l.id) && !(l.rev && seenRef.current.get(l.id)?.has(l.rev)),
+    );
+    for (const p of fresh) remember(seenRef.current, p);
+    setProjects((prev) => {
+      const next = new Map(prev.map((p) => [p.id, p]));
+      for (const p of fresh) next.set(p.id, p);
+      return fresh.length ? [...next.values()] : prev;
     });
-    return () => {
-      alive = false;
-    };
   }, [ownerKey]);
 
   useEffect(() => {
+    let alive = true;
+    Promise.resolve()
+      .then(reload)
+      .catch(() => alive && setStorageError(true))
+      .finally(() => {
+        if (!alive) return;
+        readyRef.current = true;
+        setReady(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [reload]);
+
+  useEffect(() => {
     projectsRef.current = projects;
-    if (!dirtyRef.current.size) return;
+    if (!ready || !dirtyRef.current.size) return;
     const timer = setTimeout(flush, SAVE_DELAY);
     return () => clearTimeout(timer);
-  }, [projects, flush]);
+  }, [projects, ready, flush]);
 
   useEffect(() => {
     const onHide = () => flush();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+      else if (readyRef.current) reload().catch(() => setStorageError(true));
+    };
     window.addEventListener("pagehide", onHide);
-    document.addEventListener("visibilitychange", onHide);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.removeEventListener("pagehide", onHide);
-      document.removeEventListener("visibilitychange", onHide);
+      document.removeEventListener("visibilitychange", onVisibility);
       flush();
     };
-  }, [flush]);
+  }, [flush, reload]);
 
   const addProject = useCallback((p: StudioProject) => {
     dirtyRef.current.add(p.id);
@@ -214,13 +378,14 @@ export function useStudioData(ownerKey: string) {
     setProjects((prev) => (prev.some((p) => p.zone === "private") ? prev.filter((p) => p.zone !== "private") : prev));
   }, []);
 
-  const importEvents = useCallback(async (text: string, bytes: number) => {
-    const backend = backendRef.current;
-    if (!backend) throw new Error("El almacenamiento todavía no está listo.");
-    const merged = await backend.importLedger(text, bytes);
-    setLedger(merged);
-    return merged;
-  }, []);
+  const importEvents = useCallback(
+    async (text: string, bytes: number) => {
+      const merged = await withBackend(ownerKey, (b) => b.importLedger(text, bytes));
+      setLedger(merged);
+      return merged;
+    },
+    [ownerKey],
+  );
 
   return { projects, ledger, ready, persistent, storageError, addProject, updateProject, purgePrivate, importEvents };
 }

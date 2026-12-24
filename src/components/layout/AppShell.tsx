@@ -13,7 +13,7 @@ import { useKeyboardViewport } from "@/hooks/useKeyboardViewport";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { CommandPalette } from "./CommandPalette";
 import { ContextPanel } from "./ContextPanel";
-import { navigate } from "@/lib/routing";
+import { goBackTo, navigate } from "@/lib/routing";
 import type { AuthUser } from "@/types/api";
 import type { GalleryImage } from "@/components/gallery/types";
 import type { InitialAsset } from "@/lib/noa44StudioTypes";
@@ -83,7 +83,6 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     sendMessage,
     queuedCount,
     stopGeneration,
-    adoptConversation,
     deleteConversation,
     refresh,
   } = useChat({
@@ -127,7 +126,6 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   // transcripciones sin tocar el hook. También refresca la lista (título "Voz · …").
   const handleVoiceLiveEnd = (convId: string | null) => {
     if (convId && convId !== activeId) {
-      if (!activeId) adoptConversation(convId);
       navigate({ kind: "chat", conversationId: convId });
     } else {
       window.dispatchEvent(new Event("pageshow"));
@@ -160,6 +158,10 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   const handleAssetHandled = useCallback((id: string) => {
     setPendingAsset((asset) => (asset?.id === id ? null : asset));
   }, []);
+
+  // La pieza solo espera mientras se está en el lienzo: si se sale antes de que la atienda,
+  // no queda retenida (una privada sobreviviría al bloqueo).
+  if (pendingAsset && route.kind !== "creacion-imagenes") setPendingAsset(null);
 
   // S332 F1 — teclado de escritorio: ⌘K buscador · ⌘⇧O nuevo chat · `/` foco al input.
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -279,7 +281,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   initialAsset={pendingAsset}
                   onInitialAssetHandled={handleAssetHandled}
                   // «Volver» regresa al chat que estaba abierto, no a uno vacío
-                  onBack={() => navigate({ kind: "chat", conversationId: activeId ?? undefined })}
+                  onBack={() => goBackTo({ kind: "chat", conversationId: activeId ?? undefined })}
                 />
               </Suspense>
             )}

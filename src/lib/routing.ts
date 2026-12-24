@@ -68,6 +68,14 @@ export function navigate(route: Route): void {
   // otorgado se conserva durante toda la sesión. pushState no emite
   // hashchange, así que avisamos con un evento propio (useRoute escucha
   // hashchange + popstate + noa:navigate).
-  history.pushState(null, "", hash);
+  // `noaFrom` dice qué hay justo detrás de esta entrada (ver `goBackTo`).
+  history.pushState({ noaFrom: window.location.hash }, "", hash);
   window.dispatchEvent(new Event("noa:navigate"));
+}
+
+/** «Volver»: si el destino es la entrada anterior se retrocede, así «atrás» no rebota. */
+export function goBackTo(route: Route): void {
+  const from = (history.state as { noaFrom?: string } | null)?.noaFrom;
+  if (from !== undefined && routeToHash(parseHash(from)) === routeToHash(route)) history.back();
+  else navigate(route);
 }

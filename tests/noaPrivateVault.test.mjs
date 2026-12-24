@@ -492,9 +492,11 @@ test("la selección puede cambiar después de pedir el traslado sin alterarlo", 
       throw new Error("red caída a mitad del lote");
     },
   });
+  item.context.client = "Otro Cliente";
   Object.assign(item, { sourceId: "b", name: "otra.png", file: new Blob(["otra"]) });
   const { ids, originalsPending } = await moving;
   assert.deepEqual([removed, originalsPending], [["a"], ["a"]]);
+  assert.equal((await vault.listPrivate()).images[0].context.client, "Cliente Reservado");
   const second = await vault.moveToPrivate([external({ name: "no-confirmada.png" })]);
 
   const selection = [...ids];

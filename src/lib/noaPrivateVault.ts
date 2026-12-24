@@ -126,6 +126,7 @@ export interface MoveToPrivateOptions {
   removeOriginals?: (sourceIds: string[]) => Promise<void>;
 }
 
+/** Si se bloquea cuando el traslado ya se confirmó, el resultado sigue siendo este: se movió. */
 export interface MoveToPrivateResult {
   /** Ids privados nuevos, en el orden recibido. */
   ids: string[];
@@ -733,7 +734,9 @@ async function moveToPrivate(
   { removeOriginals }: MoveToPrivateOptions = {},
 ): Promise<MoveToPrivateResult> {
   // Copia: el traslado espera su turno y quien llama puede reutilizar su selección.
-  const lot = items.map((item) => ({ ...item }));
+  const lot = items.map((item) =>
+    "generalId" in item ? { ...item } : { ...item, context: structuredClone(item.context) },
+  );
   const { moved, assertOpen } = await enqueue(async () => {
     const { current, assertOpen } = requireSession();
     const rows: SealedRow[] = [];

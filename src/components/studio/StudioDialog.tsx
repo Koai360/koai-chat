@@ -29,6 +29,7 @@ export function StudioDialog({
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm" />
         <Dialog.Content
           aria-describedby={undefined}
+          data-studio-dialog
           className={cn(
             "fixed z-50 flex flex-col outline-none",
             "inset-x-0 bottom-0 max-h-[88dvh] rounded-t-[20px]",

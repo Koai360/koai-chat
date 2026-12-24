@@ -194,6 +194,10 @@ function confirmCopy(intent: PrivatePinIntent, count: number) {
   };
 }
 
+// El borde va en el contenedor: globals.css quita fondo y borde a todo <input>.
+const FIELD_BOX =
+  "mt-1.5 block h-12 rounded-xl bg-[var(--color-bg-input)] border border-[var(--color-border-strong)] transition focus-within:border-[var(--color-noa)] focus-within:ring-2 focus-within:ring-[var(--color-noa)]/30 has-[:read-only]:opacity-50";
+
 interface PinFormProps {
   creating: boolean;
   busy: boolean;
@@ -236,8 +240,7 @@ function PinForm({ creating, busy, error, lockoutUntil, onSubmit, onCancel }: Pi
     readOnly: busy || waiting,
     "aria-invalid": Boolean(message),
     "aria-describedby": message ? errorId : undefined,
-    className:
-      "mt-1.5 w-full h-12 px-4 rounded-xl bg-[var(--color-bg-input)] border border-[var(--color-border-hi)] text-[18px] tracking-[0.3em] text-[var(--color-text)] outline-none focus:border-[var(--color-noa)] focus:ring-2 focus:ring-[var(--color-noa)]/30 read-only:opacity-50 mono",
+    className: "w-full h-full px-4 tracking-[0.3em] text-[var(--color-text)] mono",
   };
   const digits = (value: string) => {
     setMismatch(false);
@@ -248,22 +251,26 @@ function PinForm({ creating, busy, error, lockoutUntil, onSubmit, onCancel }: Pi
     <form onSubmit={submit} className="mt-4 space-y-3">
       <label className="block text-[13px] text-[var(--color-text-muted)]">
         PIN
-        <input
-          {...field}
-          ref={inputRef}
-          autoFocus
-          value={pin}
-          onChange={(event) => setPin(digits(event.target.value))}
-        />
+        <span className={FIELD_BOX}>
+          <input
+            {...field}
+            ref={inputRef}
+            autoFocus
+            value={pin}
+            onChange={(event) => setPin(digits(event.target.value))}
+          />
+        </span>
       </label>
       {creating && (
         <label className="block text-[13px] text-[var(--color-text-muted)]">
           Repite el PIN
-          <input
-            {...field}
-            value={repeat}
-            onChange={(event) => setRepeat(digits(event.target.value))}
-          />
+          <span className={FIELD_BOX}>
+            <input
+              {...field}
+              value={repeat}
+              onChange={(event) => setRepeat(digits(event.target.value))}
+            />
+          </span>
         </label>
       )}
       {message && <ErrorText id={errorId}>{message}</ErrorText>}

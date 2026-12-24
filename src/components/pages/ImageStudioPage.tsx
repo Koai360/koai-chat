@@ -102,6 +102,8 @@ function Studio({
   const [showConsumption, setShowConsumption] = useState(false);
   const handled = useRef<string | null>(null);
   const mounted = useRef(true);
+  const measuring = useRef<AbortController | null>(null);
+  useEffect(() => () => measuring.current?.abort(), []);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -125,7 +127,9 @@ function Studio({
 
   useEffect(() => {
     if (!initialAsset) {
+      // Se retiró la pieza (bloqueo o ya atendida): no se sigue cargando.
       handled.current = null;
+      measuring.current?.abort();
       return;
     }
     if (!ready || handled.current === initialAsset.id) return;
@@ -135,11 +139,15 @@ function Studio({
       onInitialAssetHandled?.(initialAsset.id);
       return;
     }
+    measuring.current?.abort();
+    const controller = new AbortController();
+    measuring.current = controller;
     const open = async () => {
       let size = { width: initialAsset.width ?? 0, height: initialAsset.height ?? 0 };
       if (!size.width || !size.height) {
-        size = await measureImage(initialAsset.url).catch(() => ({ width: 1024, height: 1024 }));
+        size = await measureImage(initialAsset.url, controller.signal).catch(() => ({ width: 1024, height: 1024 }));
       }
+      if (controller.signal.aborted) return;
       // Se salió de la página mientras se medía (la atiende el próximo montaje), llegó otra
       // imagen o se bloqueó el modo privado.
       // La clasificación que vale es la de AHORA, no la de antes de medir.

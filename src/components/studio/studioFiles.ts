@@ -24,11 +24,23 @@ export async function downloadText(name: string, text: string, type: string): Pr
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function measureImage(src: string): Promise<{ width: number; height: number }> {
+export function measureImage(src: string, signal?: AbortSignal): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("Medición cancelada."));
     const img = new Image();
-    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-    img.onerror = () => reject(new Error("No se pudo leer la imagen."));
+    // Cancelar suelta la carga y con ella la URL: una pieza privada no queda retenida al bloquear.
+    const cancel = () => {
+      img.onload = img.onerror = null;
+      img.src = "";
+      reject(new Error("Medición cancelada."));
+    };
+    const settle = (done: () => void) => {
+      signal?.removeEventListener("abort", cancel);
+      done();
+    };
+    img.onload = () => settle(() => resolve({ width: img.naturalWidth, height: img.naturalHeight }));
+    img.onerror = () => settle(() => reject(new Error("No se pudo leer la imagen.")));
+    signal?.addEventListener("abort", cancel, { once: true });
     img.src = src;
   });
 }

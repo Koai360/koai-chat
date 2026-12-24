@@ -3,26 +3,34 @@
 export const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 export const IMAGE_ACCEPT = "image/png,image/jpeg,image/webp";
 
-/** En la PWA de iOS `<a download>` no guarda bien: allí se usa la hoja de compartir. */
-export async function downloadText(filename: string, text: string, type: string): Promise<void> {
-  const file = new File([text], filename, { type });
-  if (window.matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
+/**
+ * En la PWA de iOS `<a download>` no guarda bien: allí se usa la hoja de compartir, UNA sola
+ * vez con todos los archivos (cada toque permite una llamada).
+ */
+export async function downloadTexts(entries: { name: string; text: string }[], type: string): Promise<void> {
+  const files = entries.map((e) => new File([e.text], e.name, { type }));
+  if (window.matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files })) {
     try {
-      await navigator.share({ files: [file] });
+      await navigator.share({ files });
       return;
     } catch (err) {
       if ((err as Error).name === "AbortError") return;
     }
   }
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  for (const file of files) {
+    const url = URL.createObjectURL(file);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
 }
+
+export const downloadText = (name: string, text: string, type: string): Promise<void> =>
+  downloadTexts([{ name, text }], type);
 
 export function measureImage(src: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {

@@ -62,6 +62,7 @@ export function StudioWorkspace({
   onImportEvents,
   onSubmitPlan,
   saveNow,
+  onSettle,
   notice,
   onClose,
 }: {
@@ -73,6 +74,7 @@ export function StudioWorkspace({
   onSubmitPlan?: SubmitPlan;
   /** Guardado inmediato; ausente si no hay almacenamiento persistente. */
   saveNow?: () => Promise<"saved" | "conflict" | "failed">;
+  onSettle: (requestId: string, change: (t: StudioThread) => StudioThread) => void;
   /** Aviso de almacenamiento (sin persistencia, privado…). */
   notice: string | null;
   onClose: () => void;
@@ -82,6 +84,8 @@ export function StudioWorkspace({
   const sending = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const close = useBackLayer(onClose);
+  // La ficha que abrió el lienzo recupera el foco al volver.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
   const thread = activeThread(project);
   const plan = buildPlan(project, thread);
   const busy = Boolean(thread.pending);
@@ -152,10 +156,13 @@ export function StudioWorkspace({
     const request: StudioPlan = { ...current, requestId };
     append({ from: "user", text: current.source || current.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request });
     editThread((t) => ({ ...t, draft: "" }), false, threadId);
-    if (!onSubmitPlan) {
+    // Sin almacenamiento persistente no hay dónde anotar la llave: no se envía nada facturable.
+    if (!onSubmitPlan || !saveNow) {
       append({
         from: "noa",
-        text: "Plan preparado (vista previa). No se generó ninguna imagen ni hubo cargos: la ejecución todavía no está conectada.",
+        text: `Plan preparado (vista previa). No se generó ninguna imagen ni hubo cargos: ${
+          onSubmitPlan ? "este navegador no permite guardar la solicitud" : "la ejecución todavía no está conectada"
+        }.`,
       });
       return;
     }
@@ -168,23 +175,29 @@ export function StudioWorkspace({
     sending.current = true;
     inFlight.add(requestId);
     editThread((t) => ({ ...t, pending: requestId }), true, threadId);
+    /** Responde y libera la llave; `done` son los puntos que ya viajaron. */
+    const settle = (text: string, done?: Set<string>) =>
+      onSettle(requestId, (t) => ({
+        ...t,
+        pending: undefined,
+        // Solo los puntos enviados: los marcados mientras se esperaba se quedan.
+        points: done ? t.points.filter((p) => !done.has(p.id)) : t.points,
+        messages: [...t.messages, { id: newId("msg"), at: Date.now(), from: "noa", text }],
+      }));
     try {
       // La llave queda escrita ANTES de enviar: si la pestaña muere, se sabe que hubo un envío.
-      if (saveNow && (await saveNow()) !== "saved") {
-        append({ from: "noa", text: "No se envió: no se pudo guardar la solicitud. Revisa el aviso y vuelve a intentarlo." });
+      if ((await saveNow()) !== "saved") {
+        settle("No se envió: no se pudo guardar la solicitud. Revisa el aviso y vuelve a intentarlo.");
         return;
       }
       const reply = await onSubmitPlan(request, inputs);
-      append({ from: "noa", text: reply || "Solicitud enviada." });
-      // Solo los puntos enviados: los marcados mientras se esperaba se quedan.
-      editThread((t) => ({ ...t, points: t.points.filter((p) => !sentPoints.has(p.id)) }), false, threadId);
+      settle(reply || "Solicitud enviada.", sentPoints);
     } catch {
       // Puede haber habido cargo: no se reintenta solo.
-      append({ from: "noa", text: "No pude confirmar el envío. Revisa el consumo antes de reintentar." });
+      settle("No pude confirmar el envío. Revisa el consumo antes de reintentar.");
     } finally {
       inFlight.delete(requestId);
       sending.current = false;
-      editThread((t) => ({ ...t, pending: undefined }), false, threadId);
     }
   };
 
@@ -200,6 +213,10 @@ export function StudioWorkspace({
           data-studio-workspace
           // Se cierra solo con "Volver" o "atrás"; un toque en un aviso no lo cierra.
           onInteractOutside={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            if (opener?.isConnected) opener.focus();
+          }}
           onEscapeKeyDown={(e) => {
             e.preventDefault();
             setMarkMode(false);

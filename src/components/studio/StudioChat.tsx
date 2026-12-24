@@ -84,7 +84,7 @@ export function StudioChat({
         <div ref={end} />
       </div>
 
-      <div className="flex min-h-0 flex-col gap-2 border-t border-[var(--color-border)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      <div className="flex min-h-0 flex-col gap-2 overflow-y-auto border-t border-[var(--color-border)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         {/* Lo variable se desplaza; el campo y el botón de enviar quedan siempre visibles. */}
         <div className="min-h-0 space-y-2 overflow-y-auto empty:hidden">
         {thread.selection.length > 0 && (
@@ -160,7 +160,8 @@ export function StudioChat({
           aria-label="Instrucciones para la imagen"
           className={`${TEXTAREA} shrink-0`}
         />
-        <div className="flex shrink-0 items-center gap-2">
+        {/* Con muy poco alto (teclado abierto) enviar queda pegado abajo. */}
+        <div className="sticky bottom-0 flex shrink-0 items-center gap-2 bg-[var(--color-bg-elevated)]">
           <StudioEnginePicker value={thread.engine} resolved={plan.engine} onChange={onEngine} />
           <Button
             type="button"

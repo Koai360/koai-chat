@@ -4,6 +4,7 @@ import {
   newId,
   type ChargeEvent,
   type StudioProject,
+  type StudioThread,
 } from "@/lib/noa44StudioTypes";
 
 /**
@@ -25,7 +26,7 @@ const IMAGES = "images";
 const META = "meta";
 const LEDGER_KEY = "ledger";
 const SAVE_DELAY = 400;
-const OPEN_TIMEOUT = 4000;
+const SLOW_AFTER = 4000;
 const REF = "idb:";
 
 /** Marcas que esta página leyó o escribió, por proyecto. */
@@ -46,8 +47,6 @@ interface SaveResult {
 
 interface Backend {
   persistent: boolean;
-  /** Recibe lo guardado en el respaldo de memoria, sin pisar lo de otra pestaña. */
-  adopt?(p: StudioProject): Promise<void>;
   loadProjects(): Promise<StudioProject[]>;
   saveProject(p: StudioProject, seen: Seen): Promise<SaveResult | null>;
   loadLedger(): Promise<ChargeEvent[]>;
@@ -110,14 +109,6 @@ function idbBackend(db: IDBDatabase): Backend {
 
   return {
     persistent: true,
-    adopt: async (p) => {
-      const tx = db.transaction([PROJECTS, IMAGES], "readwrite");
-      const finished = done(tx);
-      const read = tx.objectStore(PROJECTS).get(p.id) as IDBRequest<StudioProject | undefined>;
-      // Conserva la marca que la página ya conoce para que el siguiente guardado no choque.
-      read.onsuccess = () => put(tx, !read.result || read.result.rev === p.rev ? p : copyOf(p));
-      await finished;
-    },
     // Lee proyectos e imágenes y, de paso, borra las imágenes que ya no usa ningún proyecto.
     loadProjects: async () => {
       const tx = db.transaction([PROJECTS, IMAGES], "readwrite");
@@ -203,73 +194,46 @@ function idbBackend(db: IDBDatabase): Backend {
 }
 
 const backends = new Map<string, Promise<Backend>>();
-/** UN respaldo por cuenta: lo guardado ahí no desaparece al cambiar de página. */
-const fallbacks = new Map<string, Backend>();
+/** Cuentas que ya abrieron su base: esas NUNCA pasan a memoria en silencio. */
+const withDisk = new Set<string>();
 
-function fallbackFor(ownerKey: string): Backend {
-  let fallback = fallbacks.get(ownerKey);
-  if (!fallback) fallbacks.set(ownerKey, (fallback = memoryBackend()));
-  return fallback;
-}
-
-/** IndexedDB volvió: se le pasa lo que quedó en memoria. Si falla, el respaldo se conserva. */
-async function drain(ownerKey: string, target: Backend): Promise<void> {
-  const fallback = fallbacks.get(ownerKey);
-  if (!fallback) return;
-  for (const p of await fallback.loadProjects()) await target.adopt?.(p);
-  const events = await fallback.loadLedger();
-  if (events.length) {
-    const text = JSON.stringify(events);
-    await target.importLedger(text, text.length);
-  }
-  fallbacks.delete(ownerKey);
-}
-
+/**
+ * Memoria de sesión SOLO si IndexedDB no está disponible desde el principio. Si tarda, se
+ * espera: tener dos almacenes a la vez y volcar uno en otro pierde datos.
+ */
 function openBackend(ownerKey: string): Promise<Backend> {
-  let backend = backends.get(ownerKey);
-  if (!backend) {
-    backend = new Promise<Backend>((resolve) => {
-      let settled = false;
-      const finish = (b: Backend) => {
-        if (settled) return;
-        settled = true;
-        resolve(b);
+  const cached = backends.get(ownerKey);
+  if (cached) return cached;
+  const backend = new Promise<Backend>((resolve, reject) => {
+    const unavailable = (err: unknown) => {
+      if (withDisk.has(ownerKey)) reject(err);
+      else resolve(memoryBackend());
+    };
+    try {
+      const open = indexedDB.open(`noa44-studio:${ownerKey}`, 1);
+      open.onupgradeneeded = () => {
+        open.result.createObjectStore(PROJECTS, { keyPath: "id" });
+        open.result.createObjectStore(IMAGES);
+        open.result.createObjectStore(META);
       };
-      try {
-        const open = indexedDB.open(`noa44-studio:${ownerKey}`, 1);
-        open.onupgradeneeded = () => {
-          open.result.createObjectStore(PROJECTS, { keyPath: "id" });
-          open.result.createObjectStore(IMAGES);
-          open.result.createObjectStore(META);
-        };
-        open.onsuccess = () => {
-          const db = open.result;
-          if (settled) return db.close();
-          // iOS cierra la conexión al volver de segundo plano: la siguiente vez se reabre.
-          db.onclose = () => backends.delete(ownerKey);
-          db.onversionchange = () => {
-            db.close();
-            backends.delete(ownerKey);
-          };
-          const backend = idbBackend(db);
-          drain(ownerKey, backend).then(
-            () => finish(backend),
-            () => finish(backend),
-          );
-        };
-        open.onerror = () => finish(fallbackFor(ownerKey));
-        // Base trabada: no dejar la página cargando, y NO recordar este respaldo (se reintenta).
-        setTimeout(() => {
-          if (settled) return;
+      open.onsuccess = () => {
+        const db = open.result;
+        // iOS cierra la conexión al volver de segundo plano: la siguiente vez se reabre.
+        db.onclose = () => backends.delete(ownerKey);
+        db.onversionchange = () => {
+          db.close();
           backends.delete(ownerKey);
-          finish(fallbackFor(ownerKey));
-        }, OPEN_TIMEOUT);
-      } catch {
-        finish(fallbackFor(ownerKey));
-      }
-    });
-    backends.set(ownerKey, backend);
-  }
+        };
+        withDisk.add(ownerKey);
+        resolve(idbBackend(db));
+      };
+      open.onerror = () => unavailable(open.error);
+    } catch (err) {
+      unavailable(err);
+    }
+  });
+  backends.set(ownerKey, backend);
+  backend.catch(() => backends.delete(ownerKey));
   return backend;
 }
 
@@ -291,6 +255,7 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
   const [projects, setProjects] = useState<StudioProject[]>([]);
   const [ledger, setLedger] = useState<ChargeEvent[]>([]);
   const [ready, setReady] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [persistent, setPersistent] = useState(true);
   const [storageError, setStorageError] = useState(false);
   const projectsRef = useRef<StudioProject[]>([]);
@@ -380,6 +345,7 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
 
   useEffect(() => {
     let alive = true;
+    const timer = setTimeout(() => alive && setSlow(true), SLOW_AFTER);
     Promise.resolve()
       .then(reload)
       .catch(() => alive && setStorageError(true))
@@ -390,6 +356,7 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
       });
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
   }, [reload]);
 
@@ -436,6 +403,18 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
     [],
   );
 
+  /** Cierra una solicitud en el hilo que tenga su llave, esté donde esté (también en una copia). */
+  const settleRequest = useCallback((requestId: string, change: (t: StudioThread) => StudioThread) => {
+    const now = Date.now();
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (!p.threads.some((t) => t.pending === requestId)) return p;
+        dirtyRef.current.add(p.id);
+        return { ...p, updatedAt: now, threads: p.threads.map((t) => (t.pending === requestId ? change(t) : t)) };
+      }),
+    );
+  }, []);
+
   const purgePrivate = useCallback(() => {
     setProjects((prev) => (prev.some((p) => p.zone === "private") ? prev.filter((p) => p.zone !== "private") : prev));
   }, []);
@@ -453,9 +432,11 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
     projects,
     ledger,
     ready,
+    slow: slow && !ready,
     persistent,
     storageError,
     addProject,
+    settleRequest,
     updateProject,
     saveNow,
     purgePrivate,

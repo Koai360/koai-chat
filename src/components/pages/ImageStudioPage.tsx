@@ -88,11 +88,13 @@ function Studio({
     projects,
     ledger,
     ready,
+    slow,
     persistent,
     storageError,
     addProject,
     updateProject,
     saveNow,
+    settleRequest,
     purgePrivate,
     importEvents,
   } = useStudioData(ownerKey, onConflict);
@@ -108,9 +110,9 @@ function Studio({
   }, []);
 
   /** Lo vigente AHORA, para revalidar después de esperar. */
-  const latest = useRef({ assetId: initialAsset?.id, unlocked: isUnlocked });
+  const latest = useRef({ asset: initialAsset, unlocked: isUnlocked, projects });
   useEffect(() => {
-    latest.current = { assetId: initialAsset?.id, unlocked: isUnlocked };
+    latest.current = { asset: initialAsset, unlocked: isUnlocked, projects };
   });
   const visible = isUnlocked ? projects : projects.filter((p) => p.zone !== "private");
   const open = visible.find((p) => p.id === openId);
@@ -139,16 +141,18 @@ function Studio({
       }
       // Se salió de la página mientras se medía (la atiende el próximo montaje), llegó otra
       // imagen o se bloqueó el modo privado.
-      if (!mounted.current || latest.current.assetId !== initialAsset.id) return;
-      if (initialAsset.hidden && !latest.current.unlocked) {
-        onInitialAssetHandled?.(initialAsset.id);
+      // La clasificación que vale es la de AHORA, no la de antes de medir.
+      const current = latest.current.asset;
+      if (!mounted.current || current?.id !== initialAsset.id) return;
+      if (current.hidden && !latest.current.unlocked) {
+        onInitialAssetHandled?.(current.id);
         return;
       }
-      const zone: StudioZone = initialAsset.hidden ? "private" : "general";
-      const origin = projects.find((p) => p.zone === zone && p.assets.some((a) => a.sourceId === initialAsset.id));
+      const zone: StudioZone = current.hidden ? "private" : "general";
+      const origin = latest.current.projects.find((p) => p.zone === zone && p.assets.some((a) => a.sourceId === current.id));
       const now = Date.now();
-      if (origin) updateProject(origin.id, (p) => placeAsset(p, initialAsset, size, now));
-      const project = origin ?? placeAsset(undefined, initialAsset, size, now);
+      if (origin) updateProject(origin.id, (p) => placeAsset(p, current, size, now));
+      const project = origin ?? placeAsset(undefined, current, size, now);
       if (!origin) addProject(project);
       setOpenId(project.id);
       onInitialAssetHandled?.(initialAsset.id);
@@ -164,6 +168,11 @@ function Studio({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {slow && (
+        <p role="status" className="shrink-0 bg-[var(--color-warning-soft)] px-4 py-1.5 text-[12px] text-[var(--color-warning)]">
+          El almacenamiento del navegador no responde. Cierra otras pestañas de NOA o recarga.
+        </p>
+      )}
       {notice && ready && (
         <p role="status" className="shrink-0 bg-[var(--color-warning-soft)] px-4 py-1.5 text-[12px] text-[var(--color-warning)]">
           {notice}
@@ -197,6 +206,7 @@ function Studio({
           onImportEvents={importEvents}
           onSubmitPlan={onSubmitPlan}
           saveNow={persistent ? () => saveNow(open.id) : undefined}
+          onSettle={settleRequest}
           notice={
             open.zone === "private" ? "Proyecto privado: no se guarda en este dispositivo ni se envía a proveedores." : notice
           }

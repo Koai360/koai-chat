@@ -13,30 +13,39 @@ interface Layer {
   close: () => void;
 }
 
-/** Número de capa guardado en la entrada actual (0 = no es una entrada nuestra). */
-const layerAt = () => (history.state as { noaStudioLayer?: number } | null)?.noaStudioLayer ?? 0;
-
 const stack: Layer[] = [];
-// Tras recargar, la entrada actual puede ser una capa antigua: se cuenta para reutilizarla.
-let depth = layerAt();
+let depth = 0;
 let ignorePop = false;
 let scheduled = false;
 let listening = false;
+/**
+ * Generación de las entradas vigentes. Las de una carga anterior, o las que quedaron
+ * enterradas al navegar a otra página, se tratan como ajenas: ni cierran ni rebotan.
+ */
+let generation = `${Date.now()}-${Math.random()}`;
+
+/** Número de capa de la entrada actual (0 = no es una entrada vigente nuestra). */
+const layerAt = () => {
+  const state = history.state as { noaStudioLayer?: number; noaStudioGen?: string } | null;
+  return state?.noaStudioGen === generation ? (state.noaStudioLayer ?? 0) : 0;
+};
 
 function sync() {
   scheduled = false;
   if (ignorePop) return; // hay un history.go en vuelo; onPop vuelve a sincronizar
   while (depth < stack.length) {
     depth++;
-    history.pushState({ noaStudioLayer: depth }, "", window.location.hash || "#/");
+    history.pushState({ noaStudioLayer: depth, noaStudioGen: generation }, "", window.location.hash || "#/");
   }
   if (depth > stack.length) {
     const extra = depth - stack.length;
     depth = stack.length;
-    // Si ya se navegó a otra página, la entrada actual no es nuestra: no deshacer eso.
     if (layerAt()) {
       ignorePop = true;
       history.go(-extra);
+    } else {
+      // Ya se navegó a otra página: no deshacer eso, y dar por viejas las entradas enterradas.
+      generation = `${Date.now()}-${Math.random()}`;
     }
   }
 }
@@ -55,11 +64,6 @@ function onPop() {
   }
   const at = layerAt();
   if (at > depth) {
-    // Sin capas abiertas es navegación entre páginas: no tocarla (la entrada se reutiliza).
-    if (!stack.length) {
-      depth = at;
-      return;
-    }
     // "Adelante" hacia una capa ya cerrada: no hay qué reabrir, se vuelve donde estábamos.
     ignorePop = true;
     history.go(depth - at);

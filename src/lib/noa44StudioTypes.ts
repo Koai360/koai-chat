@@ -572,7 +572,7 @@ export function parseCharge(raw: unknown): ChargeEvent {
     event_id,
     occurred_at,
     status,
-    operation: String(r.operation || "imagen").slice(0, 100),
+    operation: String(r.operation || "").slice(0, 100),
     currency: "USD",
     cost_usd: cost as number | null,
   };
@@ -601,14 +601,14 @@ export function mergeCharges(prev: readonly ChargeEvent[], added: unknown): Char
       if (old.status === "confirmed" && row.status === "confirmed" && old.cost_usd !== row.cost_usd)
         throw new Error("Hay un importe confirmado en conflicto. Registra un ajuste con otro ID.");
     }
-    if (!old || RANK[row.status] >= RANK[old.status]) {
-      // Una conciliación que omite cliente u operación no borra lo que ya se sabía.
-      const given = raw as Partial<ChargeEvent>;
-      items.set(
-        key,
-        old ? { ...row, client: row.client || old.client, operation: given.operation ? row.operation : old.operation } : row,
-      );
+    if (!old) {
+      items.set(key, row);
+      continue;
     }
+    // El estado más definitivo manda; cliente y operación se completan desde cualquiera,
+    // sea cual sea el orden de importación.
+    const [win, other] = RANK[row.status] >= RANK[old.status] ? [row, old] : [old, row];
+    items.set(key, { ...win, client: win.client || other.client, operation: win.operation || other.operation });
   }
   return [...items.values()];
 }

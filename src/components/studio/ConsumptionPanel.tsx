@@ -18,7 +18,7 @@ import {
 } from "@/lib/noa44StudioTypes";
 import { FIELD, LABEL } from "./fieldStyles";
 import { StudioDialog } from "./StudioDialog";
-import { downloadText } from "./studioFiles";
+import { downloadText, downloadTexts } from "./studioFiles";
 
 const GROUPS: [ChargeGroup, string][] = [
   ["model", "Modelo"],
@@ -163,10 +163,12 @@ export function ConsumptionPanel({
             size="sm"
             disabled={showSample || !visible.length}
             leadingIcon={<Download className="size-4" />}
-            onClick={async () => {
-              const files = chargesToJsonFiles(visible);
-              for (const [i, text] of files.entries())
-                await downloadText(files.length > 1 ? `noa-consumo-${i + 1}.json` : "noa-consumo.json", text, "application/json");
+            onClick={() => {
+              const parts = chargesToJsonFiles(visible);
+              void downloadTexts(
+                parts.map((text, i) => ({ name: parts.length > 1 ? `noa-consumo-${i + 1}.json` : "noa-consumo.json", text })),
+                "application/json",
+              );
             }}
           >
             JSON

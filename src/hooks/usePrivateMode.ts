@@ -103,23 +103,36 @@ function isServerUnlocked(): boolean {
   return hasFlag() && ownerMatches();
 }
 
-let lastActivity = { wall: Date.now(), mono: performance.now() };
+/** Aperturas de la bóveda en curso: mientras haya una, `owner` no se suelta. */
+let opening = 0;
+let idleMs = 0;
+let lastCheck = { wall: Date.now(), mono: performance.now() };
 let lockCount = 0;
 let watchTimer: ReturnType<typeof setInterval> | null = null;
 
 function markActivity(): void {
-  lastActivity = { wall: Date.now(), mono: performance.now() };
+  idleMs = 0;
+  lastCheck = { wall: Date.now(), mono: performance.now() };
 }
 
-/** El mayor de los dos: uno se puede atrasar a mano, el otro puede detenerse al suspender. */
+/**
+ * Suma el tiempo desde la última revisión con el reloj que más avanzó: el de pared se puede
+ * atrasar a mano y el monotónico puede detenerse al suspender el equipo.
+ */
 function idleTooLong(): boolean {
-  const { wall, mono } = lastActivity;
-  return Math.max(Date.now() - wall, performance.now() - mono) >= IDLE_LOCK_MS;
+  const now = { wall: Date.now(), mono: performance.now() };
+  idleMs += Math.max(0, now.wall - lastCheck.wall, now.mono - lastCheck.mono);
+  lastCheck = now;
+  return idleMs >= IDLE_LOCK_MS;
 }
 
 function stopWatch(): void {
   if (watchTimer) clearInterval(watchTimer);
   watchTimer = null;
+}
+
+function inGallery(): boolean {
+  return parseHash(window.location.hash).kind === "galeria";
 }
 
 function broadcast(unlocked: boolean): void {
@@ -142,9 +155,7 @@ function closeSession(closeViewer: boolean): void {
   // foto privada seguiría en pantalla después de bloquear. Se cierra por su propio Escape.
   // Solo con un visor abierto (`noaModal`, ver useModalBack): si no, Escape borraría la
   // selección.
-  const viewerOpen =
-    parseHash(window.location.hash).kind === "galeria" &&
-    window.history.state?.noaModal === true;
+  const viewerOpen = inGallery() && window.history.state?.noaModal === true;
   if (closeViewer && wasOpen && viewerOpen) {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   }
@@ -198,6 +209,10 @@ if (typeof window !== "undefined") {
   // Una marca que sobrevivió a recargar no abre nada: este módulo carga con la galería o
   // Configuración y nadie vigiló la cuenta ni la inactividad mientras tanto.
   closeSession(false);
+  // Recargar con el visor abierto deja su marca en el historial, pero ya no hay visor.
+  if (inGallery() && window.history.state?.noaModal) {
+    window.history.replaceState({ ...window.history.state, noaModal: false }, "");
+  }
 }
 
 async function unlock(pin: string): Promise<boolean> {
@@ -222,11 +237,12 @@ async function openVault(open: (pin: string) => Promise<void>, pin: string): Pro
   const startedAt = lockCount;
   // Antes de abrir: la bóveda nunca está abierta sin dueño, ni por un instante.
   bindOwner(token);
+  opening += 1;
   try {
     await open(pin);
-  } catch (error) {
-    if (!hasFlag() && !privateVault.getSnapshot().ready) owner = null;
-    throw error;
+  } finally {
+    opening -= 1;
+    if (!opening && !hasFlag() && !privateVault.getSnapshot().ready) owner = null;
   }
   if (getAuthToken() !== token || lockCount !== startedAt) {
     lockPrivateSession();
@@ -329,7 +345,7 @@ export function usePrivateVault(): UsePrivateVaultReturn {
  */
 export function usePrivateMode() {
   const vault = usePrivateVault();
-  const isUnlocked = useSyncExternalStore(subscribeSession, isServerUnlocked, () => false);
+  const isUnlocked = useSyncExternalStore(subscribeSession, isServerUnlocked, isServerUnlocked);
   const [hasPin, setHasPin] = useState(false);
   const [loading, setLoading] = useState(true);
 

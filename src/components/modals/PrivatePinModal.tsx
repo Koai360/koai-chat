@@ -403,7 +403,9 @@ function useBackCloses(onBack: () => boolean): void {
       ownPop = null;
       // Si ya se volvió atrás, o se navegó a otra página, la entrada actual no es la nuestra.
       if (history.state?.noaPin !== id) return;
-      expectedPops += 1;
+      // Si el visor también se está cerrando, el navegador puede unir los dos «atrás» en uno
+      // y ese tiene que llegarle al visor.
+      if (!viewerClosing) expectedPops += 1;
       history.back();
     };
   }, [id]);

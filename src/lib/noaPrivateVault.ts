@@ -88,6 +88,8 @@ export interface VaultImageInfo {
   favorite: boolean;
   rating: number | null;
   createdAt: number;
+  /** Último traslado: en «Recientes», lo recién movido va primero. */
+  movedAt: number | null;
 }
 
 export interface VaultImage extends VaultImageInfo {
@@ -269,7 +271,12 @@ function publicInfo(source: Partial<VaultImageInfo>): VaultImageInfo {
     favorite: source.favorite === true,
     rating: source.rating ?? null,
     createdAt: source.createdAt ?? 0,
+    movedAt: source.movedAt ?? null,
   };
+}
+
+function byRecent(a: VaultImageInfo, b: VaultImageInfo): number {
+  return (b.movedAt ?? b.createdAt) - (a.movedAt ?? a.createdAt);
 }
 
 function toImage(id: string, info: VaultImageInfo, bytes: BlobPart): VaultImage {
@@ -662,7 +669,7 @@ function privateObjectUrl(file: Blob): string {
   return url;
 }
 
-/** Imágenes privadas, más recientes primero. `damaged` son registros que no se pudieron abrir. */
+/** Imágenes privadas, primero las movidas o creadas más recientemente. `damaged` son registros que no se pudieron abrir. */
 async function listPrivate(): Promise<{ images: PrivateVaultImage[]; damaged: string[] }> {
   return enqueue(async () => {
     const { current, assertOpen } = requireSession();
@@ -681,7 +688,7 @@ async function listPrivate(): Promise<{ images: PrivateVaultImage[]; damaged: st
       assertOpen();
     }
     assertOpen();
-    return { images: images.sort((a, b) => b.createdAt - a.createdAt), damaged };
+    return { images: images.sort(byRecent), damaged };
   });
 }
 
@@ -695,7 +702,7 @@ async function listGeneral(): Promise<VaultImage[]> {
     return rows
       .filter(isGeneralRow)
       .map((row) => toImage(row.id, publicInfo(row), row.bytes))
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .sort(byRecent);
   });
 }
 
@@ -710,6 +717,7 @@ async function moveToPrivate(
   const { moved, assertOpen } = await enqueue(async () => {
     const { current, assertOpen } = requireSession();
     const rows: SealedRow[] = [];
+    const movedAt = Date.now();
     const general = new Map<string, string>();
     const external: { sourceId: string; bytes: Uint8Array<ArrayBuffer>; row: SealedRow }[] = [];
 
@@ -737,6 +745,7 @@ async function moveToPrivate(
           bytes: new Uint8Array(await item.file.arrayBuffer()),
         };
       }
+      plain.info.movedAt = movedAt;
       // Id nuevo: el de origen quedaría en claro como clave del registro.
       const row = await seal(current.key, IMAGE_PREFIX + crypto.randomUUID(), packImage(plain));
       rows.push(row);
@@ -790,12 +799,14 @@ async function moveToGeneral(
   return enqueue(async () => {
     if (acknowledged !== true) throw new VaultError("confirm");
     const { current, assertOpen } = requireSession();
+    const movedAt = Date.now();
     const moves: { key: string; iv: Uint8Array<ArrayBuffer>; row: GeneralRow }[] = [];
     for (const id of new Set(ids)) {
       const plain = await openImage(current, id);
       if (!plain) throw new VaultError("conflict");
       const row: GeneralRow = {
         ...plain.info,
+        movedAt,
         id: crypto.randomUUID(),
         rev: crypto.randomUUID(),
         bytes: plain.bytes.buffer,

@@ -256,6 +256,14 @@ test("pausa: dos intentos simultáneos cuentan como dos y el segundo espera", as
   assert.deepEqual(results.map((r) => r.reason?.code), ["pin", "lockout"]);
 });
 
+test("pausa: dos pestañas a la vez tampoco suman intentos", async () => {
+  const [a, b] = [await loadVault(), await loadVault()];
+  await a.create(PIN);
+  a.lock();
+  const results = await Promise.allSettled([a.unlock(OTHER_PIN), b.unlock(OTHER_PIN)]);
+  assert.deepEqual(results.map((r) => r.reason?.code).sort(), ["lockout", "pin"]);
+});
+
 test("pausa: si el reloj se atrasa no queda bloqueada para siempre", async () => {
   mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
   const vault = await loadVault();
@@ -353,6 +361,8 @@ test("ida y vuelta: conserva bytes, formato, medidas, favorita y puntuación, no
   const { file, ...info } = shown;
   assert.equal(file.name, SECRET_NAME);
   assert.equal(file.type, "image/png");
+  assert.ok(Date.now() - info.movedAt < 60_000);
+  delete info.movedAt;
   assert.deepEqual(info, {
     id: back.ids[0],
     name: SECRET_NAME,
@@ -372,6 +382,26 @@ test("ida y vuelta: conserva bytes, formato, medidas, favorita y puntuación, no
   assert.equal(idb.stores.get("general").size, 0);
   assert.ok(!persistedText().includes(SECRET_NAME));
   assert.deepEqual(await bytesOf((await vault.listPrivate()).images[0].file), BYTES);
+});
+
+test("recientes: lo recién movido va primero aunque sea más viejo, en los dos sentidos", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  const vault = await loadVault();
+  await vault.create(PIN);
+  const ids = [];
+  for (const createdAt of [1_790_000_000_000, 1_600_000_000_000]) {
+    mock.timers.tick(1_000);
+    ids.push(...(await vault.moveToPrivate([external({ createdAt })])).ids);
+  }
+  assert.deepEqual((await vault.listPrivate()).images.map((i) => i.id), [ids[1], ids[0]]);
+  for (const id of ids) {
+    mock.timers.tick(1_000);
+    await vault.moveToGeneral([id], { acknowledged: true });
+  }
+  assert.deepEqual(
+    (await vault.listGeneral()).map((i) => i.createdAt),
+    [1_600_000_000_000, 1_790_000_000_000],
+  );
 });
 
 test("a General: sin confirmación explícita no mueve nada", async () => {
@@ -589,7 +619,7 @@ async function openApp({ hash = "#/galeria", viewer = true, clock = false } = {}
   if (clock) mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_800_000_000_000 });
   globalThis.window = Object.assign(new EventTarget(), {
     location: { hash },
-    history: { state: viewer ? { noaModal: true } : null },
+    history: { state: null, replaceState: (state) => void (window.history.state = state) },
   });
   globalThis.document = Object.assign(new EventTarget(), { hidden: false });
   globalThis.KeyboardEvent = class extends Event {
@@ -603,6 +633,7 @@ async function openApp({ hash = "#/galeria", viewer = true, clock = false } = {}
   const mod = await import(`../src/hooks/usePrivateMode.ts?i=${(instance += 1)}`);
   const { privateVault } = await import("../src/lib/noaPrivateVault.ts");
   privateVault.lock();
+  if (viewer) window.history.state = { noaModal: true };
   const view = () => {
     let seen;
     renderToStaticMarkup(createElement(() => ((seen = mod.usePrivateMode()), null)));
@@ -614,7 +645,7 @@ async function openApp({ hash = "#/galeria", viewer = true, clock = false } = {}
 
 test("sesión: conserva la API que usan Configuración y Galería", async () => {
   session.token = "token-a";
-  const { api, flag } = await openApp();
+  const { api, flag, view } = await openApp();
   for (const name of ["unlock", "lock", "setPin", "refreshStatus"]) {
     assert.equal(typeof api[name], "function", name);
   }
@@ -623,6 +654,7 @@ test("sesión: conserva la API que usan Configuración y Galería", async () => 
   assert.equal(flag(), null);
   assert.equal(await api.unlock("1234"), true);
   assert.equal(flag(), "true");
+  assert.equal(view().isUnlocked, true);
   api.lock();
   assert.equal(flag(), null);
 });
@@ -726,6 +758,36 @@ test("sesión: atrasar el reloj no aplaza el bloqueo y «#galeria» también cie
   clock.mock.restore();
   assert.equal(flag(), null);
   assert.equal(escapes.mock.callCount(), 1);
+});
+
+test("sesión: atrasar el reloj y después suspender el equipo también suma", async () => {
+  session.token = "token-a";
+  const { api, flag } = await openApp({ clock: true });
+  await api.unlock("1234");
+  let mono = performance.now();
+  const clock = mock.method(performance, "now", () => mono);
+  mono += 10 * 60_000; // diez minutos quieto y el reloj de pared una hora atrás
+  mock.timers.setTime(1_800_000_000_000 - 3_600_000);
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(flag(), "true");
+  mock.timers.setTime(1_800_000_000_000 - 2_400_000); // suspendido veinte: mono no avanza
+  window.dispatchEvent(new Event("pointerdown"));
+  clock.mock.restore();
+  assert.equal(flag(), null);
+});
+
+test("sesión: un intento cancelado no deja sin vigilancia al siguiente", async () => {
+  session.token = "token-a";
+  const { api } = await openApp();
+  const first = api.createVault(PIN);
+  session.token = "token-b";
+  window.dispatchEvent(new Event("storage"));
+  const second = api.createVault(OTHER_PIN);
+  await fails(first, "cancelled");
+  session.token = null;
+  window.dispatchEvent(new Event("storage"));
+  await fails(second, "cancelled");
+  assert.equal(idb.stores.get("entries").size, 0);
 });
 
 test("sesión: cerrar sesión mientras se crea el PIN no lo deja creado", async () => {

@@ -1,0 +1,108 @@
+import { useEffect } from "react";
+import { createPortal } from "react-dom";
+import { useModalBack } from "@/hooks/useModalBack";
+import { cfImageVariant } from "@/lib/imageTransform";
+import { cn } from "@/lib/cn";
+import type { GalleryImage } from "./types";
+
+export interface ConfirmDialogProps {
+  title: string;
+  images: GalleryImage[];
+  confirmLabel: string;
+  busyLabel: string;
+  busy: boolean;
+  danger?: boolean;
+  confirmDisabled?: boolean;
+  /** El visor ya ocupa la entrada del historial: un segundo useModalBack cerraría ambos */
+  overViewer: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+  children?: React.ReactNode;
+}
+
+export function ConfirmDialog(props: ConfirmDialogProps) {
+  return props.overViewer ? (
+    <DialogShell {...props} close={props.onCancel} />
+  ) : (
+    <DialogWithBack {...props} />
+  );
+}
+
+function DialogWithBack(props: ConfirmDialogProps) {
+  const close = useModalBack(props.onCancel);
+  return <DialogShell {...props} close={close} />;
+}
+
+function DialogShell({
+  title,
+  images,
+  confirmLabel,
+  busyLabel,
+  busy,
+  danger,
+  confirmDisabled,
+  onConfirm,
+  close,
+  children,
+}: ConfirmDialogProps & { close: () => void }) {
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) close();
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [busy, close]);
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 pb-[calc(var(--sab)+0.75rem)]"
+      onClick={() => !busy && close()}
+    >
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md max-h-[85vh] overflow-y-auto rounded-2xl border border-white/10 bg-[var(--color-bg-overlay)] p-5 text-white"
+      >
+        <h2 className="text-[17px] font-semibold mb-3">{title}</h2>
+        <ul className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto mb-3">
+          {images.map((image) => (
+            <li key={image.id} className="size-16 rounded-lg overflow-hidden bg-black/40">
+              <img
+                src={cfImageVariant(image.url || "", 160)}
+                alt={image.prompt?.slice(0, 80) || "Imagen elegida"}
+                loading="lazy"
+                className="size-full object-contain"
+              />
+            </li>
+          ))}
+        </ul>
+        <div className="text-[13px] text-white/65 space-y-2">{children}</div>
+        <div className="flex justify-end gap-2 mt-4">
+          <button
+            type="button"
+            onClick={close}
+            disabled={busy}
+            autoFocus
+            className="h-11 px-4 rounded-full text-[14px] font-medium text-white/80 hover:bg-white/[0.08] disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={busy || confirmDisabled}
+            className={cn(
+              "h-11 px-5 rounded-full text-[14px] font-semibold disabled:opacity-50",
+              danger ? "bg-red-500 text-white" : "bg-white text-black",
+            )}
+          >
+            {busy ? busyLabel : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

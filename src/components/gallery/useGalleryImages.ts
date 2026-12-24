@@ -1,0 +1,153 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { fetchRatingsMap, listImages } from "@/lib/api";
+import type { GalleryImage } from "./types";
+import type { Ratings } from "./imageMeta";
+
+export type GalleryView = "all" | "private";
+
+const merge = (prev: GalleryImage[], next: GalleryImage[]) => {
+  const known = new Set(prev.map((i) => i.id));
+  return [...prev, ...next.filter((i) => !known.has(i.id))];
+};
+
+/**
+ * Carga paginada de la galería. Cada cambio de vista abre una generación nueva:
+ * una respuesta vieja (o privada, tras bloquear) nunca entra en la vista actual.
+ */
+export function useGalleryImages(view: GalleryView) {
+  const [state, setState] = useState<{
+    view: GalleryView;
+    items: GalleryImage[];
+    cursor: string | null;
+    loading: boolean;
+    loadError: boolean;
+    pageError: boolean;
+  }>({ view, items: [], cursor: null, loading: true, loadError: false, pageError: false });
+  const [ratings, setRatings] = useState<Ratings>({});
+  const [loadingAll, setLoadingAll] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const generation = useRef(0);
+  const busy = useRef(false);
+  const cursorRef = useRef<string | null>(null);
+
+  const reload = useCallback(() => {
+    setState((s) => ({ ...s, items: [], loading: true, loadError: false }));
+    setAttempt((n) => n + 1);
+  }, []);
+
+  const loadMore = useCallback(
+    async (limit = 24): Promise<boolean> => {
+      const before = cursorRef.current;
+      if (busy.current || !before) return false;
+      const gen = generation.current;
+      busy.current = true;
+      setState((s) => ({ ...s, loading: true, pageError: false }));
+      let ok = false;
+      try {
+        const page = await listImages({ limit, before, hidden: view === "private" });
+        if (gen !== generation.current) return false;
+        cursorRef.current = page.next_cursor || null;
+        setState((s) => ({
+          ...s,
+          items: merge(s.items, page.items),
+          cursor: cursorRef.current,
+          loading: false,
+        }));
+        ok = true;
+      } catch (err) {
+        console.warn("[Gallery] page failed", err);
+        if (gen !== generation.current) return false;
+        setState((s) => ({ ...s, loading: false, pageError: true }));
+      }
+      busy.current = false;
+      return ok;
+    },
+    [view],
+  );
+
+  /** Trae todo lo que falta: buscar y filtrar trabajan sobre lo cargado. */
+  const loadAll = useCallback(async () => {
+    const gen = generation.current;
+    setLoadingAll(true);
+    while (gen === generation.current && cursorRef.current) {
+      if (!(await loadMore(100))) break;
+    }
+    if (gen === generation.current) setLoadingAll(false);
+  }, [loadMore]);
+
+  // Primera página de la vista. Hasta que responde manda `stale`.
+  useEffect(() => {
+    const token = generation;
+    const gen = ++token.current;
+    busy.current = true;
+    cursorRef.current = null;
+    const settle = (items: GalleryImage[], cursor: string | null, loadError: boolean) => {
+      if (gen !== token.current) return;
+      cursorRef.current = cursor;
+      busy.current = false;
+      setLoadingAll(false);
+      setState({ view, items, cursor, loading: false, loadError, pageError: false });
+    };
+    listImages({ limit: 24, hidden: view === "private" }).then(
+      (page) => settle(page.items, page.next_cursor || null, false),
+      (err) => {
+        console.warn("[Gallery] load failed", err);
+        settle([], null, true);
+      },
+    );
+    return () => {
+      token.current++;
+    };
+  }, [view, attempt]);
+
+  useEffect(() => {
+    fetchRatingsMap()
+      .then(setRatings)
+      .catch(() => {});
+  }, []);
+
+  // Imagen nueva generada en el chat (S136): el backend tarda 1-3 s en persistirla.
+  useEffect(() => {
+    if (view !== "all") return;
+    let timer: number | undefined;
+    const handler = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(async () => {
+        const gen = generation.current;
+        try {
+          const page = await listImages({ limit: 24 });
+          if (gen !== generation.current) return;
+          setState((s) => (s.view === "all" ? { ...s, items: merge(page.items, s.items) } : s));
+        } catch (err) {
+          console.warn("[Gallery] refresh failed", err);
+        }
+      }, 2500);
+    };
+    window.addEventListener("noa:image-generated", handler);
+    return () => {
+      window.removeEventListener("noa:image-generated", handler);
+      window.clearTimeout(timer);
+    };
+  }, [view]);
+
+  const removeItems = useCallback((ids: Set<string>) => {
+    setState((s) => ({ ...s, items: s.items.filter((i) => !ids.has(i.id)) }));
+  }, []);
+
+  // Entre el cambio de vista y el efecto que recarga, no se pinta la vista anterior.
+  const stale = state.view !== view;
+
+  return {
+    items: stale ? [] : state.items,
+    hasMore: !stale && !!state.cursor,
+    loading: stale || state.loading,
+    loadError: !stale && state.loadError,
+    pageError: !stale && state.pageError,
+    loadingAll: !stale && loadingAll,
+    ratings,
+    reload,
+    loadMore,
+    loadAll,
+    removeItems,
+  };
+}

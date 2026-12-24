@@ -1,0 +1,90 @@
+import { useState } from "react";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { imagesLabel, projectNames } from "./imageMeta";
+import type { GalleryImage } from "./types";
+
+interface MoveConfirmModalProps {
+  images: GalleryImage[];
+  toPrivate: boolean;
+  /** Falta configurar el PIN: no se puede mover a privado */
+  needsSetup: boolean;
+  /** Sesión privada bloqueada: pedir PIN antes de mover */
+  unlock?: (pin: string) => Promise<boolean>;
+  busy: boolean;
+  overViewer: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+export function MoveConfirmModal({
+  images,
+  toPrivate,
+  needsSetup,
+  unlock,
+  onConfirm,
+  busy,
+  ...props
+}: MoveConfirmModalProps) {
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [checking, setChecking] = useState(false);
+  const projects = [...new Set(images.flatMap(projectNames))];
+
+  const confirm = async () => {
+    if (!unlock) return onConfirm();
+    if (checking || !pin) return;
+    setChecking(true);
+    setError("");
+    try {
+      // Al desbloquear, `unlock` pasa a undefined y el diálogo pide confirmar el traslado
+      if (!(await unlock(pin))) setError("PIN incorrecto");
+    } catch {
+      setError("No se pudo verificar el PIN. Intentá de nuevo.");
+    }
+    setPin("");
+    setChecking(false);
+  };
+
+  return (
+    <ConfirmDialog
+      {...props}
+      images={images}
+      title={`¿Mover ${imagesLabel(images.length)} a ${toPrivate ? "privado" : "la galería general"}?`}
+      confirmLabel={unlock ? "Desbloquear" : "Mover"}
+      busyLabel={checking ? "Verificando…" : "Moviendo…"}
+      busy={busy || checking}
+      confirmDisabled={needsSetup || (!!unlock && !pin)}
+      onConfirm={confirm}
+    >
+      {needsSetup ? (
+        <p>Primero configurá tu PIN en Configuración → Privacidad.</p>
+      ) : (
+        <>
+          {!toPrivate && <p>En la galería general se ven sin PIN.</p>}
+          {projects.length > 0 && (
+            <p className="text-amber-300">Proyectos afectados: {projects.join(", ")}.</p>
+          )}
+        </>
+      )}
+      {!needsSetup && unlock && (
+        <label className="block">
+          Ingresá tu PIN
+          <input
+            type="password"
+            inputMode="numeric"
+            autoComplete="off"
+            value={pin}
+            onChange={(e) => setPin(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && void confirm()}
+            className="mt-1 w-full h-11 rounded-xl bg-[var(--color-bg-input)] border border-white/15 px-3 text-[16px] text-white"
+          />
+        </label>
+      )}
+      {error && (
+        <p role="alert" className="text-red-400">
+          {error}
+        </p>
+      )}
+    </ConfirmDialog>
+  );
+}

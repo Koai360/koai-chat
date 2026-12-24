@@ -319,7 +319,8 @@ export function usePrivateVault(): UsePrivateVaultReturn {
 
   return {
     vaultExists: vault.exists,
-    vaultReady: vault.ready,
+    // Al leer y no solo por el temporizador: con otra cuenta ya no está abierta.
+    vaultReady: vault.ready && ownerMatches(),
     vaultError: vault.error?.message ?? null,
     vaultErrorCode: vault.error?.code ?? null,
     lockoutUntil: vault.lockoutUntil,

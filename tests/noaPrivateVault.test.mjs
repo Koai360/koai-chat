@@ -308,8 +308,22 @@ test("abre una cabecera del prototipo 4.4, que no anota las iteraciones", async 
   );
   const header = { id: "header", salt, proof: { id: "check", iv, body }, rev: "r1" };
   idb.stores.get("entries").set("header", header);
+  const old = { w: 640, h: 480, fav: true, rate: 5, created: 7, name: "a.png", type: "image/png" };
+  const imageIv = crypto.getRandomValues(new Uint8Array(12));
+  const image = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: imageIv, additionalData: enc.encode("NOA.44.image/x") },
+    key,
+    enc.encode(JSON.stringify(old) + "\nbytes"),
+  );
+  idb.stores.get("entries").set("image/x", { id: "image/x", iv: imageIv, body: image });
   await vault.unlock(PIN);
-  assert.equal(vault.getSnapshot().ready, true);
+  await vault.moveToGeneral(["x"], { acknowledged: true });
+  const [{ file, ...info }] = await vault.listGeneral();
+  assert.equal(await file.text(), "bytes");
+  assert.deepEqual(
+    [info.width, info.height, info.favorite, info.rating, info.createdAt],
+    [640, 480, true, 5, 7],
+  );
 });
 
 // ---------------------------------------------------------------- Cifrado
@@ -465,6 +479,29 @@ test("original externo: se retira después de guardar; si falla, la copia privad
   });
   assert.deepEqual(failed.originalsPending, ["srv-2"]);
   assert.equal((await vault.listPrivate()).images.length, 2);
+});
+
+test("la selección puede cambiar después de pedir el traslado sin alterarlo", async () => {
+  const vault = await loadVault();
+  await vault.create(PIN);
+  const item = external({ sourceId: "a" });
+  const removed = [];
+  const moving = vault.moveToPrivate([item], {
+    removeOriginals: async (ids) => {
+      removed.push(...ids.splice(0));
+      throw new Error("red caída a mitad del lote");
+    },
+  });
+  Object.assign(item, { sourceId: "b", name: "otra.png", file: new Blob(["otra"]) });
+  const { ids, originalsPending } = await moving;
+  assert.deepEqual([removed, originalsPending], [["a"], ["a"]]);
+  const second = await vault.moveToPrivate([external({ name: "no-confirmada.png" })]);
+
+  const selection = [...ids];
+  const publishing = vault.moveToGeneral(selection, { acknowledged: true });
+  selection[0] = second.ids[0];
+  await publishing;
+  assert.deepEqual((await vault.listGeneral()).map((i) => i.name), [SECRET_NAME]);
 });
 
 test("original externo: si lo releído no coincide, no se retira", async () => {
@@ -818,6 +855,8 @@ test("sesión: la bóveda se cierra con la cuenta y desactivarla conserva los da
   await api.moveToPrivate([external()]);
   assert.equal(view().vaultReady, true);
   assert.equal(view().vaultEnabled, true);
+  session.token = "token-b";
+  assert.equal(view().vaultReady, false, "otra cuenta, antes de que corra el temporizador");
   session.token = null;
   await fails(api.moveToPrivate([external()]), "locked");
   assert.equal(vault.getSnapshot().ready, false);

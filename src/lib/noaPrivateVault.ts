@@ -180,6 +180,16 @@ interface PlainImage {
   bytes: Uint8Array<ArrayBuffer>;
 }
 
+/** Nombres que usaba el prototipo 4.4 en los registros de imagen de `entries`. */
+interface LegacyInfo {
+  w?: number;
+  h?: number;
+  fav?: boolean;
+  rate?: number;
+  created?: number;
+  moved44?: number;
+}
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -255,10 +265,18 @@ function packImage({ info, context, bytes }: PlainImage): Uint8Array<ArrayBuffer
 function unpackImage(packed: Uint8Array<ArrayBuffer>): PlainImage {
   const split = packed.indexOf(10);
   if (split < 1) throw new VaultError("corrupt");
-  const head = JSON.parse(decoder.decode(packed.subarray(0, split))) as VaultImageInfo & {
-    context?: Record<string, unknown> | null;
-  };
-  return { info: publicInfo(head), context: head.context ?? null, bytes: packed.slice(split + 1) };
+  const head = JSON.parse(decoder.decode(packed.subarray(0, split))) as Partial<VaultImageInfo> &
+    LegacyInfo & { context?: Record<string, unknown> | null };
+  const info = publicInfo({
+    ...head,
+    width: head.width ?? head.w,
+    height: head.height ?? head.h,
+    favorite: head.favorite ?? head.fav,
+    rating: head.rating ?? head.rate,
+    createdAt: head.createdAt ?? head.created,
+    movedAt: head.movedAt ?? head.moved44,
+  });
+  return { info, context: head.context ?? null, bytes: packed.slice(split + 1) };
 }
 
 /** Lista blanca: un campo nuevo no llega a General si no se agrega aquí a propósito. */
@@ -714,6 +732,8 @@ async function moveToPrivate(
   items: MoveToPrivateItem[],
   { removeOriginals }: MoveToPrivateOptions = {},
 ): Promise<MoveToPrivateResult> {
+  // Copia: el traslado espera su turno y quien llama puede reutilizar su selección.
+  const lot = items.map((item) => ({ ...item }));
   const { moved, assertOpen } = await enqueue(async () => {
     const { current, assertOpen } = requireSession();
     const rows: SealedRow[] = [];
@@ -721,7 +741,7 @@ async function moveToPrivate(
     const general = new Map<string, string>();
     const external: { sourceId: string; bytes: Uint8Array<ArrayBuffer>; row: SealedRow }[] = [];
 
-    for (const item of items) {
+    for (const item of lot) {
       let plain: PlainImage;
       if ("generalId" in item) {
         const source = await readOne<GeneralRow>(GENERAL, item.generalId);
@@ -780,7 +800,7 @@ async function moveToPrivate(
   try {
     // Fuera de la cola: el retiro puede tardar (red) o usar la propia bóveda.
     assertOpen();
-    await removeOriginals(originalsPending);
+    await removeOriginals([...originalsPending]);
     return { ids, originalsPending: [] };
   } catch {
     // Lo cifrado ya está guardado; quien llama avisa que el original puede seguir visible.
@@ -796,12 +816,14 @@ async function moveToGeneral(
   ids: string[],
   { acknowledged }: { acknowledged: boolean },
 ): Promise<{ ids: string[] }> {
+  // Copia: se publica exactamente lo que se confirmó, aunque la selección cambie después.
+  const confirmed = new Set(ids);
   return enqueue(async () => {
     if (acknowledged !== true) throw new VaultError("confirm");
     const { current, assertOpen } = requireSession();
     const movedAt = Date.now();
     const moves: { key: string; iv: Uint8Array<ArrayBuffer>; row: GeneralRow }[] = [];
-    for (const id of new Set(ids)) {
+    for (const id of confirmed) {
       const plain = await openImage(current, id);
       if (!plain) throw new VaultError("conflict");
       const row: GeneralRow = {

@@ -619,8 +619,8 @@ function SidebarContent({
           action={
             <button
               type="button"
-              aria-label="Nuevo proyecto"
-              title="Nuevo proyecto"
+              aria-label="Crear proyecto de chats"
+              title="Crear proyecto de chats"
               onClick={() => {
                 if (collapsed.has("proyectos")) toggleCollapsed("proyectos");
                 setCreatingProject(true);
@@ -1195,7 +1195,7 @@ function MovePicker({
       ))}
       <button type="button" onClick={onNew} className={option}>
         <Plus className="size-4 shrink-0 text-[var(--color-noa)]" aria-hidden />
-        Nuevo proyecto…
+        Crear proyecto…
       </button>
       <button type="button" onClick={onCancel} className={cn(option, "text-[var(--color-text-muted)]")}>
         <span className="size-4" aria-hidden />

@@ -250,7 +250,7 @@ function HistoryRow({
   }
 
   return (
-    <div className="group flex items-center gap-2 pl-3 pr-1 min-h-[44px] rounded-xl hover:bg-white/[0.04] transition-colors">
+    <div className="group flex items-center gap-2 pl-3 pr-1 min-h-[44px] rounded-[10px] hover:bg-[var(--color-hi)] transition-colors">
       <button
         onClick={() => navigate({ kind: "chat", conversationId: conv.id })}
         className="flex-1 flex items-center gap-3 text-left min-w-0"

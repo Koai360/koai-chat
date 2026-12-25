@@ -64,15 +64,15 @@ const SUPPORTS_FIELD_SIZING =
   typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content") === true;
 
 /**
- * ChatInput — pill premium con icons + autogrow textarea.
+ * ChatInput — campo de dos niveles con textarea autogrow.
  *
- * Layout (left to right):
- *   + (attach) · 🛡 (private mode toggle) · text · 🎤 (voice modal) · → (send)
+ * Layout: arriba el texto; abajo, de izquierda a derecha,
+ *   + (attach) · 🛡 (private mode toggle) · motor de imagen · … · modelo · 🎤 · llamada · → (send)
  *
  * Send button SOLO visible si hay texto o loading. Si loading → Square (stop).
  *
  * Reglas:
- * - Min height 56 (mobile) / 60 (desktop)
+ * - Min height ≈ 104 (dos niveles)
  * - Max 6 líneas antes de scroll interno
  * - Enter envía, Shift+Enter newline
  * - Mobile: hide-on-keyboard removed (queremos input visible siempre)
@@ -283,7 +283,7 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
       // S161: barra más abajo estilo X — pb-0.5 + safe-bottom-tight
       // (mobile: ~22px bajo el pill vs 46px antes; desktop igual que antes)
       <div className="px-3 md:px-6 pb-0.5 md:pb-3 safe-bottom-tight">
-        <div className="mx-auto max-w-3xl">
+        <div className="mx-auto max-w-[746px]">
           {/* S163: badge de cola — mensajes tipeados mientras Noa respondía */}
           {queuedCount > 0 && (
             <div className="flex items-center gap-1.5 mb-1.5 px-2">
@@ -327,15 +327,32 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
           {!voiceActive && !liveActive && (
           <div
             data-writing={hasContent || undefined}
-            className={cn(
-              "flex items-end gap-1.5 px-2.5 py-2",
-              "bg-[var(--color-bg-input)] border border-[var(--color-border-hi)]",
-              "rounded-[26px] transition-all duration-200",
-              // S161: magic-border = conic gradient lime/violeta rotando al
-              // enfocar o con texto escrito (globals.css §motion pack)
-              "magic-border focus-within:border-transparent",
-            )}
+            // 4.4: campo de dos niveles (texto arriba, controles abajo). El contorno
+            // vive en .magic-border (globals.css): degradado fino y giro al escribir.
+            className="magic-border flex flex-col gap-1 px-2.5 pt-2 pb-2 rounded-[20px] md:rounded-[22px]"
           >
+            {/* Textarea autogrow */}
+            <textarea
+              ref={textareaRef}
+              value={value}
+              onChange={handleChange}
+              onKeyDown={handleKeyDown}
+              placeholder={placeholder}
+              rows={1}
+              enterKeyHint={isCoarsePointer ? "enter" : "send"}
+              className={cn(
+                "w-full resize-none bg-transparent text-[var(--color-text)]",
+                "placeholder:text-[var(--color-text-subtle)]",
+                "text-[16px] leading-6 px-2 py-2",
+                "outline-none border-none focus:outline-none focus:ring-0",
+                // Con poca altura y teclado abierto el texto cede: «Enviar» (única vía en táctil)
+                // tiene que seguir a la vista.
+                "min-h-[44px] max-h-[max(44px,min(160px,calc(var(--vvh,100dvh)-140px)))]",
+              )}
+              style={{ fieldSizing: "content" } as React.CSSProperties}
+            />
+
+            <div className="flex items-center gap-1">
             {/* Attach + (multiple files).
                 S239: el <input type=file> vive ACÁ ADENTRO, superpuesto al
                 botón, y NO puede ser `hidden`. El menú "Fototeca / Tomar foto /
@@ -387,24 +404,7 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
               />
             )}
 
-            {/* Textarea autogrow */}
-            <textarea
-              ref={textareaRef}
-              value={value}
-              onChange={handleChange}
-              onKeyDown={handleKeyDown}
-              placeholder={placeholder}
-              rows={1}
-              enterKeyHint={isCoarsePointer ? "enter" : "send"}
-              className={cn(
-                "flex-1 resize-none bg-transparent text-white",
-                "placeholder:text-white/55 placeholder:font-mono placeholder:text-[14px] placeholder:tracking-tight",
-                "text-[15px] leading-6 px-2 py-2",
-                "outline-none border-none focus:outline-none focus:ring-0",
-                "min-h-[40px] max-h-[160px]",
-              )}
-              style={{ fieldSizing: "content" } as React.CSSProperties}
-            />
+            <div className="flex-1 min-w-0" />
 
             {/* NOA 4.4 — selector de modelo sólo en escritorio; en móvil está en TopBar */}
             <div className="hidden md:block shrink-0">
@@ -474,6 +474,7 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
                 </motion.div>
               ) : null}
             </AnimatePresence>
+            </div>
           </div>
           )}
         </div>

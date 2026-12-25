@@ -149,7 +149,7 @@ export function ChatSurface({
         el hint contextual va en un live region aparte sr-only.
       */}
       <div
-        className="mx-auto max-w-3xl w-full py-4"
+        className="mx-auto max-w-[794px] w-full py-4"
         role="log"
         aria-live="polite"
         aria-relevant="additions"

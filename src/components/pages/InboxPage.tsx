@@ -253,7 +253,7 @@ export function InboxPage() {
               onClick={() => setKindFilter(f)}
               className={cn(
                 "h-8 px-3 rounded-full text-[12px] font-medium flex items-center gap-1.5 transition-colors",
-                kindFilter === f ? "bg-white/[0.10] text-white" : "text-white/55 hover:text-white/85",
+                kindFilter === f ? "bg-[var(--color-wash)] text-[var(--color-accent)]" : "text-white/55 hover:text-white/85",
               )}
             >
               {f === "duda" && <MessageSquare className="size-3.5" />}
@@ -424,7 +424,7 @@ function InboxRow({ q, selected, onSelect }: { q: InboxQuestion; selected: boole
       aria-current={selected ? "true" : undefined}
       className={cn(
         "w-full text-left px-3 py-2.5 rounded-xl transition-colors",
-        selected ? "bg-white/[0.08]" : "hover:bg-white/[0.04]",
+        selected ? "bg-[var(--color-wash)]" : "hover:bg-white/[0.04]",
       )}
     >
       <div className="flex items-center gap-2 min-w-0">

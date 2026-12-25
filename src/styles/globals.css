@@ -1,65 +1,54 @@
 @import "tailwindcss";
-@import "@fontsource/sora/400.css";
-@import "@fontsource/sora/500.css";
-@import "@fontsource/sora/600.css";
 @import "@fontsource/dm-sans/400.css";
 @import "@fontsource/dm-sans/500.css";
+@import "@fontsource/dm-sans/600.css";
+@import "@fontsource/dm-sans/700.css";
 @import "@fontsource/jetbrains-mono/400.css";
 @import "@fontsource/jetbrains-mono/500.css";
 
 /* ============================================================
-   NOA · DESIGN SYSTEM v6 · "Premium Dark"
-   Negro profundo + gradients indigo/sapphire/violet
-   Inspiración: Gemini Neural Expressive (mayo 2026)
+   NOA · DESIGN SYSTEM 4.4 · "Deep"
+   Negro puro, superficies casi negras, resplandor navy desde abajo,
+   lima para la acción y cian para el foco.
+   Fuente: NOA-Canvas-4.4.html, valores tal como se ven en pantalla.
    ============================================================ */
 
 @theme {
-  /* === BACKGROUNDS · "Ink Room V2" (PIXEL Visual sprint) ===
-     Anti-halation OLED: salimos del #000 puro a un negro azulado profundo
-     con cromaticidad mínima (~0.008 chroma) inspirado en Bloomberg Terminal +
-     Pentagram Abridge. La diferencia es sutil al ojo pero reduce halation en
-     OLED bajo uso nocturno prolongado y le da warmth editorial sin perder
-     contraste WCAG. */
-  --color-bg: oklch(0.08 0.008 260);          /* #0b0c0f bg-void (canvas chat) */
-  --color-bg-elevated: oklch(0.12 0.010 258); /* #131418 contenedores, sidebar, cards */
-  --color-bg-overlay: oklch(0.17 0.012 255);  /* #1f2126 modales, dropdowns, tooltips */
-  --color-bg-input: oklch(0.10 0.009 259);    /* #101216 inputs, slightly deeper than elevated */
+  /* === SUPERFICIES === */
+  --color-bg: #000000;              /* lienzo del chat */
+  --color-rail: #060607;            /* barra lateral */
+  --color-bg-elevated: #0c0c0e;     /* tarjetas, contenedores */
+  --color-bg-overlay: #09090b;      /* modales, menús */
+  --color-bg-input: #040506;        /* campo de escritura e inputs */
+  --color-surface-faint: #101012;
+  --color-hi: #1b1b1e;              /* fila activa / hover sólido */
+  --color-wash: #121215;            /* selección suave */
 
-  /* === GRADIENT STOPS · jewel-tone bottom-up === */
-  /* S332 — el fondo pasa del MORADO al NAVY del logo nuevo de Noa (decisión de Jesús 2026-08-22,
-     ya aplicada en noa-ios/Palette.swift). Tokens por ROL en el degradado, no por color. */
-  --color-gradient-base: #000000;
-  --color-gradient-mid: #020a26;     /* cuerpo, el que asoma a mitad de pantalla */
-  --color-gradient-glow: #000c2d;    /* navy exacto del logo */
-  --color-gradient-accent: #0a1f5c;  /* navyLift: el tono más claro, abajo */
-  --color-navy: #000c2d;
-  --color-navy-lift: #0a1f5c;
-  --color-navy-deep: #000716;
-  /* Los azules del logo: iluminan el fondo; sólo el cian sirve como tinta (contraste de sobra). */
-  --color-brand-blue: #077df5;
-  --color-brand-blue-lift: #2f6bfc;
+  /* === ACENTOS === */
+  --color-accent: #8bbaff;          /* selección y enlaces */
+  --color-focus: #44ddfc;           /* anillo de foco */
+
+  /* El cian del logo: tinta con contraste de sobra. */
   --color-brand-cyan: #44ddfc;
 
-  /* === GLASS SURFACES · dark glassmorphism === */
-  --color-glass-base: rgba(20, 22, 32, 0.55);
-  --color-glass-border: rgba(255, 255, 255, 0.06);
-  --color-glass-border-hi: rgba(255, 255, 255, 0.10);
+  /* === GLASS SURFACES === */
+  --color-glass-base: #0c0c0e;
+  --color-glass-border: #1c1c1f;
+  --color-glass-border-hi: #29292c;
 
   /* === TEXT ===
-     P2-1 audit (WCAG AA, 4.5:1 normal / 3:1 large/UI sobre #000):
-     - muted .65 = 8.63:1 (PASS AA + AAA) — informativo principal
-     - subtle .55 (subio de .42 → 3.94:1 FAIL) = 6.25:1 (PASS AA) — subtítulos/metadata
-     - faint .42 (subio de .24 → 1.93:1 FAIL hasta UI) = 3.94:1 (PASS AA large/UI)
-     - Tokens útiles para texto chico DEBEN usar -muted o -subtle, no -faint. */
-  --color-text: #ffffff;
-  --color-text-muted: rgba(255, 255, 255, 0.65);
-  --color-text-subtle: rgba(255, 255, 255, 0.55);
+     Contraste sobre #000 (WCAG AA 4.5:1): fg 19.6 · body 15.6 · muted 10.6 · subtle 7.4.
+     faint (.42 ≈ 3.9:1) sólo para texto grande o elementos de interfaz. */
+  --color-text: #f7f7fb;
+  --color-text-body: #dddde2;
+  --color-text-muted: #b8b8c1;
+  --color-text-subtle: #9999a3;
   --color-text-faint: rgba(255, 255, 255, 0.42);
 
-  /* === BORDERS · casi inexistentes === */
-  --color-border: rgba(255, 255, 255, 0.06);
-  --color-border-hi: rgba(255, 255, 255, 0.10);
-  --color-border-strong: rgba(255, 255, 255, 0.16);
+  /* === BORDERS === */
+  --color-border: #1c1c1f;
+  --color-border-hi: #29292c;
+  --color-border-strong: #38383d;
 
   /* === BRAND KOAI · lime + purple, uso restraint === */
   /* S332 — lima CANÓNICO de KOAI (#D1FF03, 17.83:1 sobre bg), el mismo del App Icon y de
@@ -104,7 +93,7 @@
      P2-17 audit: incluir fallbacks de emoji (✨ U+2728 caía a tofu antes).
      Stack: nativo del OS → Apple → Segoe (Windows) → Noto (Linux/Android) → "Twemoji Mozilla". */
   --font-emoji: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", "EmojiOne Color";
-  --font-display: "Sora", system-ui, -apple-system, sans-serif, var(--font-emoji);
+  --font-display: "DM Sans", system-ui, -apple-system, sans-serif, var(--font-emoji);
   --font-body: "DM Sans", system-ui, -apple-system, sans-serif, var(--font-emoji);
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace, var(--font-emoji);
 
@@ -123,7 +112,7 @@
   --shadow-glow-noa: 0 0 40px rgba(209, 255, 3, 0.15);
 
   /* === FOCUS RING === */
-  --ring-focus: 0 0 0 2px rgba(209, 255, 3, 0.40);
+  --ring-focus: 0 0 0 2px #44ddfc;
 
   /* === TIMING === */
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -213,9 +202,16 @@ body {
   overflow: hidden;
 }
 
+/* 4.4: el color de fondo lo pone <html> (más abajo). Si <body> o #root pintan el suyo,
+   tapan .app-bg (z-index -1) y el resplandor no se ve. */
+body,
+#root {
+  background: transparent;
+}
+
 /* S161 — BUG raíz de touch targets: este reset estaba SIN @layer, y el CSS
    sin capa le gana a TODAS las utilidades de Tailwind (@layer utilities) →
-   p-*/px-*/py-* en <button> estaban MUERTOS en toda la app (botones de 30px
+   las utilidades de padding en <button> estaban MUERTAS en toda la app (botones de 30px
    en touch). En @layer base las utilidades vuelven a ganar, que es el patrón
    preflight oficial de Tailwind. */
 @layer base {
@@ -229,11 +225,19 @@ body {
   }
 }
 
+/* 4.4: fondo y borde van en @layer base (mismo fallo que el de button en S161): sin capa
+   anulaban las clases de cada campo y los buscadores salían sin su caja. */
+@layer base {
+  input,
+  textarea {
+    background: none;
+    border: none;
+  }
+}
+
 input,
 textarea {
   font-family: inherit;
-  background: none;
-  border: none;
   outline: none;
   color: inherit;
   font-size: 16px; /* prevent iOS zoom */
@@ -253,15 +257,20 @@ pre {
   font-feature-settings: "tnum" 1, "calt" 1;
 }
 
-/* Sora display */
+/* Títulos */
 .display {
   font-family: var(--font-display);
   letter-spacing: -0.02em;
 }
 
 /* ============================================================
-   APP BACKGROUND · layered gradient + breath animation
+   APP BACKGROUND · negro con resplandor navy desde abajo
    ============================================================ */
+
+/* Fuera del chat (galería, ajustes…) el resplandor baja para no competir con el contenido. */
+.app-bg[data-subtle] {
+  opacity: 0.45;
+}
 
 .app-bg {
   position: fixed;
@@ -269,23 +278,20 @@ pre {
   z-index: -1;
   pointer-events: none;
   background:
-    /* Glow bottom violet/sapphire */
-    radial-gradient(
-      ellipse 120% 60% at 50% 110%,
-      rgba(47, 107, 252, 0.20) 0%,
-      rgba(7, 125, 245, 0.12) 30%,
-      transparent 75%
-    ),
-    /* Deep indigo lower half */
-    linear-gradient(
-      180deg,
-      #000000 0%,
-      #000000 32%,
-      #020a26 62%,
-      #000c2d 100%
-    ),
-    /* Black base */
-    #000000;
+    /* aura superior, apenas perceptible */
+    radial-gradient(ellipse 55% 30% at 50% 0%, rgba(68, 221, 252, 0.035) 0%, transparent 70%),
+    radial-gradient(ellipse 92% 54% at 50% 107%, #072859 0%, #03153b 48%, transparent 100%),
+    linear-gradient(180deg, #000 42%, #000317 64%, #001230 100%),
+    #000;
+}
+
+@media (min-width: 768px) {
+  .app-bg {
+    background:
+      radial-gradient(ellipse 55% 30% at 50% 0%, rgba(68, 221, 252, 0.035) 0%, transparent 70%),
+      radial-gradient(ellipse 100% 62% at 50% 108%, #062252 0%, #010c23 46%, transparent 100%),
+      #000;
+  }
 }
 
 /* NOA 4.4: instalada, el fondo mide lo mismo que la app (100vh) para llegar al borde
@@ -307,68 +313,19 @@ html[data-keyboard="open"] .app-bg {
   height: var(--vvh, 100vh);
 }
 
-.app-bg::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(
-    ellipse 80% 40% at 50% 100%,
-    rgba(7, 125, 245, 0.14) 0%,
-    transparent 70%
-  );
-  animation: breathe 18s ease-in-out infinite;
-  will-change: opacity;
-}
-
-/* S332 F4 — en escritorio ancho el lienzo es grande y el glow de teléfono se perdía: mismo
-   dibujo, un poco más presente. El móvil no cambia. */
-@media (min-width: 1280px) {
-  .app-bg {
-    background:
-      radial-gradient(ellipse 110% 55% at 50% 110%, rgba(47, 107, 252, 0.26) 0%, rgba(7, 125, 245, 0.16) 32%, transparent 72%),
-      radial-gradient(ellipse 45% 35% at 8% 0%, rgba(68, 221, 252, 0.05) 0%, transparent 65%),
-      linear-gradient(to top, var(--color-gradient-accent) 0%, var(--color-gradient-glow) 22%, var(--color-gradient-mid) 48%, var(--color-gradient-base) 100%);
-  }
-  .app-bg::before {
-    background: radial-gradient(ellipse 70% 40% at 50% 100%, rgba(7, 125, 245, 0.2) 0%, transparent 70%);
-  }
-}
-
-@keyframes breathe {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.85; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .app-bg::before {
-    animation: none;
-  }
-}
-
 /* ============================================================
    GLASS UTILITY · dark glassmorphism
    ============================================================ */
 
 .card-glass {
   background: var(--color-glass-base);
-  backdrop-filter: blur(24px) saturate(140%);
-  -webkit-backdrop-filter: blur(24px) saturate(140%);
   border: 1px solid var(--color-glass-border);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
   transition: border-color var(--duration-base) var(--ease-out);
 }
 
 .card-glass:hover {
   border-color: var(--color-glass-border-hi);
-}
-
-/* Fallback si no soporta backdrop-filter */
-@supports not (backdrop-filter: blur(24px)) {
-  .card-glass {
-    background: var(--color-bg-overlay);
-  }
 }
 
 /* ============================================================
@@ -491,6 +448,14 @@ select:focus-visible {
   font-family: var(--font-body);
 }
 
+/* 4.4: tipografía del hilo en un solo lugar. Vale para la respuesta que se está
+   escribiendo y para la terminada; si difieren, el texto salta al cerrar el turno. */
+[role="log"] .prose-noa {
+  color: var(--color-text);
+  font-size: 16px;
+  line-height: 1.7;
+}
+
 .prose-noa p {
   margin: 0;
 }
@@ -510,7 +475,7 @@ select:focus-visible {
 }
 
 .prose-noa a {
-  color: var(--color-noa);
+  color: var(--color-accent);
   text-decoration: underline;
   text-underline-offset: 2px;
   text-decoration-thickness: 1px;
@@ -957,10 +922,53 @@ html[data-noa="live"] .app-bg::after {
   opacity: 1;
   animation: breathe 4.5s ease-in-out infinite;
 }
+@keyframes breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.85; }
+}
 
-/* ── Borde mágico del input (conic gradient rotando) ─────────
-   Visible al enfocar o con texto escrito. Sin soporte de @property
-   queda el mismo contorno, quieto. */
+/* ── Ondas a los lados de la marca en el inicio (escritorio) ── */
+.noa-orbit {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.noa-orbit img {
+  filter: drop-shadow(0 0 18px rgba(47, 107, 252, 0.28));
+}
+.noa-orbit::before,
+.noa-orbit::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 190px;
+  height: 22px;
+  border-top: 1px solid;
+  border-radius: 50%;
+  opacity: 0.45;
+  pointer-events: none;
+}
+.noa-orbit::before {
+  right: calc(50% + 100px);
+  transform: rotate(5deg);
+  border-image: linear-gradient(90deg, transparent, #7553e5, transparent) 1;
+}
+.noa-orbit::after {
+  left: calc(50% + 100px);
+  transform: rotate(-5deg);
+  border-image: linear-gradient(90deg, transparent, #2bb8e0, transparent) 1;
+}
+@media (max-width: 767px) {
+  .noa-orbit::before,
+  .noa-orbit::after {
+    display: none;
+  }
+}
+
+/* ── Campo de escritura 4.4 ─────────────────────────────────
+   Contorno degradado fino en reposo; al enfocar o con texto, un
+   borde cónico que gira. Sin soporte de @property queda quieto. */
 @property --noa-angle {
   syntax: "<angle>";
   inherits: false;
@@ -968,13 +976,25 @@ html[data-noa="live"] .app-bg::after {
 }
 .magic-border {
   position: relative;
+  border: 1px solid transparent;
+  background:
+    linear-gradient(#040506, #040506) padding-box,
+    linear-gradient(105deg, #191d22, #0b1015) border-box;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+}
+.magic-border:focus-within,
+.magic-border[data-writing] {
+  background:
+    linear-gradient(#040506, #040506) padding-box,
+    linear-gradient(102deg, rgba(117, 139, 21, 0.67), #11131a 50%, rgba(83, 58, 170, 0.6)) border-box;
+  box-shadow: -5px 4px 19px rgba(183, 229, 0, 0.03), 6px 1px 22px rgba(118, 89, 255, 0.08);
 }
 .magic-border::before {
   content: "";
   position: absolute;
-  inset: -1px;
-  border-radius: 27px;
-  padding: 1.5px;
+  inset: -1.5px;
+  border-radius: inherit;
+  padding: 1.7px;
   background: conic-gradient(
     from var(--noa-angle, 0deg),
     #d1ff03 0%,

@@ -130,24 +130,26 @@ export function ChatEmpty({ userName = "Jesús" }: ChatEmptyProps) {
   const [before, after] = greeting.split("__NAME__");
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-full px-6 pb-32 pt-12">
-      <div className="flex flex-col items-center text-center max-w-xl mx-auto">
-        <NoaWordmark height={56} className="mb-6" />
+    <div className="flex flex-col items-center justify-center min-h-full px-6 pt-8 pb-12 md:py-6">
+      <div className="flex flex-col items-center text-center w-full max-w-[746px] mx-auto">
+        <div className="noa-orbit mb-4 md:mb-5 w-full">
+          <NoaWordmark height={46} className="md:h-[84px]!" />
+        </div>
 
-        <p className="mono text-[11px] uppercase tracking-[0.16em] text-white/55 mb-4">
+        <p className="md:hidden mono text-[11px] uppercase tracking-[0.2em] text-[var(--color-text-subtle)] mb-4">
           {today}
         </p>
 
         <h1
-          className="display font-semibold text-white leading-[1.05] tracking-tight"
-          style={{ fontSize: "clamp(2.5rem, 7vw, 3.75rem)" }}
+          className="display font-bold text-[var(--color-text)] leading-[1.15] tracking-[-0.035em] text-balance"
+          style={{ fontSize: "clamp(1.8rem, 5vw, 2.5rem)" }}
         >
           {before}
           <span style={{ color: "var(--color-noa)" }}>{userName}</span>
           {after}
         </h1>
 
-        <p className="text-[15px] md:text-[16px] text-white/55 mt-5">
+        <p className="text-[15px] md:text-[19px] tracking-[-0.01em] text-[var(--color-text-muted)] mt-3 md:mt-2">
           {proactive}
         </p>
       </div>

@@ -107,7 +107,7 @@ export function SettingsPage({ user, tab, onLogout }: SettingsPageProps) {
             <p className="text-sm text-white/45">Personalizá tu experiencia con Noa</p>
           </header>
           <nav className="px-3 pb-8">
-            <div className="rounded-2xl bg-white/[0.03] border border-white/[0.06] divide-y divide-white/[0.05] overflow-hidden">
+            <div className="rounded-2xl bg-[var(--color-bg-elevated)] border border-[var(--color-border-hi)] divide-y divide-[var(--color-border)] overflow-hidden">
               {TABS.filter((t) => !t.soon).map((t) => (
                 <button
                   key={t.id}
@@ -187,10 +187,10 @@ export function SettingsPage({ user, tab, onLogout }: SettingsPageProps) {
                       }}
                       aria-current={activeTab === t.id ? "page" : undefined}
                       className={cn(
-                        "flex items-center gap-2.5 px-3 h-9 rounded-lg text-sm whitespace-nowrap transition-colors",
+                        "flex items-center gap-2.5 px-3 h-9 rounded-[10px] border text-sm whitespace-nowrap transition-colors",
                         activeTab === t.id
-                          ? "bg-white/[0.06] text-white"
-                          : "text-white/65 hover:bg-white/[0.04] hover:text-white",
+                          ? "bg-[var(--color-noa)]/[0.07] border-[var(--color-noa)]/25 text-[var(--color-noa)]"
+                          : "border-transparent text-white/65 hover:bg-[var(--color-hi)] hover:text-white",
                       )}
                     >
                       {t.icon}

@@ -11,6 +11,8 @@ import {
   LogOut,
   User,
   MoreHorizontal,
+  MessageCircle,
+  Plus,
   Palette,
   Pencil,
   Trash2,
@@ -181,8 +183,8 @@ export function Sidebar({
     return (
       <aside
         className={cn(
-          "hidden md:flex flex-col shrink-0 h-full w-[272px] z-30 relative",
-          "bg-[var(--color-bg-elevated)]/40 border-r border-[var(--color-border)] backdrop-blur-xl",
+          "hidden md:flex flex-col shrink-0 h-full w-[264px] z-30 relative",
+          "bg-[var(--color-rail)]/95 border-r border-[var(--color-border)]",
         )}
       >
         <SidebarContent
@@ -218,8 +220,8 @@ export function Sidebar({
         className={cn(
           "hidden md:flex flex-col items-center justify-between",
           "w-[60px] h-full shrink-0",
-          "bg-[var(--color-bg-elevated)]/40 border-r border-[var(--color-border)]",
-          "backdrop-blur-xl py-3 safe-top safe-bottom z-30 relative",
+          "bg-[var(--color-rail)]/95 border-r border-[var(--color-border)]",
+          "pt-[calc(var(--sat)+0.75rem)] pb-[calc(var(--sab)+0.75rem)] z-30 relative",
         )}
       >
         <div className="flex flex-col items-center gap-2">
@@ -348,8 +350,8 @@ export function Sidebar({
                 "hidden md:flex flex-col",
                 "fixed left-14 top-0 bottom-0 z-40",
                 "w-[280px]",
-                "bg-[var(--color-bg-elevated)] border-r border-[var(--color-border-hi)]",
-                "backdrop-blur-xl shadow-[20px_0_60px_rgba(0,0,0,0.55)]",
+                "bg-[var(--color-rail)] border-r border-[var(--color-border-hi)]",
+                "shadow-[20px_0_60px_rgba(0,0,0,0.55)]",
               )}
             >
               <SidebarContent
@@ -403,8 +405,8 @@ function RailLink({
       className={cn(
         "relative size-11 rounded-xl flex items-center justify-center transition-colors duration-150",
         active
-          ? "bg-white/[0.08] text-white"
-          : "text-white/60 hover:bg-white/[0.06] hover:text-white",
+          ? "bg-[var(--color-hi)] text-[var(--color-noa)]"
+          : "text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white",
       )}
     >
       {icon}
@@ -498,8 +500,9 @@ function SidebarContent({
 
   return (
     <div className="flex flex-col h-full safe-top safe-bottom">
-      {/* Header */}
-      <div className="flex items-center gap-2.5 px-4 py-4">
+      {/* Header: marca a la izquierda, colapsar a la derecha */}
+      <div className="flex items-center justify-between gap-2.5 pl-5 pr-3 py-4">
+        <NoaWordmark height={30} />
         {onCollapse && (
           <IconButton
             icon={<PanelLeftClose className="size-5" />}
@@ -509,43 +512,71 @@ function SidebarContent({
             onClick={onCollapse}
           />
         )}
-        <NoaWordmark height={22} />
       </div>
 
       {/* New chat */}
-      <div className="px-3 pb-3">
+      <div className="px-3.5 pb-1.5">
         <button
           onClick={onNewChat}
           className={cn(
-            "w-full flex items-center gap-2 px-3.5 h-11 rounded-full",
-            "bg-white/[0.04] border border-white/[0.10]",
-            "text-white text-sm font-medium",
-            "transition-all duration-200 ease-out",
-            "hover:bg-[var(--color-noa-soft)] hover:border-[var(--color-noa)]/40 hover:text-[var(--color-noa)]",
+            "w-full flex items-center gap-3 px-3.5 h-11 rounded-xl",
+            "bg-[var(--color-noa)] text-[#111600] text-[14.5px] font-bold",
+            "transition-[filter] duration-200 ease-out hover:brightness-110",
           )}
         >
-          <SquarePen className="size-4" />
+          <SquarePen className="size-[18px]" />
           <span className="flex-1 text-left">Nuevo chat</span>
-          <kbd className="hidden xl:inline mono text-[10px] text-white/40 tracking-tight">{MOD_LABEL}⇧O</kbd>
-        </button>
-        {/* S332 F1: buscador ⌘K a la vista — el atajo se descubre leyéndolo acá */}
-        <button
-          onClick={openPalette}
-          className={cn(
-            "mt-2 w-full flex items-center gap-2 px-3.5 h-9 rounded-full",
-            "text-white/55 text-[13px]",
-            "hover:bg-white/[0.04] hover:text-white/85 transition-colors",
-          )}
-        >
-          <Search className="size-4" />
-          <span className="flex-1 text-left">Buscar…</span>
-          <kbd className="mono text-[10px] text-white/40 tracking-tight">{MOD_LABEL}K</kbd>
+          <kbd className="hidden xl:inline mono text-[10px] font-medium opacity-60 tracking-tight">{MOD_LABEL}⇧O</kbd>
+          <Plus className="size-4 xl:hidden opacity-60" aria-hidden />
         </button>
       </div>
 
-      {/* Recientes */}
-      <div className="flex-1 overflow-y-auto px-3 py-2 min-h-0">
-        <p className="mono text-[10px] uppercase tracking-[0.12em] text-white/55 px-2.5 mb-2 font-medium">
+      {/* Navegación + recientes comparten el desplazamiento */}
+      <div className="flex-1 overflow-y-auto px-3.5 pb-3 min-h-0">
+        <div className="flex flex-col gap-0.5">
+          {/* S332 F1: buscador ⌘K a la vista — el atajo se descubre leyéndolo acá */}
+          <button
+            onClick={openPalette}
+            className="w-full flex items-center gap-3 px-3 min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.5px] text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white transition-colors"
+          >
+            <Search className="size-[18px]" />
+            <span className="flex-1 text-left">Buscar…</span>
+            <kbd className="mono text-[10px] text-[var(--color-text-subtle)] border border-[var(--color-border-hi)] rounded px-1.5 py-0.5 tracking-tight">{MOD_LABEL}K</kbd>
+          </button>
+          <NavItem
+            icon={<Inbox className="size-[18px]" />}
+            label="Bandeja"
+            active={route.kind === "bandeja"}
+            badge={inboxCount}
+            onClick={() => navigate({ kind: "bandeja" })}
+          />
+          <NavItem
+            icon={<Palette className="size-[18px]" />}
+            label="Creación de imágenes"
+            active={route.kind === "creacion-imagenes"}
+            onClick={() => navigate({ kind: "creacion-imagenes" })}
+          />
+          <NavItem
+            icon={<ImageIcon className="size-[18px]" />}
+            label="Galería"
+            active={route.kind === "galeria"}
+            onClick={() => navigate({ kind: "galeria" })}
+          />
+          <NavItem
+            icon={<Clock className="size-[18px]" />}
+            label="Historial"
+            active={route.kind === "historial"}
+            onClick={() => navigate({ kind: "historial" })}
+          />
+          <NavItem
+            icon={<Settings className="size-[18px]" />}
+            label="Configuración"
+            active={route.kind === "config"}
+            onClick={() => navigate({ kind: "config" })}
+          />
+        </div>
+
+        <p className="text-[13px] font-semibold text-[var(--color-text-subtle)] px-3 mt-5 mb-1.5">
           Recientes
         </p>
         <nav className="flex flex-col gap-0.5">
@@ -581,20 +612,21 @@ function SidebarContent({
                 <div
                   key={c.id}
                   className={cn(
-                    "group w-full flex items-center gap-1 pl-2.5 pr-1 py-2 rounded-lg",
+                    "group w-full flex items-center gap-1 pl-3 pr-1 py-1 rounded-[9px]",
                     "transition-colors duration-150 min-h-[40px]",
                     isActive
-                      ? "bg-white/[0.08] text-white"
-                      : "text-white/70 hover:bg-white/[0.04] hover:text-white",
+                      ? "bg-[var(--color-wash)] text-[var(--color-accent)]"
+                      : "text-[var(--color-text)] hover:bg-[var(--color-hi)]",
                   )}
                 >
                   <button
                     onClick={() => onSelectConversation(c.id)}
-                    className="flex-1 flex items-center gap-2 min-w-0 text-left"
+                    className="flex-1 flex items-center gap-3 min-w-0 min-h-[32px] text-left"
                   >
-                    {isActive && (
-                      <span className="size-1.5 rounded-full bg-[var(--color-noa)] flex-shrink-0" />
-                    )}
+                    <MessageCircle
+                      className={cn("size-4 shrink-0", !isActive && "text-[var(--color-text-subtle)]")}
+                      aria-hidden
+                    />
                     <span className="flex-1 text-sm truncate">{title}</span>
                   </button>
                   <Dropdown
@@ -648,46 +680,11 @@ function SidebarContent({
         </nav>
       </div>
 
-      {/* Footer utilities — touch targets generosos */}
-      <div className="border-t border-[var(--color-border)] px-2 py-2 space-y-0.5">
-        <FooterLink
-          icon={<Inbox className="size-[18px]" />}
-          label="Bandeja"
-          active={route.kind === "bandeja"}
-          badge={inboxCount}
-          onClick={() => navigate({ kind: "bandeja" })}
-        />
-        <FooterLink
-          icon={<ImageIcon className="size-[18px]" />}
-          label="Galería"
-          active={route.kind === "galeria"}
-          onClick={() => navigate({ kind: "galeria" })}
-        />
-        <FooterLink
-          icon={<Palette className="size-[18px]" />}
-          label="Creación de imágenes"
-          active={route.kind === "creacion-imagenes"}
-          onClick={() => navigate({ kind: "creacion-imagenes" })}
-        />
-        <FooterLink
-          icon={<Clock className="size-[18px]" />}
-          label="Historial"
-          active={route.kind === "historial"}
-          onClick={() => navigate({ kind: "historial" })}
-        />
-        <FooterLink
-          icon={<Settings className="size-[18px]" />}
-          label="Configuración"
-          active={route.kind === "config"}
-          onClick={() => navigate({ kind: "config" })}
-        />
-      </div>
-
       {/* User chip */}
-      <div className="border-t border-[var(--color-border)] p-3">
+      <div className="mx-3.5 border-t border-[var(--color-border)] py-3">
         <Dropdown
           trigger={
-            <button className="w-full flex items-center gap-3 p-1.5 rounded-lg hover:bg-white/[0.04] transition">
+            <button className="w-full flex items-center gap-3 p-1.5 rounded-[10px] hover:bg-[var(--color-hi)] transition">
               {user.picture ? (
                 <img
                   src={user.picture}
@@ -701,8 +698,9 @@ function SidebarContent({
               )}
               <div className="flex-1 min-w-0 text-left">
                 <p className="text-sm text-white/95 truncate font-medium">{user.name}</p>
-                <p className="mono text-[11px] text-white/55 truncate tracking-tight">{user.email}</p>
+                <p className="text-[12px] text-[var(--color-text-subtle)] truncate">{user.email}</p>
               </div>
+              <Settings className="size-[18px] shrink-0 text-[var(--color-text-subtle)]" aria-hidden />
             </button>
           }
           align="start"
@@ -728,7 +726,7 @@ function SidebarContent({
   );
 }
 
-function FooterLink({
+function NavItem({
   icon,
   label,
   active,
@@ -746,16 +744,16 @@ function FooterLink({
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "w-full flex items-center gap-3 px-3 min-h-[44px] rounded-lg text-sm transition-colors duration-150",
+        "w-full flex items-center gap-3 px-3 min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.5px] transition-colors duration-150",
         active
-          ? "bg-white/[0.08] text-white"
-          : "text-white/65 hover:bg-white/[0.04] hover:text-white",
+          ? "bg-[var(--color-hi)] text-white"
+          : "text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white",
       )}
     >
-      <span className="shrink-0">{icon}</span>
+      <span className={cn("shrink-0", active && "text-[var(--color-noa)]")}>{icon}</span>
       <span className="flex-1 text-left">{label}</span>
       {badge ? (
-        <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[var(--color-noa)] text-black text-[11px] font-semibold leading-5 text-center tabular-nums">
+        <span className="min-w-[20px] h-5 px-1.5 rounded-md bg-[var(--color-noa-soft)] text-[var(--color-noa)] text-[12px] font-semibold leading-5 text-center tabular-nums">
           {badge > 99 ? "99+" : badge}
         </span>
       ) : null}

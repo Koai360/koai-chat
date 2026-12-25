@@ -387,15 +387,20 @@ export const isRetired = (retired: RetiredPieces, a: StudioAsset): boolean => {
   return origin !== undefined && (retired.get(origin) ?? []).some((token) => !a.cleared?.includes(token));
 };
 
-/** Al quitar referencias cambian los números: lo aún sin enviar sigue nombrando a las mismas imágenes. */
-function renumberMentions(t: StudioThread, before: string[], gone: ReadonlySet<string>): StudioThread {
-  const after = before.filter((id) => !gone.has(id));
+/** Ids de las referencias que nombra lo que aún no se envió (`@Imagen N`). */
+export function mentionedReferences(t: StudioThread): Set<string> {
+  const text = [t.draft, t.direction.keep, ...t.points.map((p) => p.note)].join("\n");
+  return new Set([...text.matchAll(/@imagen\s*(\d+)/gi)].flatMap((m) => t.selection[Number(m[1]) - 1] ?? []));
+}
+
+/** Al cambiar las referencias cambian los números: lo aún sin enviar sigue nombrando a las mismas imágenes. */
+export function renumberMentions(t: StudioThread, before: readonly string[], after: readonly string[]): StudioThread {
   const fix = (text: string) =>
     text.replace(/@imagen\s*(\d+)/gi, (mention, n: string) => {
       const id = before[Number(n) - 1];
       if (!id) return mention;
-      if (gone.has(id)) return REMOVED_REF;
       const next = after.indexOf(id) + 1;
+      if (!next) return REMOVED_REF;
       return next === Number(n) ? mention : `@Imagen ${next}`;
     });
   return {
@@ -421,7 +426,10 @@ export function retireGalleryPieces(p: StudioProject, retired: RetiredPieces): S
   const cleaned = [...gone].reduce(removeAsset, p);
   return {
     ...cleaned,
-    threads: cleaned.threads.map((t) => renumberMentions(t, order.get(t.id) ?? [], gone)),
+    threads: cleaned.threads.map((t) => {
+      const before = order.get(t.id) ?? [];
+      return renumberMentions(t, before, before.filter((id) => !gone.has(id)));
+    }),
   };
 }
 

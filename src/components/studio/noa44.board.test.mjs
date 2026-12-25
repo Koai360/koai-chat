@@ -7,10 +7,10 @@ import {
 } from "../../lib/noa44StudioTypes.ts";
 import {
   addNote, addPage, addVersion, alignRow, arrangeGrid, boxOf, drawNote, duplicatePieces, editNote, familyOf, moveBy,
-  overlaps, placeBoxes, referencesFor, removePage, resizeBox, shiftLayer, stackPieces,
+  overlaps, placeBoxes, referencesFor, removePage, removePieces, resizeBox, shiftLayer, stackPieces, withReferences,
 } from "./board.ts";
 import { EMPTY_HISTORY, applyStep, boardStep, forgetPieces, pushStep, redoStep, undoStep } from "./boardHistory.ts";
-import { parseProject } from "./projectFile.ts";
+import { exportProblem, parseProject } from "./projectFile.ts";
 
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
 const piece = (id, extra = {}) => ({ id, name: id, src: PNG, width: 400, height: 300, x: 0, y: 0, ...extra });
@@ -104,6 +104,47 @@ test("referencias al elegir: siguen las de otra página y las que tienen puntos;
   const all = referencesFor(many, many.threads[0], ids(many.assets));
   assert.equal(all.selection.length, 10);
   assert.ok(all.full);
+});
+
+test("elegir otra pieza no cambia a quién nombra el borrador", () => {
+  const p = three();
+  const t = { ...p.threads[0], selection: ["a", "b"], draft: "cambia @Imagen 2" };
+  const next = withReferences(t, referencesFor(p, t, ["c"]).selection);
+  assert.deepEqual([next.selection, next.draft], [["b", "c"], "cambia @Imagen 1"]);
+});
+
+test("quitar una pieza nombrada lo dice en el texto; deshacer repone texto y orden", () => {
+  const s = board(three());
+  const thread = s.p.threads[0].id;
+  s.p = updateThread(s.p, thread, (t) => ({ ...t, selection: ["a", "b"], draft: "@Imagen 1 sobre @Imagen 2" }));
+  s.do((p) => removePieces(p, ["a"]));
+  assert.equal(s.p.threads[0].draft, "[imagen retirada] sobre @Imagen 1");
+  s.undo();
+  assert.deepEqual([s.p.threads[0].draft, s.p.threads[0].selection], ["@Imagen 1 sobre @Imagen 2", ["a", "b"]]);
+  s.redo();
+  s.p = updateThread(s.p, thread, (t) => ({ ...t, draft: "solo @Imagen 1" }));
+  s.undo();
+  assert.equal(s.p.threads[0].draft, "solo @Imagen 2");
+});
+
+test("deshacer conserva las referencias elegidas después del paso", () => {
+  const s = board(three());
+  const thread = s.p.threads[0].id;
+  s.p = updateThread(s.p, thread, (t) => ({ ...t, selection: ["a"] }));
+  s.do((p) => {
+    const { project, ids: copies } = duplicatePieces(p, ["a"]);
+    return updateThread(project, thread, (t) => withReferences(t, copies));
+  });
+  s.p = updateThread(s.p, thread, (t) => withReferences(t, ["b"]));
+  s.undo();
+  assert.deepEqual(s.p.threads[0].selection, ["b", "a"]);
+});
+
+test("notas: texto ancho no se sale y medio emoji no rompe el dibujo", () => {
+  const lines = (text) => decodeURIComponent(drawNote({ kind: "note", text, color: "#effab5" }).src).match(/<text/g).length - 1;
+  assert.ok(lines("M".repeat(20)) >= 2);
+  assert.equal(lines("hola que tal"), 1);
+  assert.doesNotThrow(() => drawNote({ kind: "text", text: "a\ud83d\u0001", color: "#ffffff" }));
 });
 
 test("notas: se dibujan escapadas, sin src guardado, y no son portada ni referencia", () => {
@@ -261,7 +302,7 @@ test("importar: proyecto nuevo equivalente, con otros ids y sin solicitudes pend
 test("importar rechaza lo que no es una copia válida", () => {
   const bad = [
     "{", "[]", "{}", edited((_, f) => (f.version = 2)), edited((p) => (p.zone = "private")),
-    edited((p) => (p.assets[0].src = "javascript:alert(1)")), edited((p) => (p.assets[0].src = "http://x.invalid/a.png")),
+    edited((p) => (p.assets[0].src = "javascript:alert(1)")), edited((p) => (p.assets[0].src = "https://otro.invalid/a.png")),
     edited((p) => (p.assets[0].src = "data:image/svg+xml,<svg/>")), edited((p) => (p.assets[0].x = "0")),
     edited((p) => (p.assets[1].id = p.assets[0].id)), edited((p) => (p.threads = [])), edited((p) => p.threads.push(p.threads[0])), edited((p) => (p.pages[1] = p.pages[0])), edited((p) => (p.assets = {})),
   ];
@@ -272,6 +313,20 @@ test("importar rechaza lo que no es una copia válida", () => {
 test("importar acota un tamaño extremo en vez de rechazar la copia", () => {
   const copy = parse(edited((p) => Object.assign(p.assets[0], { w: 9000, h: 180000 })));
   assert.equal(copy.assets[0].h, 20000);
+});
+
+test("importar: imagen perdida, emoji cortado y muchas páginas no pierden la copia", () => {
+  const copy = parse(edited((p) => {
+    p.assets[0].src = "";
+    p.assets[3].note.text = `${"x".repeat(189)}😀`;
+    for (let i = 0; i < 150; i++) p.pages.push({ id: `extra-${i}`, name: "x" });
+  }));
+  assert.equal(copy.assets.length, 3);
+  assert.deepEqual(copy.threads[0].selection, [copy.assets[0].id]);
+  assert.equal(copy.assets[2].note.text, "x".repeat(189));
+  const p = three();
+  assert.equal(exportProblem(p, 1000), null);
+  assert.match(exportProblem({ ...p, pages: Array(1001).fill({ id: "x", name: "x" }) }, 1000), /páginas/);
 });
 
 test("importar ignora campos desconocidos y referencias que no existen", () => {

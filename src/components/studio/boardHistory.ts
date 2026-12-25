@@ -8,7 +8,9 @@
  * Una pieza retirada de la Galería sale también de aquí (`forgetPieces`): deshacer no la devuelve.
  */
 import {
+  MAX_REFS,
   removeAsset,
+  renumberMentions,
   type RefRole,
   type StudioAsset,
   type StudioMessage,
@@ -26,6 +28,8 @@ type Changes<T> = Map<string, Change<T>>;
 
 interface ThreadChange {
   selection?: Change<string[]>;
+  /** Quitar una referencia renumera el borrador: vuelve solo si nadie lo tocó después. */
+  draft?: Change<string>;
   points: Changes<StudioPoint>;
   roles: Changes<RefRole>;
   /** Quitar una pieza limpia los planes ya enviados: volver los repone. */
@@ -78,6 +82,7 @@ export function boardStep(before: StudioProject, after: StudioProject): BoardSte
       messages: changes(keyed(t.messages), keyed(next.messages)),
     };
     if (!sameList(t.selection, next.selection)) change.selection = { before: t.selection, after: next.selection };
+    if (change.selection && t.draft !== next.draft) change.draft = { before: t.draft, after: next.draft };
     if (change.selection || change.points.size || change.roles.size || change.messages.size) threads.set(t.id, change);
   }
   const [had, has] = [keyed(before.assets), keyed(after.assets)];
@@ -129,7 +134,16 @@ function restore<T>(
   return out;
 }
 
+/** Referencias tras el paso: entra y sale solo lo que el paso cambió; lo elegido después se queda. */
+function restoreSelection(now: string[], then: string[], other: string[]): string[] {
+  const next = now.filter((id) => then.includes(id) || !other.includes(id));
+  next.push(...then.filter((id) => !other.includes(id) && !next.includes(id)));
+  return next.length === then.length && next.every((id) => then.includes(id)) ? then : next;
+}
+
 export function applyStep(p: StudioProject, step: BoardStep, side: "before" | "after"): StudioProject {
+  const other = side === "before" ? "after" : "before";
+  const had = new Map(p.threads.map((t) => [t.id, t]));
   // Lo que el paso había añadido se quita con sus referencias, puntos y roles.
   const added = [...step.assets].filter(([, c]) => c[side] === undefined).map(([id]) => id);
   let next = added.reduce(removeAsset, p);
@@ -143,7 +157,7 @@ export function applyStep(p: StudioProject, step: BoardStep, side: "before" | "a
     list = list.sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || 0);
   }
   next = { ...next, assets: list };
-  if (step.pages) next = { ...next, pages: restorePages(pagesOf(next), step.pages[side], step.pages[side === "before" ? "after" : "before"]) };
+  if (step.pages) next = { ...next, pages: restorePages(pagesOf(next), step.pages[side], step.pages[other]) };
   if (step.activePage) next = { ...next, activePageId: step.activePage[side] };
 
   const known = new Set(list.map((a) => a.id));
@@ -151,19 +165,27 @@ export function applyStep(p: StudioProject, step: BoardStep, side: "before" | "a
     ...next,
     threads: next.threads.map((t) => {
       const change = step.threads.get(t.id);
-      if (!change) return t;
+      const was = had.get(t.id) ?? t;
+      if (!change) return renumberMentions(t, was.selection, t.selection);
       const points = [...restore(keyed(t.points), change.points, side, (_, then) => then).values()].filter((x) => known.has(x.assetId));
-      const wanted = (change.selection?.[side] ?? t.selection).filter((id) => known.has(id));
+      const { selection: refs } = change;
+      const wanted = refs ? restoreSelection(t.selection, refs[side] ?? [], refs[other] ?? []) : t.selection;
+      const pinned = new Set(points.map((x) => x.assetId));
+      const all = [...new Set([...wanted.filter((id) => known.has(id)), ...pinned])];
+      // Un punto siempre tiene su imagen entre las referencias, aunque estén completas.
+      const room = MAX_REFS - pinned.size;
+      const selection = all.length > MAX_REFS ? all.filter((id) => pinned.has(id) || all.filter((x) => !pinned.has(x)).indexOf(id) < room) : all;
       const roles = restore(roleMap(t.direction.roles), change.roles, side, (_, then) => then);
       const messages = restore(keyed(t.messages), change.messages, side, (_, then) => then);
-      return {
+      const next = {
         ...t,
-        // Un punto siempre tiene su imagen entre las referencias.
-        selection: [...new Set([...wanted, ...points.map((x) => x.assetId)])],
+        selection,
         points,
         direction: { ...t.direction, roles: Object.fromEntries([...roles].filter(([id]) => known.has(id))) },
         messages: [...messages.values()],
       };
+      const text = renumberMentions(next, was.selection, selection);
+      return change.draft && was.draft === change.draft[other] ? { ...text, draft: change.draft[side] ?? "" } : text;
     }),
   };
 }
@@ -201,6 +223,7 @@ export function forgetPieces(h: BoardHistory, gone: (a: StudioAsset) => boolean)
   const clean = (step: BoardStep): BoardStep | null => {
     const threads: BoardStep["threads"] = new Map();
     for (const [threadId, t] of step.threads) {
+      // Sin `draft`: el de antes podía nombrar a la pieza retirada.
       const next: ThreadChange = {
         points: new Map([...t.points].filter(([, c]) => !ids.has((c.before ?? c.after)!.assetId))),
         roles: new Map([...t.roles].filter(([id]) => !ids.has(id))),

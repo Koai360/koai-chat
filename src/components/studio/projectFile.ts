@@ -23,12 +23,15 @@ import {
   type StudioTask,
   type StudioThread,
 } from "../../lib/noa44StudioTypes.ts";
-import { NOTE_MAX } from "./board.ts";
+import { NOTE_MAX, plainText } from "./board.ts";
 
 export const MAX_PROJECT_BYTES = 250 * 1024 * 1024;
-const MAX_ASSETS = 500;
-const MAX_THREADS = 200;
-const MAX_MESSAGES = 2000;
+const MAX_PAGES = 1000;
+const MAX_ASSETS = 5000;
+const MAX_THREADS = 2000;
+const MAX_MESSAGES = 20_000;
+/** Las únicas imágenes remotas que la app publicada puede mostrar (CSP) son las de la galería. */
+const IMAGE_ORIGIN = "https://cdn.koai360.com";
 
 class ProjectFileError extends Error {}
 const fail = (why: string): never => {
@@ -39,7 +42,7 @@ type Raw = Record<string, unknown>;
 const object = (v: unknown, what: string): Raw => (v && typeof v === "object" && !Array.isArray(v) ? (v as Raw) : fail(`${what} no es válido.`));
 const list = (v: unknown, max: number, what: string): unknown[] =>
   Array.isArray(v) && v.length <= max ? v : fail(`${what}: lista no válida o demasiado larga.`);
-const text = (v: unknown, max: number): string => (typeof v === "string" ? v.slice(0, max) : "");
+const text = (v: unknown, max: number): string => (typeof v === "string" ? plainText(v.slice(0, max)) : "");
 const finite = (v: unknown, min: number, max: number, what: string): number =>
   typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? v : fail(`${what} fuera de rango.`);
 /** Tamaño en el tablero: una tira muy larga se acota en vez de perder la copia entera. */
@@ -54,7 +57,7 @@ function imageSrc(v: unknown): string {
   if (typeof v !== "string") return fail("Una pieza no tiene imagen.");
   if (DATA_IMAGE.test(v)) return v;
   try {
-    if (new URL(v).protocol === "https:" && v.length <= 4000) return v;
+    if (new URL(v).origin === IMAGE_ORIGIN && v.length <= 4000) return v;
   } catch {
     // Cae al error común.
   }
@@ -78,6 +81,18 @@ const parseOutput = (v: unknown): OutputSpec => {
 };
 
 const TASKS: readonly StudioTask[] = ["crear", "editar", "combinar", "zonas", "vectorizar", "ampliar"];
+
+/** Por qué una copia de este proyecto no se podría volver a importar, o `null`. */
+export function exportProblem(p: StudioProject, bytes: number): string | null {
+  if (bytes > MAX_PROJECT_BYTES) return `pesa más de ${MAX_PROJECT_BYTES / 1024 / 1024} MB`;
+  const over = [
+    [p.pages?.length ?? 0, MAX_PAGES, "páginas"],
+    [p.assets.length, MAX_ASSETS, "piezas"],
+    [p.threads.length, MAX_THREADS, "hilos"],
+    [Math.max(...p.threads.map((t) => t.messages.length)), MAX_MESSAGES, "mensajes en un hilo"],
+  ].find(([n, max]) => n > max);
+  return over ? `tiene más de ${over[1]} ${over[2]}` : null;
+}
 
 /** Antes de leer el archivo: uno enorme agotaría la memoria. */
 export function checkProjectSize(bytes: number) {
@@ -120,20 +135,22 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
     return key;
   };
 
-  const pages: StudioPage[] = (raw.pages === undefined ? [] : list(raw.pages, 100, "Páginas")).map((v) => {
+  const pages: StudioPage[] = (raw.pages === undefined ? [] : list(raw.pages, MAX_PAGES, "Páginas")).map((v) => {
     const page = object(v, "Una página");
     return { id: pageId(once(id(page.id, "Una página"), "Identificador de página")), name: text(page.name, 60) || "Página" };
   });
 
   const known = new Set<string>();
-  const assets = list(raw.assets, MAX_ASSETS, "Piezas").map((v): StudioAsset => {
+  const assets = list(raw.assets, MAX_ASSETS, "Piezas").flatMap((v): StudioAsset[] => {
     const a = object(v, "Una pieza");
     const old = id(a.id, "Una pieza");
     if (known.has(old)) return fail("Hay dos piezas con el mismo identificador.");
     known.add(old);
+    // Su imagen ya faltaba en el navegador del que salió la copia: se importa lo demás.
+    if (a.note === undefined && a.src === "") return [];
     const note = a.note === undefined ? undefined : object(a.note, "Una nota");
     const sized = a.w !== undefined || a.h !== undefined;
-    return {
+    return [{
       id: assetId(old),
       name: text(a.name, 160) || "Imagen",
       src: note ? "" : imageSrc(a.src),
@@ -151,7 +168,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
       ...(typeof a.root === "string" && { root: assetId(a.root) }),
       ...(a.version !== undefined && { version: Math.round(finite(a.version, 1, 1e6, "Versión")) }),
       ...(typeof a.operation === "string" && { operation: text(a.operation, 80) }),
-    };
+    }];
   });
   const imageIds = new Set(assets.filter((a) => !a.note).map((a) => a.id));
   const image = (v: unknown): string | null => {

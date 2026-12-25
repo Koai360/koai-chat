@@ -7,10 +7,13 @@ import {
   activePage,
   boardSize,
   galleryOrigin,
+  mentionedReferences,
   newId,
   pageAssets,
   pageOf,
   pagesOf,
+  removeAsset,
+  renumberMentions,
   type StudioAsset,
   type StudioNote,
   type StudioPage,
@@ -129,14 +132,28 @@ export const editPiece = (p: StudioProject, id: string, patch: Partial<StudioAss
 
 /**
  * Referencias que quedan al elegir `ids` en la página abierta. Siguen las que ya estaban, en su orden,
- * si se eligieron, tienen puntos o son de otra página. Una nota nunca es referencia.
+ * si se eligieron, tienen puntos, el texto las nombra o son de otra página. Una nota nunca es referencia.
  */
 export function referencesFor(p: StudioProject, t: StudioThread, ids: readonly string[]): { selection: string[]; full: boolean } {
   const here = new Set(pageAssets(p, activePage(p).id).map((a) => a.id));
   const images = ids.filter((id) => p.assets.some((a) => a.id === id && !a.note));
-  const kept = t.selection.filter((id) => images.includes(id) || !here.has(id) || t.points.some((x) => x.assetId === id));
+  const named = mentionedReferences(t);
+  const kept = t.selection.filter(
+    (id) => images.includes(id) || !here.has(id) || named.has(id) || t.points.some((x) => x.assetId === id),
+  );
   const wanted = [...kept, ...images.filter((id) => !kept.includes(id))];
   return { selection: wanted.slice(0, MAX_REFS), full: wanted.length > MAX_REFS };
+}
+
+/** Cambia las referencias; el texto sin enviar sigue nombrando a las mismas imágenes. */
+export const withReferences = (t: StudioThread, selection: string[]): StudioThread =>
+  renumberMentions({ ...t, selection }, t.selection, selection);
+
+/** Quita piezas del proyecto, con el texto de cada hilo al día. */
+export function removePieces(p: StudioProject, ids: readonly string[]): StudioProject {
+  const before = new Map(p.threads.map((t) => [t.id, t.selection]));
+  const next = ids.reduce(removeAsset, p);
+  return { ...next, threads: next.threads.map((t) => renumberMentions(t, before.get(t.id) ?? [], t.selection)) };
 }
 
 /** Hueco libre junto a una pieza: a la derecha, a la izquierda, debajo; si no, al final de la página. */
@@ -245,20 +262,40 @@ const inkOn = (hex: string) => {
   return r * 0.299 + g * 0.587 + b * 0.114 > 146 ? "#121016" : "#ffffff";
 };
 
-function noteLines(text: string, perLine: number): string[] {
+/** Ancho aproximado de un carácter en negrita, en proporción al tamaño de letra. Tira a ancho: no recorta. */
+const charWidth = (c: string): number => {
+  if (/[\p{Extended_Pictographic}\u2e80-\uffdc]/u.test(c)) return 1.25;
+  if (/[MWmw@%]/.test(c)) return 0.98;
+  if (/\p{Lu}/u.test(c)) return 0.76;
+  return /[ijltfrI.,:;'!|()[\]{} -]/.test(c) ? 0.42 : 0.63;
+};
+const textWidth = (text: string) => [...text].reduce((n, c) => n + charWidth(c), 0);
+
+/** Parte en líneas de `max` (en tamaños de letra); una palabra más larga se corta. */
+function noteLines(text: string, max: number): string[] {
   const lines: string[] = [];
   for (const paragraph of text.split("\n")) {
     let line = "";
-    for (const word of paragraph.split(/\s+/).flatMap((w) => w.match(new RegExp(`.{1,${perLine}}`, "gu")) ?? [""])) {
-      if (line && `${line} ${word}`.length > perLine) {
+    for (const word of paragraph.split(/\s+/)) {
+      if (line && textWidth(`${line} ${word}`) > max) {
         lines.push(line);
-        line = word;
-      } else line = line ? `${line} ${word}` : word;
+        line = "";
+      } else if (line) line += " ";
+      for (const c of word) {
+        if (line && textWidth(line + c) > max) {
+          lines.push(line);
+          line = "";
+        }
+        line += c;
+      }
     }
     lines.push(line);
   }
   return lines;
 }
+
+/** Sin medio emoji ni caracteres de control: con ellos el dibujo falla entero. */
+export const plainText = (s: string): string => s.replace(/\p{Cs}|[^\n\t\P{Cc}]|[\ufffe\uffff]/gu, "");
 
 const xml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -267,7 +304,7 @@ export function drawNote(note: StudioNote): { width: number; height: number; src
   const isNote = note.kind === "note";
   const size = 58;
   const pad = isNote ? 48 : 8;
-  const lines = noteLines(note.text, isNote ? 22 : 25);
+  const lines = noteLines(plainText(note.text), (NOTE_WIDTH - pad * 2) / size);
   const top = isNote ? 104 : 8;
   const height = Math.round(Math.max(isNote ? 420 : 0, top + lines.length * size * 1.25 + pad));
   const ink = isNote ? inkOn(note.color) : note.color;
@@ -287,7 +324,7 @@ export function drawNote(note: StudioNote): { width: number; height: number; src
 /** Lo que se pinta de una pieza: su imagen o el dibujo de la nota. */
 export const pieceSrc = (a: StudioAsset): string => (a.note ? drawNote(a.note).src : a.src);
 
-export const noteName = (note: StudioNote): string => note.text.replace(/\s+/g, " ").trim().slice(0, 38);
+export const noteName = (note: StudioNote): string => note.text.replace(/\s+/g, " ").trim().slice(0, 38).replace(/\p{Cs}/gu, "");
 
 /** Nota nueva centrada en un punto del tablero. */
 export function addNote(p: StudioProject, note: StudioNote, at: { x: number; y: number }): { project: StudioProject; id: string } {

@@ -470,9 +470,9 @@ function openBackend(ownerKey: string): Promise<Backend> {
       else resolve(memoryBackend(ownerKey));
     };
     try {
-      // v2: mismas tablas. El cambio de número deja fuera a una pestaña con el código anterior, que
-      // guardaría sin aplicar las retiradas.
-      const open = indexedDB.open(`noa44-studio:${ownerKey}`, 2);
+      // v3: mismas tablas. El cambio de número deja fuera a una pestaña con el código anterior, que
+      // guardaría sin aplicar las retiradas (v2) o reviviría un proyecto borrado (v3).
+      const open = indexedDB.open(`noa44-studio:${ownerKey}`, 3);
       open.onupgradeneeded = (e) => {
         if (e.oldVersion) return;
         open.result.createObjectStore(PROJECTS, { keyPath: "id" });
@@ -873,17 +873,22 @@ export function useStudioData(
     [mutate],
   );
 
-  /** Borra el proyecto para siempre, también para las otras pestañas. Falla sin tocar nada si no se pudo. */
+  /**
+   * Borra el proyecto para siempre, también para las otras pestañas. Si el disco tarda, falla sin saber
+   * el resultado, pero el pedido sigue: cuando termine, el proyecto sale también de la pantalla.
+   */
   const deleteProject = useCallback(
     async (id: string) => {
       const p = projectsRef.current.find((x) => x.id === id);
       if (!p) return;
-      if (p.zone !== "private") {
+      if (p.zone === "private") return dropDeleted([id]);
+      const work = async () => {
         // Lo que se esté escribiendo termina antes; lo que venga después lo frena la marca.
         await queueRef.current.get(id);
-        await inTime(withBackend(ownerKey, (b) => b.deleteProject(id)));
-      }
-      dropDeleted([id]);
+        await withBackend(ownerKey, (b) => b.deleteProject(id));
+        dropDeleted([id]);
+      };
+      await inTime(work());
     },
     [ownerKey, dropDeleted],
   );

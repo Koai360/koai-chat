@@ -285,7 +285,7 @@ function DeleteDialog({
         )}
         {error && (
           <p role="alert" className="text-[var(--color-danger)]">
-            No se pudo borrar. El proyecto sigue aquí; inténtalo de nuevo.
+            No se pudo confirmar el borrado. Si el navegador lo termina, el proyecto saldrá solo de la lista; si sigue aquí, inténtalo de nuevo.
           </p>
         )}
       </div>

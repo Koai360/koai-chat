@@ -14,6 +14,7 @@ import {
   buildPlan,
   fileSlug,
   isRetired,
+  mentionedReferences,
   newId,
   newThread,
   nextSlot,
@@ -21,8 +22,8 @@ import {
   pageOf,
   pagesOf,
   projectToJson,
-  removeAsset,
   removeReference,
+  renumberMentions,
   toggleSelection,
   updateThread,
   type ChargeEvent,
@@ -49,9 +50,11 @@ import {
   placeBoxes,
   referencesFor,
   removePage,
+  removePieces,
   renamePage,
   shiftLayer,
   stackPieces,
+  withReferences,
 } from "./board";
 import { EMPTY_HISTORY, applyStep, boardStep, forgetPieces, pushStep, redoStep, undoStep, type BoardStep } from "./boardHistory";
 import { ActionBar, HistoryBar, LayersPopover, TopBar, type CanvasTool, type PieceAction } from "./CanvasBars";
@@ -60,7 +63,7 @@ import { ImageToolDialog, type ImageTask } from "./ImageToolDialog";
 import { NoteDialog, PieceSheet } from "./PieceDialogs";
 import { montagePng, piecePng, turnPiece } from "./pixels";
 import { BrandDialog, ImagesDialog, PointDialog, TextFieldDialog, ThreadsDialog } from "./ProjectDialogs";
-import { MAX_PROJECT_BYTES } from "./projectFile";
+import { exportProblem } from "./projectFile";
 import { StudioCanvas } from "./StudioCanvas";
 import { StudioChat } from "./StudioChat";
 import { StudioChatSplit } from "./StudioChatSplit";
@@ -189,7 +192,7 @@ export function StudioWorkspace({
       ids = added.ids;
       // Una nota no es referencia: las que había siguen.
       if (added.project.assets.every((a) => a.note || !ids.includes(a.id))) return added.project;
-      return updateThread(added.project, thread.id, (t) => ({ ...t, selection: referencesFor(added.project, t, ids).selection }));
+      return updateThread(added.project, thread.id, (t) => withReferences(t, referencesFor(added.project, t, ids).selection));
     });
     if (ids.length) setPicked(ids);
   };
@@ -220,7 +223,7 @@ export function StudioWorkspace({
   const choose = (ids: string[]) => {
     setPicked(ids);
     if (referencesFor(project, thread, ids).full) toast.warning(`Máximo ${MAX_REFS} referencias: las demás solo quedan elegidas.`);
-    update((p) => updateThread(p, thread.id, (t) => ({ ...t, selection: referencesFor(p, t, ids).selection })), { touch: false });
+    update((p) => updateThread(p, thread.id, (t) => withReferences(t, referencesFor(p, t, ids).selection)), { touch: false });
   };
   const tap = (assetId: string | null, additive: boolean) => {
     if (!assetId) {
@@ -228,13 +231,14 @@ export function StudioWorkspace({
       return;
     }
     const drop = additive ? picked.includes(assetId) : picked.length === 1 && picked[0] === assetId;
-    if (drop && thread.points.some((p) => p.assetId === assetId)) toast.info("Tiene puntos: quita la referencia desde el chat.");
+    if (drop && (thread.points.some((p) => p.assetId === assetId) || mentionedReferences(thread).has(assetId)))
+      toast.info("Sigue como referencia: tiene puntos o el texto la nombra. Quítala desde el chat.");
     if (additive) choose(drop ? picked.filter((id) => id !== assetId) : [...picked, assetId]);
     else choose(drop ? [] : [assetId]);
   };
-  const removePieces = (ids: string[]) => {
+  const discard = (ids: string[]) => {
     if (!ids.length) return;
-    track((p) => ids.reduce(removeAsset, p));
+    track((p) => removePieces(p, ids));
     toast(ids.length === 1 ? "Pieza quitada. Puedes deshacerlo." : `${ids.length} piezas quitadas. Puedes deshacerlo.`);
   };
   const duplicate = () => trackAdd((p) => duplicatePieces(p, picked));
@@ -253,7 +257,7 @@ export function StudioWorkspace({
     }, 80);
   };
   /** Deja una instrucción escrita en el chat, sin pisar el borrador ni enviar nada. */
-  const ask = (assetId: string, instruction: (tag: string) => string) => {
+  const ask = (assetId: string, instruction: (tag: string) => string, format?: "svg") => {
     setPanel(null);
     const ready = thread.selection.includes(assetId) ? thread : toggleSelection(thread, assetId).thread;
     if (!ready.selection.includes(assetId)) {
@@ -265,8 +269,10 @@ export function StudioWorkspace({
       const n = next.selection.indexOf(assetId) + 1;
       if (!n) return t;
       const line = instruction(`@Imagen ${n}`);
-      return { ...next, draft: t.draft.trim() ? `${t.draft.trimEnd()}\n${line}` : line };
+      const direction = format ? { ...t.direction, output: { ...t.direction.output, format } } : t.direction;
+      return { ...next, direction, draft: t.draft.trim() ? `${t.draft.trimEnd()}\n${line}` : line };
     });
+    if (format) toast.info("La salida de este hilo quedó en SVG. Se cambia en Dirección.");
     focusPrompt();
   };
 
@@ -317,7 +323,7 @@ export function StudioWorkspace({
       case "remix":
         return ask(first.id, (tag) => `Crea una variación de ${tag}: `);
       case "vector":
-        return ask(first.id, (tag) => `Vectoriza ${tag} en SVG sin rediseñarla.`);
+        return ask(first.id, (tag) => `Vectoriza ${tag} en SVG sin rediseñarla.`, "svg");
       case "rotate":
       case "flip":
         return void work(async () => {
@@ -347,7 +353,7 @@ export function StudioWorkspace({
       case "duplicate":
         return duplicate();
       case "remove":
-        return removePieces(ids);
+        return discard(ids);
     }
   };
 
@@ -365,7 +371,7 @@ export function StudioWorkspace({
       else if (key === "v") setTool("select");
       else if (key === "h") setTool("hand");
       else if (!picked.length) return;
-      else if (key === "delete" || key === "backspace") removePieces(picked);
+      else if (key === "delete" || key === "backspace") discard(picked);
       else if (key.startsWith("arrow")) {
         const by = e.shiftKey ? 32 : 8;
         const [dx, dy] = key === "arrowleft" ? [-by, 0] : key === "arrowright" ? [by, 0] : key === "arrowup" ? [0, -by] : [0, by];
@@ -383,7 +389,7 @@ export function StudioWorkspace({
     if (result.reason === "full") toast.warning(`Máximo ${MAX_REFS} referencias.`);
     else if (result.reason === "has-points") toast.info("Tiene puntos: quita la referencia desde el chat.");
     else setPicked(result.thread.selection);
-    editReference(assetId, (t) => toggleSelection(t, assetId).thread);
+    editReference(assetId, (t) => withReferences(t, toggleSelection(t, assetId).thread.selection));
   };
 
   const mark = (assetId: string, x: number, y: number) => {
@@ -403,6 +409,8 @@ export function StudioWorkspace({
   const addImages = async (files: readonly File[]) => {
     if (!files.length) return;
     const added: Omit<StudioAsset, "x" | "y">[] = [];
+    // Leerlas tarda: van a la página donde se soltaron, aunque se abra otra.
+    const startPage = page.id;
     for (const file of files) {
       try {
         added.push({ id: newId("a"), ...(await readImageFile(file)) });
@@ -412,7 +420,7 @@ export function StudioWorkspace({
     }
     if (!added.length) return;
     track((p) => {
-      const pageId = activePage(p).id;
+      const pageId = pagesOf(p).some((x) => x.id === startPage) ? startPage : activePage(p).id;
       const assets = [...p.assets];
       for (const a of added) assets.push({ ...a, page: pageId, ...nextSlot(pageAssets({ ...p, assets }, pageId)) });
       return { ...p, assets };
@@ -558,8 +566,8 @@ export function StudioWorkspace({
               if (project.zone === "private") toast.info("Un proyecto privado no se exporta: quedaría sin cifrar en el dispositivo.");
               else {
                 const copy = projectToJson(project);
-                if (copy.length > MAX_PROJECT_BYTES)
-                  toast.warning(`La copia pesa más de ${MAX_PROJECT_BYTES / 1024 / 1024} MB: guárdala, pero NOA no podrá importarla entera. Reparte las imágenes en varios proyectos.`);
+                const problem = exportProblem(project, copy.length);
+                if (problem) toast.warning(`La copia ${problem}: NOA no podrá importarla. Reparte el trabajo en varios proyectos.`);
                 void downloadText(`${fileSlug(project.name)}-NOA.json`, copy, "application/json");
               }
             }}
@@ -626,10 +634,7 @@ export function StudioWorkspace({
               setPicked(picks.picked);
               update(
                 (p) =>
-                  updateThread(p, thread.id, (t) => ({
-                    ...t,
-                    selection: picks.selection.filter((id) => p.assets.some((a) => a.id === id)),
-                  })),
+                  updateThread(p, thread.id, (t) => withReferences(t, picks.selection.filter((id) => p.assets.some((a) => a.id === id)))),
                 { touch: false },
               );
             }}
@@ -658,7 +663,10 @@ export function StudioWorkspace({
             onDismissPending={() => editThread((t) => ({ ...t, pending: undefined }))}
             onDraft={(draft) => editThread((t) => ({ ...t, draft }))}
             onSend={() => void send()}
-            onRemoveRef={(id) => track((p) => updateThread(p, thread.id, (t) => removeReference(t, id)))}
+            onRemoveRef={(id) => track((p) => updateThread(p, thread.id, (t) => {
+              const next = removeReference(t, id);
+              return renumberMentions(next, t.selection, next.selection);
+            }))}
             onEditPoint={(n) => setPanel({ point: n })}
             onEngine={(engine) => editThread((t) => ({ ...t, engine }))}
             onDirection={() => setPanel("direction")}
@@ -684,7 +692,7 @@ export function StudioWorkspace({
           project={project}
           selection={thread.selection}
           onToggle={toggle}
-          onRemove={(id) => track((p) => removeAsset(p, id))}
+          onRemove={(id) => track((p) => removePieces(p, [id]))}
           onAdd={pickFiles}
           onClose={closePanel}
         />

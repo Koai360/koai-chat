@@ -70,7 +70,7 @@ async function start(names, device = { viewport: { width: 1280, height: 800 } })
     /** Pedidos que no son de lectura: el lienzo no genera ni cobra nada. */
     writes: [],
     images: names.map((name, i) => ({
-      id: `g-${name}`, url: `https://cdn.prueba.invalid/${name}.png`, prompt: name, width: 400, height: 300,
+      id: `g-${name}`, url: `https://cdn.koai360.com/${name}.png`, prompt: name, width: 400, height: 300,
       created_at: new Date(1.76e12 - i * 1000).toISOString(), hidden: false,
     })),
   };
@@ -79,7 +79,7 @@ async function start(names, device = { viewport: { width: 1280, height: 800 } })
     const url = new URL(req.url());
     const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
     const image = (src) => route.fulfill({ contentType: "image/png", headers: cors, body: png(/([^/]+)\.png/.exec(src)?.[1] ?? "x") });
-    if (url.hostname === "cdn.prueba.invalid" || url.pathname.startsWith("/cdn-cgi/")) return image(url.pathname);
+    if (url.hostname === "cdn.koai360.com" || url.pathname.startsWith("/cdn-cgi/")) return image(url.pathname);
     if (url.hostname === "accounts.google.com") return route.fulfill({ contentType: "text/javascript", body: "" });
     if (url.pathname === "/api/chat/images/download") return image(url.searchParams.get("url"));
     const json = (body) => route.fulfill({ status: 200, json: body, headers: cors });

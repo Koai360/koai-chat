@@ -82,6 +82,10 @@ async function start(names) {
       if (api.lost.get(one[1]) === "hang") return;
       return json({ ok: true });
     }
+    if (url.pathname === "/api/chat/stream") {
+      await api.listWait;
+      return json({ detail: "sesión vencida" }, 401);
+    }
     if (url.pathname === "/api/chat/images") {
       const hidden = url.searchParams.get("hidden") === "true";
       const token = (await req.allHeaders()).authorization ?? "";
@@ -275,7 +279,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
   });
 
   test("eliminar desde el visor y en lote; lo que el servidor rechaza sigue en el lienzo", async () => {
-    const { ctx, page, api } = await start(["cero", "uno", "dos", "tres"]);
+    const { ctx, page, api } = await start(["cero", "otra", "uno", "dos", "tres"]);
     for (const name of ["uno", "dos", "tres"]) {
       await openInStudio(page, name);
       await typed(page, name, `texto de ${name}`);
@@ -290,7 +294,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     assert.deepEqual(pieces(await saved(page, "uno", (p) => p.threads[0].draft === "texto de uno")), []);
 
     api.fail.add("g-tres");
-    api.pageSize = 1; // «cero» ocupa la primera página: la rechazada aparece en la segunda
+    api.pageSize = 2; // «cero» y «otra» ocupan la primera página: la rechazada aparece en la segunda
     await page.getByRole("button", { name: "Seleccionar" }).click();
     await tile(page, "dos").click();
     await tile(page, "tres").click();
@@ -933,6 +937,55 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await page.waitForTimeout(500);
     assert.equal(await page.evaluate(() => localStorage.getItem("noa.token")), token);
     await page.getByRole("button", { name: "Nuevo proyecto" }).waitFor();
+    await ctx.close();
+  });
+
+  test("un 401 atrasado del chat no cierra la sesión renovada", async () => {
+    const { ctx, page, api } = await start(["timbre"]);
+    let arrive;
+    api.listWait = new Promise((resolve) => (arrive = resolve));
+    await go(page, "#/");
+    const asked = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/api/chat/stream"));
+    await page.locator("textarea").first().fill("hola");
+    await page.keyboard.press("Enter");
+    await asked;
+    const answered = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/api/chat/stream"));
+    const token = await page.evaluate(() => {
+      const next = `${localStorage.getItem("noa.token")}-nuevo`;
+      localStorage.setItem("noa.token", next);
+      return next;
+    });
+    arrive();
+    await answered;
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() => localStorage.getItem("noa.token")), token);
+    assert.ok(await page.evaluate(() => localStorage.getItem("noa.user")));
+    await ctx.close();
+  });
+
+  test("dos piezas de la misma fecha en el corte de página: la rechazada sigue en el lienzo", async () => {
+    const { ctx, page, api } = await start(["ayer", "par", "impar"]);
+    api.images[2].created_at = api.images[1].created_at;
+    await openInStudio(page, "impar");
+    await typed(page, "impar", "texto");
+    await gallery(page);
+    api.fail.add("g-impar");
+    api.pageSize = 2;
+    await tile(page, "impar").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    await accept(page, "Eliminar");
+    await page.getByText("No se pudo eliminar").first().waitFor();
+    await page.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("noa44-retired")));
+    assert.deepEqual(pieces((await disk(page))[0]), ["g-impar"]);
+
+    // Si el corte no deja avanzar, no se afirma nada: queda la duda y la pieza sigue.
+    api.pageSize = 1;
+    await page.evaluate((key) => localStorage.setItem(key, "?"), `noa44-retired:${USER.id}:g-impar:duda`);
+    await studio(page);
+    await page.waitForTimeout(500);
+    assert.equal(await marks(page), 1);
+    assert.deepEqual(pieces((await disk(page))[0]), ["g-impar"]);
     await ctx.close();
   });
 

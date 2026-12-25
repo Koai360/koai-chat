@@ -76,8 +76,7 @@ async function apiFetch(path: string, opts: FetchOpts = {}): Promise<Response> {
       if (detail) message = String(detail);
     }
     // Token expirado/inválido: forzar re-login en vez de fallar en silencio.
-    // Un 401 atrasado de una sesión anterior no cierra la de ahora.
-    if (res.status === 401 && !skipAuth && !skip401Handler && getAuthToken() === token) handleUnauthorized();
+    if (res.status === 401 && !skipAuth && !skip401Handler) handleUnauthorized(token);
     throw new ApiError(res.status, message, data);
   }
 
@@ -121,8 +120,12 @@ export function isJwtExpired(token: string | null): boolean {
  * dispara un evento global para que useAuth muestre la pantalla de login.
  * Sin esto, un token vencido deja la app "logueada" pero muerta (sin historial,
  * sin poder enviar) — exactamente el síntoma reportado.
+ *
+ * `used`: token con el que salió el pedido. Un 401 atrasado de una sesión anterior no cierra la
+ * de ahora.
  */
-export function handleUnauthorized(): void {
+export function handleUnauthorized(used: string | null = getAuthToken()): void {
+  if (getAuthToken() !== used) return;
   setAuthToken(null);
   localStorage.removeItem("noa.user");
   window.dispatchEvent(new CustomEvent("noa:unauthorized"));
@@ -664,7 +667,7 @@ export async function* streamMessage(
     } catch {
       /* noop */
     }
-    if (res.status === 401) handleUnauthorized();
+    if (res.status === 401) handleUnauthorized(token);
     throw new ApiError(res.status, detail);
   }
 

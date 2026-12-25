@@ -7,6 +7,12 @@ import { exclusive, markRetiredPieces, releasePieces, reservedPieces, retiredTok
 const PAGE_TIMEOUT = 10_000;
 const LIST_TIMEOUT = 60_000;
 
+/**
+ * El servidor pide «anteriores a esta fecha»: con dos piezas del mismo instante a cada lado del corte
+ * se saltaría la segunda. Un milisegundo más tarde, la página siguiente repite el borde.
+ */
+const afterCursor = (cursor: string) => new Date(Date.parse(cursor) + 1).toISOString().replace("Z", "+00:00");
+
 /** De estas piezas, las que el servidor ya no tiene en la galería general de la cuenta. */
 async function missingFromGeneral(ownerKey: string, sourceIds: Iterable<string>): Promise<Set<string>> {
   const missing = new Set(sourceIds);
@@ -18,7 +24,10 @@ async function missingFromGeneral(ownerKey: string, sourceIds: Iterable<string>)
     if (tokenOwner() !== ownerKey) throw new Error("La sesión es de otra cuenta.");
     const page = await listImages({ limit: 100, before, signal: AbortSignal.timeout(PAGE_TIMEOUT) });
     for (const image of page.items) missing.delete(image.id);
-    before = page.next_cursor || undefined;
+    const next = page.next_cursor ? afterCursor(page.next_cursor) : undefined;
+    // Más piezas del mismo instante que las que entran en una página: no se puede afirmar nada.
+    if (next && next === before) throw new Error("El listado no avanza.");
+    before = next;
   } while (before && missing.size);
   return missing;
 }

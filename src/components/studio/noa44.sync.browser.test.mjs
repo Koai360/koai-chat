@@ -841,6 +841,42 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
+  test("sin almacenamiento, una pieza que volvió a general se puede traer de nuevo", async () => {
+    const { ctx, page } = await start(["farol"]);
+    await page.evaluate(() => localStorage.setItem("prueba.falla", "bloqueada"));
+    await page.reload();
+    await openInStudio(page, "farol");
+    await gallery(page);
+    // Otra pestaña la retiró y limpió; después volvió a general (el servidor la sigue listando).
+    await retireEvent(page, "g-farol");
+    await page.evaluate((key) => localStorage.removeItem(key), `noa44-retired:${USER.id}:g-farol:prueba`);
+    await openInStudio(page, "farol");
+    await gallery(page);
+    await studio(page);
+    await page.getByTitle("farol").locator("img").first().waitFor();
+    await ctx.close();
+  });
+
+  test("un arranque a mitad del ingreso de otra pestaña no borra su token", async () => {
+    const { ctx, page } = await start(["muelle"]);
+    await tile(page, "muelle").waitFor();
+    const other = await ctx.newPage();
+    await other.goto(`${base}#/galeria`);
+    await tile(other, "muelle").waitFor();
+    // La otra ya guardó el token y todavía no el perfil.
+    const user = await page.evaluate(() => {
+      const user = localStorage.getItem("noa.user");
+      localStorage.removeItem("noa.user");
+      return user;
+    });
+    await page.reload();
+    await page.getByText("Inicia sesión con tu cuenta del equipo").waitFor();
+    assert.ok(await page.evaluate(() => localStorage.getItem("noa.token")));
+    await other.evaluate((user) => localStorage.setItem("noa.user", user), user);
+    await tile(page, "muelle").waitFor();
+    await ctx.close();
+  });
+
   test("una sesión abierta en otra pestaña durante el arranque se adopta, no se borra", async () => {
     const { ctx, page } = await start(["roca"]);
     await tile(page, "roca").waitFor();
@@ -977,7 +1013,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     assert.equal(await marks(page), 1);
     // Un par así no arranca como sesión: pide entrar de nuevo.
     await page.reload();
-    await page.waitForFunction(() => !localStorage.getItem("noa.token") && !localStorage.getItem("noa.user"));
+    await page.getByText("Inicia sesión con tu cuenta del equipo").waitFor();
     assert.equal(await page.getByRole("button", { name: "Nuevo proyecto" }).count(), 0);
     await ctx.close();
   });

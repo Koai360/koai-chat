@@ -144,19 +144,13 @@ export function useAuth(): UseAuthReturn {
     return { user: null, loading: true, error: null };
   });
 
-  // Bootstrap: limpiar loading inicial si no hay sesión válida
+  // Bootstrap: limpiar loading inicial si no hay sesión válida. Lo guardado no se toca aunque esté
+  // vencido o incompleto: puede ser otra pestaña a mitad de su ingreso. El próximo lo reescribe.
   useEffect(() => {
     setState((prev) => {
       if (prev.user) return prev;
-      // Otra pestaña pudo iniciar sesión desde el primer render: se usa, no se borra.
-      const user = validUser();
-      if (user) return { user, loading: false, error: null };
-      // Limpiar token huérfano o expirado si existe
-      if (getAuthToken()) {
-        setAuthToken(null);
-        localStorage.removeItem(USER_KEY);
-      }
-      return { user: null, loading: false, error: null };
+      // Otra pestaña pudo iniciar sesión desde el primer render.
+      return { user: validUser(), loading: false, error: null };
     });
   }, []);
 

@@ -553,10 +553,13 @@ export async function claimPieces(
   }
 }
 
-/** Marcas de todas las veces que se retiró esta pieza; `null` si este navegador no guarda nada. */
-export function retiredTokens(ownerKey: string, sourceId: string): Promise<string[] | null> {
+/** Marcas conocidas de esta pieza. `complete`: son todas; sin disco solo se sabe lo visto por esta pestaña. */
+export function retiredTokens(ownerKey: string, sourceId: string): Promise<{ tokens: string[]; complete: boolean }> {
   return inTime(
-    withBackend(ownerKey, async (b) => (b.persistent ? [...((await b.loadRetired()).get(sourceId) ?? [])] : null)),
+    withBackend(ownerKey, async (b) => ({
+      tokens: [...((await b.loadRetired()).get(sourceId) ?? [])],
+      complete: b.persistent,
+    })),
   );
 }
 

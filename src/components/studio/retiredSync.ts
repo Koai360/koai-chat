@@ -71,9 +71,9 @@ export function importPiece(
     if (doubts.length) await reconcile(ownerKey, new Map());
     // Se retiró alguna vez, o este navegador no guarda nada: solo vale si el servidor dice que está.
     // Las marcas se leen ANTES de preguntar; una posterior la retira igual.
-    const cleared = await retiredTokens(ownerKey, sourceId);
-    if (cleared?.length !== 0 && (await missingFromGeneral(ownerKey, [sourceId])).size) return false;
-    await place(cleared ?? []);
+    const { tokens, complete } = await retiredTokens(ownerKey, sourceId);
+    if ((tokens.length || !complete) && (await missingFromGeneral(ownerKey, [sourceId])).size) return false;
+    await place(tokens);
     return true;
   });
 }

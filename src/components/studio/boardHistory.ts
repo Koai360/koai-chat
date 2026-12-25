@@ -13,6 +13,7 @@ import {
   type StudioAsset,
   type StudioMessage,
   type StudioPage,
+  pagesOf,
   type StudioPoint,
   type StudioProject,
 } from "../../lib/noa44StudioTypes.ts";
@@ -34,11 +35,13 @@ interface ThreadChange {
 export interface BoardStep {
   assets: Changes<StudioAsset>;
   order?: Change<string[]>;
-  pages?: Change<StudioPage[] | undefined>;
+  pages?: { before: StudioPage[]; after: StudioPage[] };
   activePage?: Change<string | undefined>;
   threads: Map<string, ThreadChange>;
   /** Todas las piezas que había: para reconocer las que se retiren aunque el paso no las cambiara. */
   pieces: ReadonlyMap<string, StudioAsset>;
+  /** Movimiento con el teclado: los seguidos sobre las mismas piezas son un solo paso. */
+  nudge?: { ids: string; at: number };
 }
 
 export interface BoardHistory {
@@ -48,6 +51,7 @@ export interface BoardHistory {
 
 export const EMPTY_HISTORY: BoardHistory = { undo: [], redo: [] };
 const MAX_STEPS = 50;
+const NUDGE_MS = 1000;
 
 const keyed = <T extends { id: string }>(list: readonly T[]) => new Map(list.map((x) => [x.id, x]));
 
@@ -80,20 +84,46 @@ export function boardStep(before: StudioProject, after: StudioProject): BoardSte
   const step: BoardStep = { assets: changes(had, has), threads, pieces: new Map([...had, ...has]) };
   const [was, is] = [before.assets.map((a) => a.id), after.assets.map((a) => a.id)];
   if (!sameList(was, is)) step.order = { before: was, after: is };
-  if (before.pages !== after.pages) step.pages = { before: before.pages, after: after.pages };
+  if (before.pages !== after.pages) step.pages = { before: pagesOf(before), after: pagesOf(after) };
   if (before.activePageId !== after.activePageId) step.activePage = { before: before.activePageId, after: after.activePageId };
   return step.assets.size || step.order || step.pages || step.activePage || threads.size ? step : null;
 }
 
+/** Repone solo los campos que el paso cambió: el resto pudo cambiarlo otra pestaña después. */
+function restoreFields<T extends object>(now: T, then: T, other: T | undefined): T {
+  const out = { ...now };
+  for (const key of new Set([...Object.keys(then), ...Object.keys(other ?? {})]) as Set<keyof T>)
+    if (then[key] !== other?.[key]) out[key] = then[key];
+  return out;
+}
+
+/** Páginas del lado pedido, con las que se crearon por otro camino al final. */
+function restorePages(now: StudioPage[], then: StudioPage[], other: StudioPage[]): StudioPage[] {
+  const [current, was] = [keyed(now), keyed(other)];
+  const listed = keyed(then);
+  return [
+    ...then.flatMap((x) => {
+      const page = current.get(x.id);
+      return page ? [restoreFields(page, x, was.get(x.id))] : was.has(x.id) ? [] : [x];
+    }),
+    ...now.filter((x) => !listed.has(x.id) && !was.has(x.id)),
+  ];
+}
+
 /** Repone un lado del cambio. Lo que ya no está por otra razón no vuelve. */
-function restore<T>(current: ReadonlyMap<string, T>, change: Changes<T>, side: keyof Change<T>, merge: (now: T, then: T) => T): Map<string, T> {
+function restore<T>(
+  current: ReadonlyMap<string, T>,
+  change: Changes<T>,
+  side: keyof Change<T>,
+  merge: (now: T, then: T, other: T | undefined) => T,
+): Map<string, T> {
   const other = side === "before" ? "after" : "before";
   const out = new Map(current);
   for (const [id, c] of change) {
     const target = c[side];
     const now = out.get(id);
     if (target === undefined) out.delete(id);
-    else if (now !== undefined) out.set(id, merge(now, target));
+    else if (now !== undefined) out.set(id, merge(now, target, c[other]));
     else if (c[other] === undefined) out.set(id, target);
   }
   return out;
@@ -104,7 +134,7 @@ export function applyStep(p: StudioProject, step: BoardStep, side: "before" | "a
   const added = [...step.assets].filter(([, c]) => c[side] === undefined).map(([id]) => id);
   let next = added.reduce(removeAsset, p);
 
-  const assets = restore(keyed(next.assets), step.assets, side, (now, then) => ({ ...then, cleared: now.cleared }));
+  const assets = restore(keyed(next.assets), step.assets, side, (now, then, other) => ({ ...restoreFields(now, then, other), cleared: now.cleared }));
   const order = step.order?.[side];
   let list = [...assets.values()];
   if (order) {
@@ -113,7 +143,7 @@ export function applyStep(p: StudioProject, step: BoardStep, side: "before" | "a
     list = list.sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || 0);
   }
   next = { ...next, assets: list };
-  if (step.pages) next = { ...next, pages: step.pages[side] };
+  if (step.pages) next = { ...next, pages: restorePages(pagesOf(next), step.pages[side], step.pages[side === "before" ? "after" : "before"]) };
   if (step.activePage) next = { ...next, activePageId: step.activePage[side] };
 
   const known = new Set(list.map((a) => a.id));
@@ -138,13 +168,27 @@ export function applyStep(p: StudioProject, step: BoardStep, side: "before" | "a
   };
 }
 
-export const pushStep = (h: BoardHistory, step: BoardStep): BoardHistory => ({
-  undo: [...h.undo, step].slice(-MAX_STEPS),
-  redo: [],
-});
+export function pushStep(h: BoardHistory, step: BoardStep): BoardHistory {
+  const last = h.undo.at(-1);
+  if (last?.nudge && step.nudge && !h.redo.length && last.nudge.ids === step.nudge.ids && step.nudge.at - last.nudge.at < NUDGE_MS) {
+    const assets = new Map([...step.assets].map(([id, c]) => [id, { before: last.assets.get(id)?.before ?? c.before, after: c.after }]));
+    return { undo: [...h.undo.slice(0, -1), { ...step, assets }], redo: [] };
+  }
+  return { undo: [...h.undo, step].slice(-MAX_STEPS), redo: [] };
+}
 
-export const undoStep = (h: BoardHistory): BoardHistory => ({ undo: h.undo.slice(0, -1), redo: [...h.redo, h.undo.at(-1)!] });
-export const redoStep = (h: BoardHistory): BoardHistory => ({ undo: [...h.undo, h.redo.at(-1)!], redo: h.redo.slice(0, -1) });
+/**
+ * `undone`: lo que de verdad cambió al deshacer (`boardStep(después, antes)`). Quitar una pieza añadida
+ * limpia también planes y referencias posteriores al paso; con esto rehacer los repone.
+ */
+export const undoStep = (h: BoardHistory, undone: BoardStep | null): BoardHistory => ({
+  undo: h.undo.slice(0, -1),
+  redo: undone ? [...h.redo, undone] : h.redo,
+});
+export const redoStep = (h: BoardHistory, redone: BoardStep | null): BoardHistory => ({
+  undo: redone ? [...h.undo, redone] : h.undo,
+  redo: h.redo.slice(0, -1),
+});
 
 /** Borra de todos los pasos las piezas que cumplan `gone`, con sus puntos, y los pasos que queden vacíos. */
 export function forgetPieces(h: BoardHistory, gone: (a: StudioAsset) => boolean): BoardHistory {

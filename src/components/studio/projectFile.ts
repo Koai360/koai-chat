@@ -25,7 +25,7 @@ import {
 } from "../../lib/noa44StudioTypes.ts";
 import { NOTE_MAX } from "./board.ts";
 
-export const MAX_PROJECT_BYTES = 100 * 1024 * 1024;
+export const MAX_PROJECT_BYTES = 250 * 1024 * 1024;
 const MAX_ASSETS = 500;
 const MAX_THREADS = 200;
 const MAX_MESSAGES = 2000;
@@ -42,6 +42,8 @@ const list = (v: unknown, max: number, what: string): unknown[] =>
 const text = (v: unknown, max: number): string => (typeof v === "string" ? v.slice(0, max) : "");
 const finite = (v: unknown, min: number, max: number, what: string): number =>
   typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? v : fail(`${what} fuera de rango.`);
+/** Tamaño en el tablero: una tira muy larga se acota en vez de perder la copia entera. */
+const side = (v: unknown): number => Math.min(20_000, Math.max(1, finite(v, 0, 1e9, "Tamaño")));
 const id = (v: unknown, what: string): string => (typeof v === "string" && v && v.length <= 120 ? v : fail(`${what} sin identificador.`));
 const color = (v: unknown, fallback: string): string => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : fallback);
 const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T): T => (options.includes(v as T) ? (v as T) : fallback);
@@ -77,9 +79,14 @@ const parseOutput = (v: unknown): OutputSpec => {
 
 const TASKS: readonly StudioTask[] = ["crear", "editar", "combinar", "zonas", "vectorizar", "ampliar"];
 
+/** Antes de leer el archivo: uno enorme agotaría la memoria. */
+export function checkProjectSize(bytes: number) {
+  if (bytes > MAX_PROJECT_BYTES) fail(`La copia supera los ${MAX_PROJECT_BYTES / 1024 / 1024} MB.`);
+}
+
 /** Copia un proyecto exportado. Lanza un error legible si la estructura no es la de NOA. */
 export function parseProject(fileText: string, bytes: number, now: number): StudioProject {
-  if (bytes > MAX_PROJECT_BYTES) return fail("La copia supera los 100 MB.");
+  checkProjectSize(bytes);
   let data: unknown;
   try {
     data = JSON.parse(fileText.replace(/^\ufeff/, ""));
@@ -105,9 +112,17 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
   const assetId = fresh("a");
   const threadId = fresh("h");
 
+  const seen = new Set<string>();
+  /** Dos con el mismo id quedarían editándose a la vez. */
+  const once = (key: string, what: string) => {
+    if (seen.has(`${what} ${key}`)) return fail(`${what} repetido en la copia.`);
+    seen.add(`${what} ${key}`);
+    return key;
+  };
+
   const pages: StudioPage[] = (raw.pages === undefined ? [] : list(raw.pages, 100, "Páginas")).map((v) => {
     const page = object(v, "Una página");
-    return { id: pageId(id(page.id, "Una página")), name: text(page.name, 60) || "Página" };
+    return { id: pageId(once(id(page.id, "Una página"), "Identificador de página")), name: text(page.name, 60) || "Página" };
   });
 
   const known = new Set<string>();
@@ -126,7 +141,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
       height: finite(a.height, 1, 60_000, "Alto de una pieza"),
       x: finite(a.x, -1e7, 1e7, "Posición"),
       y: finite(a.y, -1e7, 1e7, "Posición"),
-      ...(sized && { w: finite(a.w, 1, 20_000, "Tamaño"), h: finite(a.h, 1, 20_000, "Tamaño") }),
+      ...(sized && { w: side(a.w), h: side(a.h) }),
       ...(typeof a.page === "string" && { page: pageId(a.page) }),
       ...(a.hidden === true && { hidden: true }),
       ...(note && { note: { kind: oneOf(note.kind, ["note", "text"], "note"), text: text(note.text, NOTE_MAX), color: color(note.color, "#effab5") } }),
@@ -193,7 +208,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
 
   const threads = list(raw.threads, MAX_THREADS, "Hilos").map((v): StudioThread => {
     const t = object(v, "Un hilo");
-    const thread = threadId(id(t.id, "Un hilo"));
+    const thread = threadId(once(id(t.id, "Un hilo"), "Identificador de hilo"));
     const direction = object(t.direction, "La dirección de arte");
     const roles: Record<string, RefRole> = {};
     for (const [key, role] of Object.entries(object(direction.roles ?? {}, "Los roles"))) {

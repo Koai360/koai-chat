@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { ConsumptionPanel } from "@/components/studio/ConsumptionPanel";
 import { ProjectsList } from "@/components/studio/ProjectsList";
 import { StudioWorkspace, type SubmitPlan } from "@/components/studio/StudioWorkspace";
-import { parseProject } from "@/components/studio/projectFile";
+import { checkProjectSize, parseProject } from "@/components/studio/projectFile";
 import { importCopy, importPiece, reconcileRetired } from "@/components/studio/retiredSync";
 import { measureImage } from "@/components/studio/studioFiles";
 import { inTime, useStudioData } from "@/components/studio/studioStore";
@@ -245,6 +245,7 @@ function Studio({
 
   /** Abre una copia JSON como proyecto nuevo. Falla con un motivo legible, sin crear nada. */
   const importProject = async (file: File) => {
+    checkProjectSize(file.size);
     const project = parseProject(await file.text(), file.size, Date.now());
     const open = async (p: StudioProject) => {
       if (!mounted.current) return;

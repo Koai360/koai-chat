@@ -212,7 +212,7 @@ export function StudioCanvas({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (shortcutBlocked(e) || e.ctrlKey || e.metaKey) return;
-      if (e.key === " " && !(e.target as Element).closest?.("button")) {
+      if (e.key === " " && !(e.target as Element).closest?.("button:not([data-asset] > button), summary, a")) {
         e.preventDefault();
         space.current = true;
       } else if (e.key.toLowerCase() === "f") fitAll();

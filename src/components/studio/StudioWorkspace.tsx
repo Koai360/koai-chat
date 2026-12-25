@@ -60,6 +60,7 @@ import { ImageToolDialog, type ImageTask } from "./ImageToolDialog";
 import { NoteDialog, PieceSheet } from "./PieceDialogs";
 import { montagePng, piecePng, turnPiece } from "./pixels";
 import { BrandDialog, ImagesDialog, PointDialog, TextFieldDialog, ThreadsDialog } from "./ProjectDialogs";
+import { MAX_PROJECT_BYTES } from "./projectFile";
 import { StudioCanvas } from "./StudioCanvas";
 import { StudioChat } from "./StudioChat";
 import { StudioChatSplit } from "./StudioChatSplit";
@@ -169,7 +170,7 @@ export function StudioWorkspace({
     update((p) => (p.assets.some((a) => a.id === assetId) ? updateThread(p, thread.id, change) : p), { touch: false });
 
   /** Cambia el tablero dejando un paso para deshacer. */
-  const track = (change: (p: StudioProject) => StudioProject) => {
+  const track = (change: (p: StudioProject) => StudioProject, nudge?: BoardStep["nudge"]) => {
     const steps: (BoardStep | null)[] = [];
     update((p) => {
       const next = change(p);
@@ -177,30 +178,42 @@ export function StudioWorkspace({
       return next;
     });
     const step = steps.at(-1);
-    if (step) setHistory((h) => pushStep(h, step));
+    if (step) setHistory((h) => pushStep(h, { ...step, nudge }));
   };
-  /** Añade piezas y las deja elegidas. */
+  /** Añade piezas y las deja elegidas, en el mismo paso: deshacer devuelve también las referencias. */
   const trackAdd = (change: (p: StudioProject) => { project: StudioProject; ids: string[] } | null) => {
     let ids: string[] = [];
     track((p) => {
       const added = change(p);
       if (!added) return p;
       ids = added.ids;
-      return added.project;
+      // Una nota no es referencia: las que había siguen.
+      if (added.project.assets.every((a) => a.note || !ids.includes(a.id))) return added.project;
+      return updateThread(added.project, thread.id, (t) => ({ ...t, selection: referencesFor(added.project, t, ids).selection }));
     });
-    if (ids.length) choose(ids);
+    if (ids.length) setPicked(ids);
+  };
+  /** Aplica un paso y devuelve el inverso exacto de lo que cambió. */
+  const applyBoard = (step: BoardStep, side: "before" | "after") => {
+    const steps: (BoardStep | null)[] = [];
+    update((p) => {
+      const next = applyStep(p, step, side);
+      steps.push(side === "before" ? boardStep(next, p) : boardStep(p, next));
+      return next;
+    });
+    return steps.at(-1) ?? null;
   };
   const undo = () => {
     const step = history.undo.at(-1);
     if (!step) return;
-    update((p) => applyStep(p, step, "before"));
-    setHistory(undoStep);
+    const undone = applyBoard(step, "before");
+    setHistory((h) => undoStep(h, undone));
   };
   const redo = () => {
     const step = history.redo.at(-1);
     if (!step) return;
-    update((p) => applyStep(p, step, "after"));
-    setHistory(redoStep);
+    const redone = applyBoard(step, "after");
+    setHistory((h) => redoStep(h, redone));
   };
 
   /** Elige piezas; las imágenes elegidas pasan a ser las referencias de esta página. */
@@ -356,7 +369,7 @@ export function StudioWorkspace({
       else if (key.startsWith("arrow")) {
         const by = e.shiftKey ? 32 : 8;
         const [dx, dy] = key === "arrowleft" ? [-by, 0] : key === "arrowright" ? [by, 0] : key === "arrowup" ? [0, -by] : [0, by];
-        track((p) => moveBy(p, picked, dx, dy));
+        track((p) => moveBy(p, picked, dx, dy), { ids: picked.join(" "), at: e.timeStamp });
       } else return;
       e.preventDefault();
     };
@@ -543,7 +556,12 @@ export function StudioWorkspace({
             icon={<Download className="size-4" />}
             onClick={() => {
               if (project.zone === "private") toast.info("Un proyecto privado no se exporta: quedaría sin cifrar en el dispositivo.");
-              else void downloadText(`${fileSlug(project.name)}-NOA.json`, projectToJson(project), "application/json");
+              else {
+                const copy = projectToJson(project);
+                if (copy.length > MAX_PROJECT_BYTES)
+                  toast.warning(`La copia pesa más de ${MAX_PROJECT_BYTES / 1024 / 1024} MB: guárdala, pero NOA no podrá importarla entera. Reparte las imágenes en varios proyectos.`);
+                void downloadText(`${fileSlug(project.name)}-NOA.json`, copy, "application/json");
+              }
             }}
           >
             Exportar JSON (copia editable)

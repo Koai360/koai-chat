@@ -275,6 +275,16 @@ function idbBackend(db: IDBDatabase, ownerKey: string): Backend {
 
   const storedImages = (p: StudioProject) => p.assets.filter((a) => a.src.startsWith(REF)).map((a) => a.src.slice(REF.length));
 
+  /** Dentro de la transacción en curso: borra las imágenes que no usa ninguno de estos proyectos. */
+  const sweepImages = (tx: IDBTransaction, records: StudioProject[]) => {
+    const used = new Set(records.flatMap(storedImages));
+    const images = tx.objectStore(IMAGES);
+    const keys = images.getAllKeys();
+    keys.onsuccess = () => {
+      for (const key of keys.result) if (!used.has(String(key))) images.delete(key);
+    };
+  };
+
   /** Saca las data URL del registro y las deja en su almacén (solo si no están ya). */
   const put = (tx: IDBTransaction, p: StudioProject) => {
     const images = tx.objectStore(IMAGES);
@@ -336,10 +346,8 @@ function idbBackend(db: IDBDatabase, ownerKey: string): Backend {
       const all = tx.objectStore(PROJECTS).getAll() as IDBRequest<StudioProject[]>;
       all.onsuccess = () => {
         // La copia que nace de un choque comparte las imágenes con su original.
-        const used = new Set(all.result.filter((p) => p.id !== id).flatMap(storedImages));
-        const mine = all.result.find((p) => p.id === id);
-        for (const key of mine ? storedImages(mine) : []) if (!used.has(key)) tx.objectStore(IMAGES).delete(key);
         tx.objectStore(PROJECTS).delete(id);
+        sweepImages(tx, all.result.filter((p) => p.id !== id));
       };
       await finished;
     },
@@ -364,14 +372,16 @@ function idbBackend(db: IDBDatabase, ownerKey: string): Backend {
         tx.objectStore(META).put(retired, RETIRED_KEY);
         const all = tx.objectStore(PROJECTS).getAll() as IDBRequest<StudioProject[]>;
         all.onsuccess = () => {
-          for (const p of all.result) {
+          const left = all.result.map((p) => {
             const clean = retireGalleryPieces(p, retired);
-            if (clean === p) continue;
-            changed.push(affected(p, clean));
-            tx.objectStore(PROJECTS).put(clean);
-            const kept = new Set(clean.assets.map((a) => a.id));
-            for (const a of p.assets) if (!kept.has(a.id)) tx.objectStore(IMAGES).delete(a.id);
-          }
+            if (clean !== p) {
+              changed.push(affected(p, clean));
+              tx.objectStore(PROJECTS).put(clean);
+            }
+            return clean;
+          });
+          // También los recortes de lo retirado que ya se habían quitado del lienzo.
+          sweepImages(tx, left);
         };
       });
       await finished;

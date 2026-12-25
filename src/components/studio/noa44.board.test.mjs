@@ -32,12 +32,14 @@ function board(project) {
     if (step) s.h = pushStep(s.h, step);
   };
   s.undo = () => {
+    const was = s.p;
     s.p = applyStep(s.p, s.h.undo.at(-1), "before");
-    s.h = undoStep(s.h);
+    s.h = undoStep(s.h, boardStep(s.p, was));
   };
   s.redo = () => {
+    const was = s.p;
     s.p = applyStep(s.p, s.h.redo.at(-1), "after");
-    s.h = redoStep(s.h);
+    s.h = redoStep(s.h, boardStep(was, s.p));
   };
   s.retire = (marks) => {
     s.p = retireGalleryPieces(s.p, marks);
@@ -161,6 +163,46 @@ test("deshacer no pisa lo que llegó mientras tanto", () => {
   assert.ok(byId(s.p, "nueva"));
 });
 
+test("deshacer una pieza añadida y rehacer deja intacto el plan ya enviado con ella", () => {
+  const s = board(three());
+  const thread = s.p.threads[0].id;
+  s.do((p) => ({ ...p, assets: [...p.assets, piece("nueva")] }));
+  s.p = updateThread(s.p, thread, (t) => {
+    const ready = { ...t, selection: ["nueva", "a"], direction: { ...t.direction, roles: { nueva: "Logo" } } };
+    return { ...ready, messages: [{ id: "m", from: "user", text: "x", at: 1, plan: buildPlan({ ...s.p, threads: [ready] }, ready, "x") }] };
+  });
+  const sent = structuredClone(s.p.threads[0]);
+  s.undo();
+  assert.ok(!byId(s.p, "nueva"));
+  s.redo();
+  assert.deepEqual(s.p.threads[0], sent);
+});
+
+test("deshacer respeta lo que otra pestaña cambió en la misma pieza y sus páginas", () => {
+  const s = board(three());
+  s.do((p) => moveBy(p, ["a"], 30, 0));
+  s.do(addPage);
+  s.p = addPage(s.p);
+  const other = s.p.pages.at(-1).id;
+  s.p = { ...s.p, assets: s.p.assets.map((a) => (a.id === "a" ? { ...a, name: "otro nombre" } : a)) };
+  s.undo();
+  assert.deepEqual(s.p.pages.map((x) => x.id), ["pag-1", other]);
+  s.undo();
+  assert.deepEqual([byId(s.p, "a").x, byId(s.p, "a").name], [0, "otro nombre"]);
+});
+
+test("las flechas seguidas son un solo paso", () => {
+  let p = three();
+  let h = pushStep(EMPTY_HISTORY, boardStep(p, removeAsset(p, "c")));
+  for (let i = 0; i < 80; i++) {
+    const next = moveBy(p, ["a"], 8, 0);
+    h = pushStep(h, { ...boardStep(p, next), nudge: { ids: "a", at: i * 30 } });
+    p = next;
+  }
+  assert.equal(h.undo.length, 2);
+  assert.equal(byId(applyStep(p, h.undo[1], "before"), "a").x, 0);
+});
+
 test("retirar de la galería: sale de toda página, copia derivada, plan y de deshacer/rehacer", () => {
   const s = board(three());
   const thread = s.p.threads[0].id;
@@ -221,10 +263,15 @@ test("importar rechaza lo que no es una copia válida", () => {
     "{", "[]", "{}", edited((_, f) => (f.version = 2)), edited((p) => (p.zone = "private")),
     edited((p) => (p.assets[0].src = "javascript:alert(1)")), edited((p) => (p.assets[0].src = "http://x.invalid/a.png")),
     edited((p) => (p.assets[0].src = "data:image/svg+xml,<svg/>")), edited((p) => (p.assets[0].x = "0")),
-    edited((p) => (p.assets[1].id = p.assets[0].id)), edited((p) => (p.threads = [])), edited((p) => (p.assets = {})),
+    edited((p) => (p.assets[1].id = p.assets[0].id)), edited((p) => (p.threads = [])), edited((p) => p.threads.push(p.threads[0])), edited((p) => (p.pages[1] = p.pages[0])), edited((p) => (p.assets = {})),
   ];
   for (const text of bad) assert.throws(() => parse(text), /./, text.slice(0, 60));
-  assert.throws(() => parseProject("{}", 101 * 1024 * 1024, 1), /100 MB/);
+  assert.throws(() => parseProject("{}", 251 * 1024 * 1024, 1), /250 MB/);
+});
+
+test("importar acota un tamaño extremo en vez de rechazar la copia", () => {
+  const copy = parse(edited((p) => Object.assign(p.assets[0], { w: 9000, h: 180000 })));
+  assert.equal(copy.assets[0].h, 20000);
 });
 
 test("importar ignora campos desconocidos y referencias que no existen", () => {

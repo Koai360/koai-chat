@@ -267,7 +267,7 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     await bar(work, "Acciones de la pieza").getByRole("button", { name: "Recortar" }).click();
     await page.getByRole("dialog", { name: "Recortar imagen" }).getByRole("button", { name: "Guardar copia" }).click();
     await saved(page, "gorra", (p) => p.assets.some((a) => a.derivedFrom === "g-gorra"));
-    // Quitarla deja la gorra solo en el historial.
+    // Quitar el recorte lo deja solo en el historial (y sus píxeles, huérfanos en el disco).
     await page.keyboard.press("Delete");
     await bar(work, "Páginas").getByRole("button", { name: "Nueva página" }).click();
 
@@ -278,6 +278,15 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     await other.getByRole("alertdialog").getByRole("button", { name: "Eliminar", exact: true, disabled: false }).click();
     await saved(other, "gorra", (p) => p.assets.length === 1);
     assert.deepEqual(api.images, []);
+    // En el disco queda solo la imagen local: ni la gorra ni su recorte.
+    const stored = () => other.evaluate((db) => new Promise((resolve) => {
+      const req = indexedDB.open(db);
+      req.onsuccess = () => {
+        const keys = req.result.transaction("images").objectStore("images").getAllKeys();
+        keys.onsuccess = () => (req.result.close(), resolve(keys.result.length));
+      };
+    }), `noa44-studio:${USER.id}`);
+    assert.equal(await stored(), 1);
 
     const undo = bar(work, "Historial").getByRole("button", { name: "Deshacer" });
     while (await undo.isEnabled()) await undo.click();

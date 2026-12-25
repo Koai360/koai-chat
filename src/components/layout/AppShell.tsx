@@ -15,6 +15,7 @@ import { onPrivateLock } from "@/hooks/usePrivateMode";
 import { CommandPalette } from "./CommandPalette";
 import { ContextPanel } from "./ContextPanel";
 import { goBackTo, navigate } from "@/lib/routing";
+import { cn } from "@/lib/cn";
 import type { AuthUser } from "@/types/api";
 import type { GalleryImage } from "@/components/gallery/types";
 import type { InitialAsset } from "@/lib/noa44StudioTypes";
@@ -210,6 +211,17 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     return sendMessage(text, opts as never);
   };
 
+  // 4.4: en escritorio el inicio (chat nuevo y vacío) centra saludo y campo juntos.
+  // Sólo cambia clases: ChatInput sigue montado en el mismo lugar y no pierde el borrador.
+  const isHome =
+    route.kind === "chat" &&
+    !route.conversationId &&
+    !activeId &&
+    messages.length === 0 &&
+    !loading &&
+    !streamingText &&
+    !loadError;
+
   return (
     <>
       <AppBackground />
@@ -255,7 +267,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         </Sheet>
 
         {/* Main column */}
-        <div className="flex-1 flex flex-col min-w-0 h-full">
+        <div className={cn("flex-1 flex flex-col min-w-0 h-full", isHome && "md:justify-center md:pb-10")}>
           <TopBar
             onMenu={() => setDrawerOpen(true)}
             onNewChat={handleNewChat}
@@ -263,7 +275,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
             onModelModeChange={setModelMode}
           />
 
-          <main className="flex-1 overflow-hidden min-h-0">
+          <main className={cn("flex-1 overflow-hidden min-h-0", isHome && "md:flex-none md:max-h-[60%] md:overflow-y-auto")}>
             {route.kind === "chat" && (
               <ChatSurface
                 messages={messages}

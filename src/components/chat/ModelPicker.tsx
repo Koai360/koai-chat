@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
 import { Popover } from "radix-ui";
-import { Brain, ChevronDown, Gem, Zap } from "lucide-react";
+import { Brain, ChevronDown, Gem, Zap, Layers } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { ModelMode } from "@/lib/autoThinking";
 import noaIcon from "@/assets/noa-icon.png";
@@ -148,34 +148,35 @@ export function ModelPicker({ mode, onChange, className, variant = "header" }: M
           )}
         >
           {composer ? (
-            <span
-              className={cn(
-                "text-[12px] font-semibold leading-none",
-                current.shortLabel ? "text-[var(--color-noa)]" : "text-white/70",
-              )}
-            >
-              {current.label}
-            </span>
-          ) : (
             <>
-              <span className="display text-[16px] font-semibold leading-none">Noa</span>
-              {current.shortLabel && (
-                <>
-                  <span className="text-white/30 leading-none">·</span>
-                  <span
-                    className="mono text-[11px] tracking-tight uppercase leading-none font-semibold"
-                    style={{
-                      color: "var(--color-noa)",
-                      textShadow: "0 0 8px color-mix(in oklch, var(--color-noa) 55%, transparent)",
-                    }}
-                  >
-                    {current.shortLabel}
-                  </span>
-                </>
-              )}
+              <Layers className="size-3.5 text-[var(--color-text-subtle)]" aria-hidden />
+              <span
+                className={cn(
+                  "text-[12px] font-semibold leading-none",
+                  current.shortLabel ? "text-[var(--color-noa)]" : "text-[var(--color-text-body)]",
+                )}
+              >
+                {current.label}
+              </span>
+              <ChevronDown className="size-3.5 text-white/40" />
             </>
+          ) : (
+            // 4.4: dos líneas en el encabezado móvil — nombre arriba, modo abajo.
+            <span className="flex flex-col items-center gap-1">
+              <span className="text-[12px] leading-none text-[var(--color-text-subtle)]">Noa</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className={cn(
+                    "text-[15px] font-medium leading-none",
+                    current.shortLabel ? "text-[var(--color-noa)]" : "text-[var(--color-text)]",
+                  )}
+                >
+                  {current.label}
+                </span>
+                <ChevronDown className="size-3.5 text-white/40" />
+              </span>
+            </span>
           )}
-          <ChevronDown className="size-3.5 text-white/40" />
         </button>
       </Popover.Trigger>
 

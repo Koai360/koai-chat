@@ -27,8 +27,8 @@ export const MessageBubble = memo(function MessageBubble({
   if (isUser) {
     return (
       <div className="flex justify-end px-4 md:px-6 py-1.5">
-        <div className="max-w-[80%]">
-          <div className="bg-[var(--color-bg-elevated)] text-white rounded-2xl rounded-br-md px-4 py-2.5 text-[15px] leading-[1.55] border border-white/[0.06]">
+        <div className="max-w-[86%] md:max-w-[80%]">
+          <div className="bg-[var(--color-rail)] text-[var(--color-text)] rounded-[17px] rounded-br-[4px] px-4 py-2.5 text-[16px] leading-[1.6] border border-[var(--color-border)]">
             <NoaMarkdown content={message.content} plain />
           </div>
           {message.image && (
@@ -105,7 +105,7 @@ export const MessageBubble = memo(function MessageBubble({
           seg.kind === "text" ? (
             <div
               key={i}
-              className="prose-noa text-white/95 text-[15px] leading-[1.65]"
+              className="prose-noa text-[var(--color-text)] text-[16px] leading-[1.7]"
             >
               <NoaMarkdown content={seg.content} />
             </div>

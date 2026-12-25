@@ -1,15 +1,20 @@
 import { tokenOwner } from "@/hooks/useAuth";
 import { listImages } from "@/lib/api";
+import type { RetiredPieces } from "@/lib/noa44StudioTypes";
 import { exclusive, markRetiredPieces, releasePieces, reservedPieces, retiredTokens } from "./studioStore";
+
+/** Tope del listado completo: se consulta con el turno tomado (ver `TURN_TIMEOUT`). */
+const LIST_TIMEOUT = 15_000;
 
 /** De estas piezas, las que el servidor ya no tiene en la galería general de la cuenta. */
 async function missingFromGeneral(ownerKey: string, sourceIds: Iterable<string>): Promise<Set<string>> {
   const missing = new Set(sourceIds);
+  const signal = AbortSignal.timeout(LIST_TIMEOUT);
   let before: string | undefined;
   do {
     // `listImages` lee el token en el acto: el listado es de la cuenta que se acaba de comprobar.
     if (tokenOwner() !== ownerKey) throw new Error("La sesión es de otra cuenta.");
-    const page = await listImages({ limit: 100, before });
+    const page = await listImages({ limit: 100, before, signal });
     for (const image of page.items) missing.delete(image.id);
     before = page.next_cursor || undefined;
   } while (before && missing.size);
@@ -17,7 +22,7 @@ async function missingFromGeneral(ownerKey: string, sourceIds: Iterable<string>)
 }
 
 /** Dentro del turno (`exclusive`): ver `reconcileRetired`. */
-async function reconcile(ownerKey: string, answered: ReadonlySet<string>): Promise<string[]> {
+async function reconcile(ownerKey: string, answered: RetiredPieces): Promise<string[]> {
   // Con el pedido en curso, lo resuelve la pestaña que lo hizo.
   const doubts = (await reservedPieces(ownerKey)).filter((r) => !r.live);
   if (!doubts.length) return [];
@@ -25,7 +30,7 @@ async function reconcile(ownerKey: string, answered: ReadonlySet<string>): Promi
   for (const r of doubts) {
     const piece = new Map([[r.id, [r.token]]]);
     if (missing.has(r.id)) markRetiredPieces(ownerKey, piece);
-    else if (answered.has(r.token)) releasePieces(ownerKey, piece);
+    else if (answered.get(r.id)?.includes(r.token)) releasePieces(ownerKey, piece);
   }
   return [...missing];
 }
@@ -40,9 +45,9 @@ async function reconcile(ownerKey: string, answered: ReadonlySet<string>): Promi
  * En el mismo turno que las importaciones: un listado atrasado no alcanza a una pieza que volvió a
  * General y entró al lienzo después.
  *
- * `answered`: marcas cuyo pedido ya terminó con un error del servidor.
+ * `answered`: reservas cuyo pedido ya terminó con un error del servidor.
  */
-export async function reconcileRetired(ownerKey: string, answered: ReadonlySet<string> = new Set()): Promise<string[]> {
+export async function reconcileRetired(ownerKey: string, answered: RetiredPieces = new Map()): Promise<string[]> {
   if (!(await reservedPieces(ownerKey)).length) return [];
   return exclusive(ownerKey, () => reconcile(ownerKey, answered));
 }
@@ -61,7 +66,7 @@ export function importPiece(
   return exclusive(ownerKey, async () => {
     const doubts = (await reservedPieces(ownerKey)).filter((r) => r.id === sourceId);
     if (doubts.some((r) => r.live)) return false;
-    if (doubts.length) await reconcile(ownerKey, new Set());
+    if (doubts.length) await reconcile(ownerKey, new Map());
     // Se retiró alguna vez, o este navegador no guarda nada: solo vale si el servidor dice que está.
     // Las marcas se leen ANTES de preguntar; una posterior la retira igual.
     const cleared = await retiredTokens(ownerKey, sourceId);

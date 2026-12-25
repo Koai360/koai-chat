@@ -266,8 +266,9 @@ export function GalleryPage({
   const settleDoubts = async (
     owner: string,
     from: GalleryView,
+    ids: string[],
     expected: AffectedProject[],
-    answered: Set<string>,
+    answered: RetiredPieces,
   ) => {
     let gone: string[];
     try {
@@ -280,7 +281,8 @@ export function GalleryPage({
     // También lo que quedó en duda en un intento anterior
     confirmRemoval(owner, "all", gone);
     // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
-    if (from === "all") toast.info(`El cambio sí se había hecho: ${imagesLabel(gone.length)}`);
+    const mine = gone.filter((id) => ids.includes(id));
+    if (from === "all" && mine.length) toast.info(`El cambio sí se había hecho: ${imagesLabel(mine.length)}`);
     await cleanStudio(gone, await findAffectedProjects(ownerKey, gone).catch(() => expected));
   };
 
@@ -307,8 +309,8 @@ export function GalleryPage({
     let claimed: RetiredPieces = new Map();
     let release = () => {};
     const retired: string[] = [];
-    /** Marcas cuyo pedido el servidor contestó con un error: ese pedido ya no puede aplicarse después (un 502–504 sí). */
-    const answered = new Set<string>();
+    /** Reservas cuyo pedido el servidor contestó con un error: ese pedido ya no puede aplicarse después (un 502–504 sí). */
+    const answered = new Map<string, readonly string[]>();
     // Solo lo que el servidor confirmó sale de la galería y de los lienzos
     const settle = (gone: string[]) => {
       if (leaves) {
@@ -322,7 +324,7 @@ export function GalleryPage({
       try {
         await op(id);
       } catch (err) {
-        if (err instanceof ApiError && err.status <= 500) (claimed.get(id) ?? []).forEach((token) => answered.add(token));
+        if (err instanceof ApiError && err.status <= 500) answered.set(id, claimed.get(id) ?? []);
         throw err;
       }
       settle([id]);
@@ -409,7 +411,7 @@ export function GalleryPage({
     stop();
     if (retired.length) await cleanStudio(retired, expected);
     const doubtful = leaves ? ids.filter((id) => !retired.includes(id)) : [];
-    if (doubtful.length) await settleDoubts(owner, from, expected, answered);
+    if (doubtful.length) await settleDoubts(owner, from, doubtful, expected, answered);
   };
 
   const cancelPending = () => {

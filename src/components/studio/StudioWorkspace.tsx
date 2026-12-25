@@ -207,7 +207,7 @@ export function StudioWorkspace({
   // Se retiró su imagen: si no, el próximo punto con ese número lo abriría solo.
   if (typeof panel === "object" && panel && !point) setPanel(null);
   /** Si una pieza se retira con un panel abierto, este se rehace: su copia tenía los @Imagen viejos. */
-  const pieces = project.assets.map((a) => a.id).join(" ");
+  const refs = thread.selection.join(" ");
   const closePanel = () => setPanel(null);
   const pickFiles = () => fileInput.current?.click();
 
@@ -404,7 +404,7 @@ export function StudioWorkspace({
       )}
       {panel === "direction" && (
         <ArtDirectionPanel
-          key={pieces}
+          key={refs}
           project={project}
           thread={thread}
           onClose={closePanel}
@@ -417,7 +417,7 @@ export function StudioWorkspace({
       )}
       {point && (
         <PointDialog
-          key={`${point.id} ${pieces}`}
+          key={`${point.id} ${refs}`}
           point={point}
           src={project.assets.find((a) => a.id === point.assetId)?.src ?? ""}
           onClose={closePanel}

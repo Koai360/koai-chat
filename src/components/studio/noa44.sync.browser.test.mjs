@@ -46,7 +46,7 @@ async function start(names) {
       created_at: new Date(1.76e12 - i * 1000).toISOString(), hidden: false,
     })),
     fail: new Set(),
-    /** Aplica el cambio pero la respuesta no llega: "abort" se corta, "hang" no contesta nunca. */
+    /** La respuesta no llega: "abort" se corta y "hang" no contesta, ya aplicado; "late", sin aplicar. */
     lost: new Map(),
     pageSize: 100,
     listFails: false,
@@ -70,6 +70,7 @@ async function start(names) {
     if (one && ["PATCH", "DELETE"].includes(req.method())) {
       await api.wait.get(one[1]);
       if (api.fail.has(one[1])) return json({ detail: "falla simulada" }, 500);
+      if (api.lost.get(one[1]) === "late") return route.abort();
       if (req.method() === "DELETE") api.images = api.images.filter((i) => i.id !== one[1]);
       else api.images.find((i) => i.id === one[1]).hidden = req.postDataJSON().hidden;
       if (api.lost.get(one[1]) === "abort") return route.abort();
@@ -568,8 +569,56 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await page.getByRole("button", { name: "Eliminar imagen" }).click();
     await accept(page, "Eliminar");
     await page.getByText("Falta retirar imágenes de: «vieja»").waitFor();
+    assert.equal(await page.getByText("El cambio sí se había hecho").count(), 0); // «nueva» no se borró
     await page.keyboard.press("Escape");
     await tile(page, "vieja").waitFor({ state: "detached" });
+    await ctx.close();
+  });
+
+  test("en un lote, el rechazo de una pieza no borra la duda de otra", async () => {
+    const { ctx, page, api } = await start(["rechazada", "dudosa"]);
+    for (const name of ["rechazada", "dudosa"]) {
+      await openInStudio(page, name);
+      await typed(page, name, name);
+      await gallery(page);
+    }
+    api.fail.add("g-rechazada");
+    api.lost.set("g-dudosa", "late");
+    await page.getByRole("button", { name: "Seleccionar" }).click();
+    await tile(page, "rechazada").click();
+    await tile(page, "dudosa").click();
+    await page.getByRole("button", { name: "Eliminar (2)" }).click();
+    await accept(page, "Eliminar");
+    await page.getByText("No se pudo eliminar: 2 imágenes").waitFor();
+    await page.waitForFunction(() => Object.keys(localStorage).filter((k) => k.startsWith("noa44-retired")).length === 1);
+    // El servidor la aplica después del primer listado.
+    api.images = api.images.filter((i) => i.id !== "g-dudosa");
+    await studio(page);
+    await saved(page, "dudosa", (p) => p.assets.length === 0);
+    assert.deepEqual(pieces((await disk(page)).find((p) => p.name === "rechazada")), ["g-rechazada"]);
+    await ctx.close();
+  });
+
+  test("un listado que no responde suelta el turno: otra pestaña puede seguir trabajando", async () => {
+    const { ctx, page, api } = await start(["boya", "remo"]);
+    // Los mismos plazos, diez veces más cortos.
+    await ctx.addInitScript(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => timeout(ms / 10);
+    });
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/galeria`);
+    await tile(B, "remo").waitFor();
+    await page.reload();
+    await tile(page, "boya").waitFor();
+    await page.evaluate((key) => localStorage.setItem(key, "?"), `noa44-retired:${USER.id}:g-boya:duda`);
+    api.listWait = new Promise(() => {});
+    const asked = page.waitForRequest((r) => r.method() === "GET" && r.url().includes("/api/chat/images?"));
+    await go(page, "#/creacion-imagenes");
+    await asked;
+    await openInStudio(B, "remo");
+    assert.deepEqual(pieces(await saved(B, "remo", () => true)), ["g-remo"]);
+    assert.equal(await marks(B), 1);
     await ctx.close();
   });
 

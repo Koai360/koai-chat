@@ -710,7 +710,7 @@ export async function* streamMessage(
 // ============================================================
 
 export async function listImages(
-  opts: { limit?: number; before?: string; hidden?: boolean } = {},
+  opts: { limit?: number; before?: string; hidden?: boolean; signal?: AbortSignal } = {},
 ): Promise<{
   items: ChatImage[];
   next_cursor?: string | null;
@@ -719,7 +719,7 @@ export async function listImages(
   if (opts.limit) params.set("limit", String(opts.limit));
   if (opts.before) params.set("before", opts.before);
   if (opts.hidden) params.set("hidden", "true");
-  const res = await apiFetch(`/api/chat/images?${params}`);
+  const res = await apiFetch(`/api/chat/images?${params}`, { signal: opts.signal });
   return res.json();
 }
 

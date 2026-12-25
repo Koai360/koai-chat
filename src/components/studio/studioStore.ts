@@ -479,13 +479,16 @@ export const inTime = <T,>(work: Promise<T>): Promise<T> =>
     new Promise<never>((_, reject) => setTimeout(() => reject(new Error("El almacenamiento no responde.")), STORAGE_TIMEOUT)),
   ]);
 
+/** Quien tiene el turno puede estar esperando el listado del servidor. */
+const TURN_TIMEOUT = 20_000;
+
 /**
  * Retirar piezas y traerlas al lienzo van de a uno entre todas las pestañas: si no, una podría
  * entrar a un proyecto entre que se muestra la lista de afectados y se pide el cambio.
  */
 export function exclusive<T>(ownerKey: string, run: () => Promise<T>): Promise<T> {
   if (!navigator.locks) return run();
-  const signal = AbortSignal.timeout(STORAGE_TIMEOUT); // solo corta la espera del turno
+  const signal = AbortSignal.timeout(TURN_TIMEOUT); // solo corta la espera del turno
   return navigator.locks.request(`noa44-pieces:${ownerKey}`, { signal }, run) as Promise<T>;
 }
 

@@ -13,7 +13,7 @@ interface TopBarProps {
   onModelModeChange: (mode: ModelMode) => void;
   /** Título de la conversación abierta; vacío = chat nuevo. */
   title?: string | null;
-  /** Barra de escritorio: sólo en el chat (las demás páginas traen su encabezado). */
+  /** Estamos en el chat: título en móvil y barra de escritorio (las demás páginas traen su encabezado). */
   desktop: boolean;
   inboxCount: number | null;
   dayOpen: boolean;
@@ -55,10 +55,17 @@ export function TopBar({
         />
 
         <div className="flex-1 min-w-0 flex flex-col items-center">
-          <p className="max-w-full truncate px-2 text-[12px] leading-4 text-[var(--color-text-subtle)]">
-            {title || "Nueva conversación"}
-          </p>
-          <ModelPicker mode={modelMode} onChange={onModelModeChange} />
+          {desktop && (
+            <p className="max-w-full truncate px-2 text-[12px] leading-4 text-[var(--color-text-subtle)]">
+              {title || "Nueva conversación"}
+            </p>
+          )}
+          {/* En el chat la línea de arriba es el título: el rótulo «Noa» del selector sobra. */}
+          <ModelPicker
+            mode={modelMode}
+            onChange={onModelModeChange}
+            className={desktop ? "[&>span>span:first-child]:hidden" : undefined}
+          />
           <ModelModeBridge mode={modelMode} onChange={onModelModeChange} />
         </div>
 

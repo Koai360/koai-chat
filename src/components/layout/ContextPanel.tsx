@@ -52,7 +52,6 @@ export function ContextPanel({ data, images, error, refreshing, onRefresh, onClo
           <h2 className="display text-[18.5px] font-semibold tracking-[-0.02em] leading-tight text-[var(--color-text)]">
             Hoy en KOAI
           </h2>
-          <p className="mt-1 text-[13.5px] text-[var(--color-text-muted)] first-letter:uppercase">{date} · Miami</p>
         </div>
         <div className="flex items-center shrink-0">
           <PanelButton label="Actualizar" onClick={onRefresh} disabled={refreshing}>
@@ -63,6 +62,7 @@ export function ContextPanel({ data, images, error, refreshing, onRefresh, onClo
           </PanelButton>
         </div>
       </div>
+      <p className="shrink-0 -mt-1 px-[17px] text-[13.5px] text-[var(--color-text-muted)] first-letter:uppercase">{date} · Miami</p>
 
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-[17px] pt-5 pb-6 space-y-3">
         {error && (

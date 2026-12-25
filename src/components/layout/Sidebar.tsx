@@ -1156,7 +1156,11 @@ function MovePicker({
   onCancel: () => void;
 }) {
   const first = useRef<HTMLButtonElement>(null);
-  useEffect(() => first.current?.focus(), []);
+  // Al fondo de la lista quedaría cortado: que se vea entero al abrir.
+  useEffect(() => {
+    first.current?.focus({ preventScroll: true });
+    first.current?.parentElement?.scrollIntoView({ block: "nearest" });
+  }, []);
   const option =
     "w-full flex items-center gap-2.5 px-2.5 min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] rounded-md text-left text-[13.5px] text-[var(--color-text)] hover:bg-[var(--color-hi)] transition-colors";
   return (

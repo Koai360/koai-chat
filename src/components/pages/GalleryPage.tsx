@@ -19,9 +19,8 @@ import {
   claimPieces,
   cleanRetiredPieces,
   findAffectedProjects,
-  confirmPieces,
+  markRetiredPieces,
   releasePieces,
-  renewReserve,
   type AffectedProject,
 } from "@/components/studio/studioStore";
 import type { RetiredPieces } from "@/lib/noa44StudioTypes";
@@ -306,20 +305,20 @@ export function GalleryPage({
     const shown = known?.projects ?? [];
     let expected = shown;
     let claimed: RetiredPieces = new Map();
+    let release = () => {};
     const retired: string[] = [];
     /** Marcas cuyo pedido el servidor contestó con un error: ese pedido ya no puede aplicarse después (un 502–504 sí). */
     const answered = new Set<string>();
     // Solo lo que el servidor confirmó sale de la galería y de los lienzos
     const settle = (gone: string[]) => {
       if (leaves) {
-        confirmPieces(ownerKey, claimed, gone);
+        markRetiredPieces(ownerKey, new Map(gone.map((id) => [id, claimed.get(id) ?? []])));
         retired.push(...gone);
       }
       confirmRemoval(owner, from, gone);
     };
     // Cada pieza se confirma apenas responde: puede haber ya otra Galería en pantalla
     const confirmed = (op: (id: string) => Promise<void>) => async (id: string) => {
-      if (leaves) renewReserve(ownerKey, new Map([[id, claimed.get(id) ?? []]]));
       try {
         await op(id);
       } catch (err) {
@@ -331,6 +330,7 @@ export function GalleryPage({
     busyRef.current = leaves ? "claiming" : "sending";
     setInFlight(pendingImages);
     const stop = () => {
+      release();
       busyRef.current = null;
       setInFlight(null);
     };
@@ -339,6 +339,7 @@ export function GalleryPage({
       try {
         const claim = await claimPieces(ownerKey, ids);
         claimed = claim.claimed;
+        release = claim.finish;
         expected = claim.projects;
       } catch (err) {
         console.warn("[Gallery] claim failed", err);

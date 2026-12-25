@@ -50,6 +50,8 @@ async function start(names) {
     lost: new Map(),
     pageSize: 100,
     listFails: false,
+    /** El listado ya está armado pero llega cuando se cumpla. */
+    listWait: null,
     /** Páginas siguientes pedidas. */
     nextPages: 0,
     /** El pedido espera esta promesa antes de aplicarse. */
@@ -83,6 +85,7 @@ async function start(names) {
       if (before) api.nextPages++;
       const rest = before ? items.filter((i) => i.created_at < before) : items;
       const page = rest.slice(0, api.pageSize);
+      await api.listWait;
       return json({ items: page, next_cursor: rest.length > page.length ? page.at(-1).created_at : null });
     }
     if (url.pathname === "/api/chat/private/status") return json({ has_pin: true, hasPin: true, configured: true });
@@ -493,7 +496,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
-  test("un borrado que responde tarde retira también la pieza que volvió a entrar mientras tanto", async () => {
+  test("mientras un borrado no responde la pieza no vuelve a entrar, aunque haya vuelto a General", async () => {
     const { ctx, page, api } = await start(["ficha"]);
     let answer;
     api.wait.set("g-ficha", new Promise((resolve) => (answer = resolve)));
@@ -503,27 +506,51 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     const sent = page.waitForRequest((r) => r.method() === "DELETE");
     await accept(page, "Eliminar");
     await sent;
-    // Con la reserva envejecida, B la ve fuera de General, vuelve y la importa.
-    const age = () =>
-      page.evaluate(() => {
-        for (const k of Object.keys(localStorage))
-          if (k.startsWith("noa44-retired") && localStorage[k] !== "1") localStorage[k] = `?${Date.now() - 6 * 60_000}`;
-      });
-    await age();
+    // Otra pestaña la mueve y la devuelve: con el borrado en curso no entra al lienzo.
     const [image] = api.images;
     image.hidden = true;
     const B = await ctx.newPage();
     await B.goto(`${base}#/creacion-imagenes`);
     await studio(B);
-    await B.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("noa44-retired")));
+    assert.equal(await marks(B), 1);
     image.hidden = false;
     await gallery(B);
-    await openInStudio(B, "ficha");
-    await typed(B, "ficha", "de vuelta");
-    assert.deepEqual(pieces((await disk(B))[0]), ["g-ficha"]);
+    await tile(B, "ficha").click();
+    await info(B);
+    await B.getByRole("button", { name: "Abrir en lienzo" }).click();
+    await B.getByText("o se está moviendo").waitFor();
     answer();
-    await saved(B, "ficha", (p) => p.assets.length === 0);
-    await canvas(B, "ficha").getByRole("button", { name: "ficha, @Imagen 1" }).waitFor({ state: "detached" });
+    await page.getByText("Eliminado: 1 imagen").waitFor();
+    await page.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("noa44-retired")));
+    assert.deepEqual(await disk(B), []);
+    await ctx.close();
+  });
+
+  test("un listado atrasado no retira la pieza que volvió a General y entró después", async () => {
+    const { ctx, page, api } = await start(["dado"]);
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/galeria`);
+    await tile(B, "dado").waitFor();
+    await page.evaluate((key) => localStorage.setItem(key, "?"), `noa44-retired:${USER.id}:g-dado:duda`);
+    let arrive;
+    api.listWait = new Promise((resolve) => (arrive = resolve));
+    const [image] = api.images;
+    image.hidden = true;
+    const asked = page.waitForRequest((r) => r.method() === "GET" && r.url().includes("/api/chat/images?"));
+    await go(page, "#/creacion-imagenes");
+    await asked;
+    await page.waitForTimeout(200);
+    image.hidden = false;
+    await tile(B, "dado").click();
+    await info(B);
+    await B.getByRole("button", { name: "Abrir en lienzo" }).click();
+    await B.waitForTimeout(300);
+    arrive();
+    await canvas(B, "dado").waitFor();
+    await typed(B, "dado", "se queda");
+    await page.waitForTimeout(300);
+    assert.deepEqual(pieces((await disk(B))[0]), ["g-dado"]);
+    await canvas(B, "dado").getByRole("button", { name: "dado, @Imagen 1" }).waitFor();
     await ctx.close();
   });
 
@@ -532,7 +559,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await openInStudio(page, "vieja");
     await typed(page, "vieja", "texto");
     await gallery(page);
-    await page.evaluate((key) => localStorage.setItem(key, `?${Date.now()}`), `noa44-retired:${USER.id}:g-vieja:duda`);
+    await page.evaluate((key) => localStorage.setItem(key, "?"), `noa44-retired:${USER.id}:g-vieja:duda`);
     api.images = api.images.filter((i) => i.id !== "g-vieja");
     api.fail.add("g-nueva");
     await page.evaluate(() => localStorage.setItem("prueba.falla", "cuota"));
@@ -548,7 +575,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
 
   test("una duda vieja no impide usar la pieza, pero se conserva hasta que el servidor la resuelva", async () => {
     const { ctx, page, api } = await start(["cuadro"]);
-    await page.evaluate((key) => localStorage.setItem(key, `?${Date.now() - 6 * 60_000}`), `noa44-retired:${USER.id}:g-cuadro:vieja`);
+    await page.evaluate((key) => localStorage.setItem(key, "?"), `noa44-retired:${USER.id}:g-cuadro:vieja`);
     await openInStudio(page, "cuadro");
     await typed(page, "cuadro", "texto");
     assert.equal(await marks(page), 1);
@@ -587,7 +614,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await gallery(page);
     await page.evaluate(
       ([key, sub]) => {
-        localStorage.setItem(key, `?${Date.now()}`);
+        localStorage.setItem(key, "?");
         localStorage.setItem("noa.token", `x.${btoa(JSON.stringify({ sub }))}.${sub}`);
       },
       [`noa44-retired:${USER.id}:g-marco:duda`, OTHER.id],

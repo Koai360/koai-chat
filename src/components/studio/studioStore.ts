@@ -106,10 +106,11 @@ const mergeRetired = (...lists: RetiredPieces[]): Map<string, string[]> => {
  * Fuera de IndexedDB a propósito: si la base está bloqueada o sin espacio, la marca sobrevive y
  * se reintenta al abrir el lienzo. Una clave por retirada, para que dos pestañas no se pisen.
  *
- * Antes de pedirle el cambio al servidor la marca se RESERVA (`?hora`); confirmarla es acortar ese
- * mismo valor, así que siempre hay lugar. Si la pestaña muere en el medio queda la duda anotada y
- * la resuelve `retiredSync`. */
+ * Antes de pedirle el cambio al servidor la marca se RESERVA; confirmarla es cambiar un carácter,
+ * así que siempre hay lugar. Mientras dura el pedido la pestaña sostiene un Web Lock, que el
+ * navegador suelta si ella muere: ahí queda la duda anotada y la resuelve `retiredSync`. */
 
+const RESERVED = "?";
 const CONFIRMED = "1";
 /** Confirmadas en esta pestaña: valen aunque localStorage deje de responder. */
 const confirmedHere = new Set<string>();
@@ -145,11 +146,15 @@ const pendingRetired = (ownerKey: string): RetiredPieces =>
       .map(({ id, token }) => new Map([[id, [token]]])),
   );
 
-/** Traslados o borrados pedidos cuyo resultado no se conoce, con la hora del pedido. */
-export const reservedPieces = (ownerKey: string) =>
-  readMarks(ownerKey)
-    .filter((m) => m.value.startsWith("?"))
-    .map((m) => ({ ...readKey(m.key), at: Number(m.value.slice(1)) || 0 }));
+const liveLock = (token: string) => `noa44-op:${token}`;
+
+/** Traslados o borrados sin resultado; `live`: la pestaña que los pidió sigue en eso. */
+export async function reservedPieces(ownerKey: string) {
+  const reserved = readMarks(ownerKey).filter((m) => m.value.startsWith(RESERVED));
+  if (!reserved.length) return [];
+  const held = new Set((await navigator.locks?.query())?.held?.map((lock) => lock.name));
+  return reserved.map((m) => readKey(m.key)).map((r) => ({ ...r, live: held.has(liveLock(r.token)) }));
+}
 
 /** Suelta marcas: ya se aplicaron, o el cambio no se hizo. */
 export function releasePieces(ownerKey: string, pieces: RetiredPieces) {
@@ -164,40 +169,13 @@ export function releasePieces(ownerKey: string, pieces: RetiredPieces) {
   });
 }
 
-/**
- * El servidor respondió bien a estos pedidos. Si la reserva ya no está (otra pestaña la dio por
- * hecha), la marca es nueva: la pieza pudo volver a General y al lienzo antes de esta respuesta.
- */
-export function confirmPieces(ownerKey: string, claimed: RetiredPieces, sourceIds: string[]) {
-  const reserved = new Set(reservedPieces(ownerKey).map((r) => r.token));
-  const fresh = (token: string) => (reserved.has(token) ? token : newId("t"));
-  markRetiredPieces(ownerKey, new Map(sourceIds.map((id) => [id, (claimed.get(id) ?? []).map(fresh)])));
-}
-
-/** Suelta una reserva sin tocarla si entretanto alguien la confirmó. */
-export function releaseReserved(ownerKey: string, id: string, token: string) {
-  if (reservedPieces(ownerKey).some((r) => r.token === token)) releasePieces(ownerKey, new Map([[id, [token]]]));
-}
-
 /** No hay dónde anotar la retirada: no se le debe pedir nada al servidor. */
 export class CannotReserveError extends Error {}
 
-const writeReserve = (ownerKey: string, pieces: RetiredPieces) =>
-  eachMark(pieces, (id, token) => localStorage.setItem(markKey(ownerKey, id, token), `?${Date.now()}`));
-
-/** Pone la hora al día justo antes de cada pedido: un lote largo no vence a la mitad. */
-export function renewReserve(ownerKey: string, pieces: RetiredPieces) {
+function reservePieces(ownerKey: string, sourceIds: string[], token: string): RetiredPieces {
+  const pieces: RetiredPieces = new Map(sourceIds.map((id) => [id, [token]]));
   try {
-    writeReserve(ownerKey, pieces);
-  } catch {
-    // Queda la hora anterior.
-  }
-}
-
-function reservePieces(ownerKey: string, sourceIds: string[]): RetiredPieces {
-  const pieces: RetiredPieces = new Map(sourceIds.map((id) => [id, [newId("t")]]));
-  try {
-    writeReserve(ownerKey, pieces);
+    eachMark(pieces, (id) => localStorage.setItem(markKey(ownerKey, id, token), RESERVED));
   } catch {
     releasePieces(ownerKey, pieces);
     throw new CannotReserveError("No hay espacio para anotar la retirada.");
@@ -530,23 +508,38 @@ export function findAffectedProjects(ownerKey: string, sourceIds: string[]): Pro
   );
 }
 
+/** Toma un Web Lock propio y devuelve cómo soltarlo. */
+const hold = (name: string) =>
+  new Promise<() => void>((resolve, reject) => {
+    if (!navigator.locks) resolve(() => {});
+    else navigator.locks.request(name, () => new Promise<void>((free) => resolve(free))).catch(reject);
+  });
+
 /**
  * Justo antes de pedir el traslado o borrado: reserva las marcas y relee qué proyectos usan las
- * piezas. Desde aquí ninguna pestaña puede traerlas al lienzo hasta confirmar o soltar la reserva.
+ * piezas. Desde aquí hasta `finish` ninguna pestaña puede traerlas al lienzo. Llamar a `finish`
+ * cuando ya no quede ningún pedido en curso.
  */
-export function claimPieces(
+export async function claimPieces(
   ownerKey: string,
   sourceIds: string[],
-): Promise<{ claimed: RetiredPieces; projects: AffectedProject[] }> {
-  return exclusive(ownerKey, async () => {
-    const claimed = reservePieces(ownerKey, sourceIds);
-    try {
-      return { claimed, projects: await findAffectedProjects(ownerKey, sourceIds) };
-    } catch (err) {
-      releasePieces(ownerKey, claimed);
-      throw err;
-    }
-  });
+): Promise<{ claimed: RetiredPieces; projects: AffectedProject[]; finish: () => void }> {
+  const token = newId("t");
+  const finish = await hold(liveLock(token));
+  try {
+    return await exclusive(ownerKey, async () => {
+      const claimed = reservePieces(ownerKey, sourceIds, token);
+      try {
+        return { claimed, projects: await findAffectedProjects(ownerKey, sourceIds), finish };
+      } catch (err) {
+        releasePieces(ownerKey, claimed);
+        throw err;
+      }
+    });
+  } catch (err) {
+    finish();
+    throw err;
+  }
 }
 
 /** Marcas de todas las veces que se retiró esta pieza; `null` si este navegador no guarda nada. */

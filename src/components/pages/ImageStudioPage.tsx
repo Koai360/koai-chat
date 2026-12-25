@@ -46,8 +46,19 @@ function placeAsset(
   let project = existing ?? newProject(name, "", zone, now);
   let asset = project.assets.find((a) => a.sourceId === input.id);
   if (!asset) {
-    asset = { id: newId("a"), sourceId: input.id, name, src: input.url, ...size, ...nextSlot(project.assets) };
+    asset = {
+      id: newId("a"),
+      sourceId: input.id,
+      sourceAt: input.listedAt,
+      name,
+      src: input.url,
+      ...size,
+      ...nextSlot(project.assets),
+    };
     project = { ...project, assets: [...project.assets, asset] };
+  } else if ((input.listedAt ?? 0) > (asset.sourceAt ?? 0)) {
+    const placed = { ...asset, sourceAt: input.listedAt };
+    project = { ...project, assets: project.assets.map((a) => (a.id === placed.id ? placed : a)) };
   }
   const assetId = asset.id;
   const current = activeThread(project);
@@ -91,6 +102,8 @@ function Studio({
     slow,
     persistent,
     storageError,
+    cleanupFailed,
+    isRetired,
     addProject,
     updateProject,
     saveNow,
@@ -157,6 +170,12 @@ function Studio({
         onInitialAssetHandled?.(current.id);
         return;
       }
+      // Otra pestaña la movió a privado o la eliminó después de cargar aquella galería.
+      if (!current.hidden && isRetired(current.id, current.listedAt)) {
+        toast.error("Esta imagen ya no está en la galería general. Vuelve a cargar la galería.");
+        onInitialAssetHandled?.(current.id);
+        return;
+      }
       const zone: StudioZone = current.hidden ? "private" : "general";
       const origin = latest.current.projects.find((p) => p.zone === zone && p.assets.some((a) => a.sourceId === current.id));
       const now = Date.now();
@@ -167,7 +186,7 @@ function Studio({
       onInitialAssetHandled?.(initialAsset.id);
     };
     void open();
-  }, [initialAsset, ready, isUnlocked, projects, addProject, updateProject, onInitialAssetHandled]);
+  }, [initialAsset, ready, isUnlocked, projects, addProject, updateProject, isRetired, onInitialAssetHandled]);
 
   const notice = storageError
     ? "No se pudo guardar en este dispositivo (¿sin espacio?). Exporta una copia JSON antes de salir."
@@ -180,6 +199,12 @@ function Studio({
       {slow && (
         <p role="status" className="shrink-0 bg-[var(--color-warning-soft)] px-4 py-1.5 text-[12px] text-[var(--color-warning)]">
           El almacenamiento del navegador no responde. Cierra otras pestañas de NOA o recarga.
+        </p>
+      )}
+      {cleanupFailed && ready && (
+        <p role="status" className="shrink-0 bg-[var(--color-warning-soft)] px-4 py-1.5 text-[12px] text-[var(--color-warning)]">
+          No se pudieron borrar del almacenamiento de este navegador las imágenes que moviste a privado o eliminaste. Ya no se
+          muestran en tus proyectos; recarga la página para reintentarlo.
         </p>
       )}
       {notice && ready && (

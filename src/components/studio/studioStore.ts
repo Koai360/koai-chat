@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   importCharges,
+  isRetired as pieceRetired,
   newId,
+  retireGalleryPieces,
   type ChargeEvent,
+  type RetiredPieces,
   type StudioProject,
   type StudioThread,
 } from "@/lib/noa44StudioTypes";
@@ -19,12 +22,17 @@ import {
  *
  * Cada guardado lleva una marca `rev`. Si en disco hay una marca que esta página no vio
  * (otra pestaña escribió), no se pisa: lo nuestro queda como copia.
+ *
+ * Una pieza que pasa a privada o se elimina en la Galería deja una marca permanente (`retired`)
+ * en la misma base. TODA lectura y escritura de proyectos la aplica dentro de su transacción: un
+ * guardado atrasado o la copia de otra pestaña no puede devolver la pieza.
  */
 
 const PROJECTS = "projects";
 const IMAGES = "images";
 const META = "meta";
 const LEDGER_KEY = "ledger";
+const RETIRED_KEY = "retired";
 const SAVE_DELAY = 400;
 const SLOW_AFTER = 4000;
 const REF = "idb:";
@@ -47,9 +55,31 @@ interface SaveResult {
   source: StudioProject;
 }
 
+/** Proyecto del lienzo con piezas de la galería, para avisar antes de moverlas o borrarlas. */
+export interface AffectedProject {
+  id: string;
+  name: string;
+  /** Ids de galería de las piezas que salen de él. */
+  pieces: string[];
+}
+
+const affected = (before: StudioProject, clean: StudioProject): AffectedProject => {
+  const kept = new Set(clean.assets.map((a) => a.id));
+  return { id: before.id, name: before.name, pieces: before.assets.flatMap((a) => (kept.has(a.id) ? [] : (a.sourceId ?? []))) };
+};
+
+/** Proyectos generales con alguna de las piezas, tomadas del listado que sea. */
+const withPieces = (projects: StudioProject[], sourceIds: string[]) => {
+  const all: RetiredPieces = new Map(sourceIds.map((id) => [id, Infinity]));
+  return projects.map((p) => affected(p, retireGalleryPieces(p, all))).filter((p) => p.pieces.length > 0);
+};
+
 interface Backend {
   persistent: boolean;
-  loadProjects(): Promise<StudioProject[]>;
+  loadProjects(): Promise<{ projects: StudioProject[]; retired: RetiredPieces }>;
+  findProjects(sourceIds: string[]): Promise<AffectedProject[]>;
+  /** Anota las retiradas y limpia los proyectos, todo o nada. Devuelve los que cambiaron. */
+  retire(pieces: RetiredPieces): Promise<AffectedProject[]>;
   /** Si hay choque, la copia se arma con `latest()`: lo más reciente de esta pestaña. */
   saveProject(p: StudioProject, seen: Seen, latest: () => StudioProject): Promise<SaveResult | null>;
   loadLedger(): Promise<ChargeEvent[]>;
@@ -63,15 +93,91 @@ const copyOf = (p: StudioProject): StudioProject => ({
   rev: newId("r"),
 });
 
+const mergeRetired = (...lists: RetiredPieces[]): Map<string, number> => {
+  const merged = new Map<string, number>();
+  for (const list of lists) for (const [id, at] of list) merged.set(id, Math.max(at, merged.get(id) ?? 0));
+  return merged;
+};
+
+/* ------------------------------------------------ retiradas por aplicar
+ * Fuera de IndexedDB a propósito: si la base está bloqueada o sin espacio, la marca sobrevive y
+ * se reintenta al abrir el lienzo. Una clave por pieza, para que dos pestañas no se pisen. De
+ * paso, el evento `storage` avisa a las otras pestañas. */
+
+const retiredPrefix = (ownerKey: string) => `noa44-retired:${encodeURIComponent(ownerKey)}:`;
+/** Respaldo si tampoco se puede escribir en localStorage (dura lo que la pestaña). */
+const unsaved = new Map<string, Map<string, number>>();
+const retireListeners = new Set<(ownerKey: string, pieces: RetiredPieces) => void>();
+
+function pendingRetired(ownerKey: string): RetiredPieces {
+  const pending = new Map(unsaved.get(ownerKey));
+  try {
+    const prefix = retiredPrefix(ownerKey);
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(prefix))
+        pending.set(decodeURIComponent(key.slice(prefix.length)), Number(localStorage.getItem(key)) || 0);
+    }
+  } catch {
+    // Sin localStorage queda el respaldo en memoria.
+  }
+  return pending;
+}
+
+function settleRetired(ownerKey: string, applied: RetiredPieces) {
+  const memory = unsaved.get(ownerKey);
+  for (const [id, at] of applied) {
+    if (memory?.get(id) === at) memory.delete(id);
+    try {
+      const key = retiredPrefix(ownerKey) + encodeURIComponent(id);
+      if (localStorage.getItem(key) === String(at)) localStorage.removeItem(key);
+    } catch {
+      // Repetir una retirada ya aplicada no cambia nada.
+    }
+  }
+}
+
+/**
+ * El servidor confirmó que estas piezas pasaron a privadas o se eliminaron. Sincrónico: desde aquí
+ * ningún lienzo de esta cuenta las muestra ni las vuelve a guardar. Falta `cleanRetiredPieces`.
+ * Devuelve `false` si la marca no sobrevivirá a cerrar la pestaña.
+ */
+export function markRetiredPieces(ownerKey: string, pieces: RetiredPieces): boolean {
+  let durable = true;
+  for (const [id, at] of pieces) {
+    try {
+      localStorage.setItem(retiredPrefix(ownerKey) + encodeURIComponent(id), String(at));
+    } catch {
+      durable = false;
+      const memory = unsaved.get(ownerKey) ?? new Map<string, number>();
+      unsaved.set(ownerKey, memory.set(id, at));
+    }
+  }
+  retireListeners.forEach((listener) => listener(ownerKey, pieces));
+  return durable;
+}
+
 /** Sin IndexedDB: vive lo que viva la pestaña (se conserva al cambiar de página). */
-function memoryBackend(): Backend {
+function memoryBackend(ownerKey: string): Backend {
   const projects = new Map<string, StudioProject>();
+  let retired: RetiredPieces = new Map();
   let ledger: ChargeEvent[] = [];
   return {
     persistent: false,
-    loadProjects: async () => [...projects.values()],
+    loadProjects: async () => ({ projects: [...projects.values()], retired }),
+    findProjects: async (sourceIds) => withPieces([...projects.values()], sourceIds),
+    retire: async (pieces) => {
+      retired = mergeRetired(retired, pieces);
+      const changed: AffectedProject[] = [];
+      for (const p of projects.values()) {
+        const clean = retireGalleryPieces(p, retired);
+        if (clean === p) continue;
+        projects.set(p.id, clean);
+        changed.push(affected(p, clean));
+      }
+      return changed;
+    },
     saveProject: async (p) => {
-      projects.set(p.id, p);
+      projects.set(p.id, retireGalleryPieces(p, mergeRetired(retired, pendingRetired(ownerKey))));
       return null;
     },
     loadLedger: async () => ledger,
@@ -79,7 +185,7 @@ function memoryBackend(): Backend {
   };
 }
 
-function idbBackend(db: IDBDatabase): Backend {
+function idbBackend(db: IDBDatabase, ownerKey: string): Backend {
   const request = <T,>(req: IDBRequest<T>) =>
     new Promise<T>((resolve, reject) => {
       req.onsuccess = () => resolve(req.result);
@@ -90,6 +196,12 @@ function idbBackend(db: IDBDatabase): Backend {
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error ?? new DOMException("No se pudo guardar.", "AbortError"));
     });
+
+  /** Dentro de la transacción en curso: todo lo retirado, aplicado o no. */
+  const readRetired = (tx: IDBTransaction, apply: (retired: Map<string, number>) => void) => {
+    const read = tx.objectStore(META).get(RETIRED_KEY) as IDBRequest<RetiredPieces | undefined>;
+    read.onsuccess = () => apply(mergeRetired(read.result ?? new Map(), pendingRetired(ownerKey)));
+  };
 
   /** Saca las data URL del registro y las deja en su almacén (solo si no están ya). */
   const put = (tx: IDBTransaction, p: StudioProject) => {
@@ -114,10 +226,12 @@ function idbBackend(db: IDBDatabase): Backend {
     persistent: true,
     // Lee proyectos e imágenes y, de paso, borra las imágenes que ya no usa ningún proyecto.
     loadProjects: async () => {
-      const tx = db.transaction([PROJECTS, IMAGES], "readwrite");
+      const tx = db.transaction([PROJECTS, IMAGES, META], "readwrite");
       const finished = done(tx);
       const images = new Map<string, string>();
       let records: StudioProject[] = [];
+      let retired: RetiredPieces = new Map();
+      readRetired(tx, (all) => (retired = all));
       const all = tx.objectStore(PROJECTS).getAll() as IDBRequest<StudioProject[]>;
       all.onsuccess = () => {
         records = all.result;
@@ -135,12 +249,40 @@ function idbBackend(db: IDBDatabase): Backend {
         };
       };
       await finished;
-      return records.map((p) => hydrate(images, p));
+      return { projects: records.map((p) => retireGalleryPieces(hydrate(images, p), retired)), retired };
+    },
+    findProjects: async (sourceIds) =>
+      withPieces((await request(db.transaction(PROJECTS).objectStore(PROJECTS).getAll())) as StudioProject[], sourceIds),
+    // No cambia `rev`: otra pestaña con ese proyecto abierto sigue guardando sin choque, y su
+    // versión pasa por el mismo filtro.
+    retire: async (pieces) => {
+      const tx = db.transaction([PROJECTS, IMAGES, META], "readwrite");
+      const finished = done(tx);
+      const changed: AffectedProject[] = [];
+      readRetired(tx, (known) => {
+        const retired = mergeRetired(known, pieces);
+        tx.objectStore(META).put(retired, RETIRED_KEY);
+        const all = tx.objectStore(PROJECTS).getAll() as IDBRequest<StudioProject[]>;
+        all.onsuccess = () => {
+          for (const p of all.result) {
+            const clean = retireGalleryPieces(p, retired);
+            if (clean === p) continue;
+            changed.push(affected(p, clean));
+            tx.objectStore(PROJECTS).put(clean);
+            const kept = new Set(clean.assets.map((a) => a.id));
+            for (const a of p.assets) if (!kept.has(a.id)) tx.objectStore(IMAGES).delete(a.id);
+          }
+        };
+      });
+      await finished;
+      return changed;
     },
     saveProject: async (p, seen, latest) => {
-      const tx = db.transaction([PROJECTS, IMAGES], "readwrite");
+      const tx = db.transaction([PROJECTS, IMAGES, META], "readwrite");
       const finished = done(tx);
       let clash: SaveResult | null = null;
+      let retired: RetiredPieces = new Map();
+      readRetired(tx, (all) => (retired = all));
       const read = tx.objectStore(PROJECTS).get(p.id) as IDBRequest<StudioProject | undefined>;
       read.onsuccess = () => {
         const disk = read.result;
@@ -148,13 +290,13 @@ function idbBackend(db: IDBDatabase): Backend {
           const source = latest();
           const copy = copyOf(source);
           remember(seen, copy);
-          put(tx, copy);
-          clash = { disk, copy, source };
+          put(tx, retireGalleryPieces(copy, retired));
+          clash = { disk: retireGalleryPieces(disk, retired), copy, source };
           return;
         }
         const next = { ...p, rev: newId("r") };
         remember(seen, next);
-        put(tx, next);
+        put(tx, retireGalleryPieces(next, retired));
       };
       await finished;
       // TypeScript no ve la asignación dentro del callback.
@@ -211,7 +353,7 @@ function openBackend(ownerKey: string): Promise<Backend> {
   const backend = new Promise<Backend>((resolve, reject) => {
     const unavailable = (err: unknown) => {
       if (withDisk.has(ownerKey)) reject(err);
-      else resolve(memoryBackend());
+      else resolve(memoryBackend(ownerKey));
     };
     try {
       const open = indexedDB.open(`noa44-studio:${ownerKey}`, 1);
@@ -229,7 +371,7 @@ function openBackend(ownerKey: string): Promise<Backend> {
           backends.delete(ownerKey);
         };
         withDisk.add(ownerKey);
-        resolve(idbBackend(db));
+        resolve(idbBackend(db, ownerKey));
       };
       open.onerror = () => unavailable(open.error);
     } catch (err) {
@@ -265,6 +407,46 @@ async function settled(ownerKey: string) {
   while (pending?.size) await Promise.all(pending);
 }
 
+/** Con la base bloqueada `open` puede no responder nunca. */
+const STORAGE_TIMEOUT = 5000;
+const inTime = <T,>(work: Promise<T>): Promise<T> =>
+  Promise.race([
+    work,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("El almacenamiento no responde.")), STORAGE_TIMEOUT)),
+  ]);
+
+/** Si la base existe pero no abrió, la memoria de respaldo no dice nada de lo guardado en disco. */
+const speaksForDisk = (b: Backend) => b.persistent || typeof indexedDB === "undefined";
+
+/** Proyectos que usan estas piezas de la galería. Falla si no se pudo comprobar. */
+export function findAffectedProjects(ownerKey: string, sourceIds: string[]): Promise<AffectedProject[]> {
+  return inTime(
+    settled(ownerKey).then(() =>
+      withBackend(ownerKey, async (b) => {
+        if (!speaksForDisk(b)) throw new Error("No se pudo abrir el almacenamiento.");
+        return b.findProjects(sourceIds);
+      }),
+    ),
+  );
+}
+
+async function applyRetired(ownerKey: string): Promise<AffectedProject[]> {
+  const pending = pendingRetired(ownerKey);
+  if (!pending.size) return [];
+  return withBackend(ownerKey, async (b) => {
+    const changed = await b.retire(pending);
+    if (!speaksForDisk(b)) throw new Error("No se pudo abrir el almacenamiento.");
+    settleRetired(ownerKey, pending);
+    return changed;
+  });
+}
+
+/**
+ * Limpia de los proyectos guardados lo anotado con `markRetiredPieces` y devuelve los que
+ * cambiaron. Si falla, las marcas quedan y se reintenta al abrir el lienzo.
+ */
+export const cleanRetiredPieces = (ownerKey: string) => inTime(applyRetired(ownerKey));
+
 /** Montar con `key={ownerKey}`: el estado no se comparte entre cuentas. */
 export function useStudioData(ownerKey: string, onConflict: (originalId: string, copy: StudioProject) => void) {
   const [projects, setProjects] = useState<StudioProject[]>([]);
@@ -273,6 +455,8 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
   const [slow, setSlow] = useState(false);
   const [persistent, setPersistent] = useState(true);
   const [storageError, setStorageError] = useState(false);
+  /** Hay piezas retiradas que siguen en el disco: no se muestran, pero falta limpiarlas. */
+  const [cleanupFailed, setCleanupFailed] = useState(false);
   /** La versión más reciente, al día en el acto y viva aunque la página ya no esté. */
   const projectsRef = useRef<StudioProject[]>([]);
   const readyRef = useRef(false);
@@ -282,6 +466,7 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
   const queueRef = useRef(new Map<string, Promise<SaveOutcome>>());
   const clashesRef = useRef(new Map<string, number>());
   const seenRef = useRef<Seen>(new Map());
+  const retiredRef = useRef<RetiredPieces>(new Map());
   const onConflictRef = useRef(onConflict);
   useEffect(() => {
     onConflictRef.current = onConflict;
@@ -294,6 +479,36 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
     projectsRef.current = next;
     setProjects(next);
   }, []);
+
+  /** Saca de la pantalla lo retirado. El disco lo limpia quien retira, o el próximo guardado. */
+  const dropRetired = useCallback(
+    (pieces: RetiredPieces) => {
+      retiredRef.current = mergeRetired(retiredRef.current, pieces);
+      mutate((prev) => {
+        const next = prev.map((p) => retireGalleryPieces(p, retiredRef.current));
+        return next.some((p, i) => p !== prev[i]) ? next : prev;
+      });
+    },
+    [mutate],
+  );
+
+  // Antes que la carga: una retirada que llegue mientras se lee no se pierde.
+  useEffect(() => {
+    const prefix = retiredPrefix(ownerKey);
+    const onRetire = (who: string, pieces: RetiredPieces) => {
+      if (who === ownerKey) dropRetired(pieces);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key?.startsWith(prefix) && e.newValue)
+        dropRetired(new Map([[decodeURIComponent(e.key.slice(prefix.length)), Number(e.newValue) || 0]]));
+    };
+    retireListeners.add(onRetire);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      retireListeners.delete(onRetire);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [ownerKey, dropRetired]);
 
   const save = useCallback(
     function save(p: StudioProject): Promise<SaveOutcome> {
@@ -366,7 +581,12 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
   /** Relee el disco: trae lo de otras pestañas sin tocar lo que aquí está sin guardar. */
   const reload = useCallback(async () => {
     await settled(ownerKey);
-    const [persisted, loaded, events] = await withBackend(ownerKey, async (b) => [
+    // Limpieza que quedó pendiente. Si vuelve a fallar se avisa, y la lectura filtra igual.
+    await applyRetired(ownerKey).then(
+      () => setCleanupFailed(false),
+      () => setCleanupFailed(true),
+    );
+    const [persisted, { projects: loaded, retired }, events] = await withBackend(ownerKey, async (b) => [
       b.persistent,
       await b.loadProjects(),
       await b.loadLedger(),
@@ -385,7 +605,9 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
       for (const p of fresh) next.set(p.id, p);
       return fresh.length ? [...next.values()] : prev;
     });
-  }, [ownerKey, mutate]);
+    // También sobre lo que ya estaba en pantalla o llegó mientras se leía.
+    dropRetired(retired);
+  }, [ownerKey, mutate, dropRetired]);
 
   useEffect(() => {
     let alive = true;
@@ -458,6 +680,13 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
     );
   }, [mutate]);
 
+  /** ¿Pasó a privada o se eliminó después del listado de donde salió? */
+  const isRetired = useCallback(
+    (sourceId: string, listedAt?: number) =>
+      pieceRetired(mergeRetired(retiredRef.current, pendingRetired(ownerKey)), sourceId, listedAt),
+    [ownerKey],
+  );
+
   const purgePrivate = useCallback(() => {
     mutate((prev) => (prev.some((p) => p.zone === "private") ? prev.filter((p) => p.zone !== "private") : prev));
   }, [mutate]);
@@ -478,6 +707,8 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
     slow: slow && !ready,
     persistent,
     storageError,
+    cleanupFailed,
+    isRetired,
     addProject,
     settleRequest,
     updateProject,

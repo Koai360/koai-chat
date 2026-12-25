@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { ApiError } from "@/lib/api";
+import { AffectedProjects, type ProjectLookup } from "./AffectedProjects";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { imagesLabel, projectNames } from "./imageMeta";
+import { imagesLabel } from "./imageMeta";
 import type { GalleryImage } from "./types";
 
 interface MoveConfirmModalProps {
   images: GalleryImage[];
+  projects: ProjectLookup;
   toPrivate: boolean;
   /** Falta configurar el PIN: no se puede mover a privado */
   needsSetup: boolean;
@@ -22,6 +24,7 @@ interface MoveConfirmModalProps {
 
 export function MoveConfirmModal({
   images,
+  projects,
   toPrivate,
   needsSetup,
   verify,
@@ -34,7 +37,6 @@ export function MoveConfirmModal({
   const [checking, setChecking] = useState(false);
   const [verified, setVerified] = useState(false);
   const askPin = !!verify && !verified;
-  const projects = [...new Set(images.flatMap(projectNames))];
 
   const confirm = async () => {
     if (!askPin) return onConfirm();
@@ -65,7 +67,7 @@ export function MoveConfirmModal({
       confirmLabel={askPin ? "Verificar PIN" : "Mover"}
       busyLabel={checking ? "Verificando…" : "Moviendo…"}
       busy={busy || checking}
-      confirmDisabled={needsSetup || (askPin && !pin)}
+      confirmDisabled={needsSetup || (askPin ? !pin : projects === null)}
       onConfirm={confirm}
     >
       {needsSetup ? (
@@ -73,9 +75,7 @@ export function MoveConfirmModal({
       ) : (
         <>
           {!toPrivate && <p>En la galería general se ven sin PIN.</p>}
-          {projects.length > 0 && (
-            <p className="text-amber-300">Proyectos afectados: {projects.join(", ")}.</p>
-          )}
+          {toPrivate && <AffectedProjects images={images} lookup={projects} />}
         </>
       )}
       {!needsSetup && askPin && (

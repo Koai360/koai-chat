@@ -289,7 +289,17 @@ export function StudioWorkspace({
             points={thread.points}
             markMode={markMode}
             onToggle={toggle}
-            onRestoreSelection={(selection) => editThread((t) => ({ ...t, selection }))}
+            // Una pieza retirada entre los dos toques no vuelve como referencia.
+            onRestoreSelection={(selection) =>
+              update(
+                (p) =>
+                  updateThread(p, thread.id, (t) => ({
+                    ...t,
+                    selection: selection.filter((id) => p.assets.some((a) => a.id === id)),
+                  })),
+                { touch: false },
+              )
+            }
             onAddPoint={mark}
             onEditPoint={(n) => setPanel({ point: n })}
             onToggleMarkMode={() => setMarkMode((v) => !v)}

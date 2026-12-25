@@ -74,6 +74,8 @@ export interface StudioAsset {
   y: number;
   /** Id en la galería cuando la pieza viene de allí. */
   sourceId?: string;
+  /** Cuándo se pidió el listado general que la mostraba (ver `retireGalleryPieces`). */
+  sourceAt?: number;
 }
 
 export interface StudioPoint {
@@ -155,6 +157,8 @@ export interface InitialAsset {
   height?: number | null;
   /** Obligatorio: una pieza privada que entre como general acabaría escrita en disco. */
   hidden: boolean;
+  /** Cuándo se pidió el listado de donde salió. */
+  listedAt?: number;
 }
 
 export const newId = (prefix: string): string =>
@@ -291,6 +295,81 @@ export function removeAsset(p: StudioProject, assetId: string): StudioProject {
       delete roles[assetId];
       return { ...removeReference(t, assetId), direction: { ...t.direction, roles } };
     }),
+  };
+}
+
+/* ------------------------------------- piezas que salieron de la galería */
+
+/** Id de galería → momento en que el servidor confirmó que pasó a privada o se eliminó. */
+export type RetiredPieces = ReadonlyMap<string, number>;
+
+/**
+ * ¿La retirada alcanza a esta pieza? Una tomada de un listado POSTERIOR (volvió a la galería
+ * general) es otra vez legítima; una copia vieja de cualquier pestaña, no.
+ */
+export const isRetired = (retired: RetiredPieces, sourceId: string | undefined, listedAt = 0): boolean =>
+  sourceId !== undefined && listedAt <= (retired.get(sourceId) ?? -1);
+
+const REMOVED_REF = "[imagen retirada]";
+
+/** Saca del plan ya enviado las referencias, los puntos y el nombre de las piezas retiradas. */
+function scrubPlan(plan: StudioPlan, gone: ReadonlySet<string>): StudioPlan {
+  if (![...plan.refs, ...plan.points].some((x) => gone.has(x.id))) return plan;
+  let { instructions } = plan;
+  for (const r of plan.refs) {
+    if (!gone.has(r.id)) continue;
+    const label = `${r.tag} · ${r.role} · `;
+    // Después del texto del usuario, que no se toca aunque diga lo mismo.
+    const at = instructions.indexOf(label + r.name, plan.source.length);
+    if (at >= 0)
+      instructions = instructions.slice(0, at) + label + REMOVED_REF + instructions.slice(at + label.length + r.name.length);
+  }
+  return {
+    ...plan,
+    refs: plan.refs.filter((r) => !gone.has(r.id)),
+    points: plan.points.filter((p) => !gone.has(p.id)),
+    instructions,
+  };
+}
+
+/** Al quitar referencias cambian los números: lo aún sin enviar sigue nombrando a las mismas imágenes. */
+function renumberMentions(t: StudioThread, before: string[], gone: ReadonlySet<string>): StudioThread {
+  const after = before.filter((id) => !gone.has(id));
+  const fix = (text: string) =>
+    text.replace(/@imagen\s*(\d+)/gi, (mention, n: string) => {
+      const id = before[Number(n) - 1];
+      if (!id) return mention;
+      if (gone.has(id)) return REMOVED_REF;
+      const next = after.indexOf(id) + 1;
+      return next === Number(n) ? mention : `@Imagen ${next}`;
+    });
+  return {
+    ...t,
+    draft: fix(t.draft),
+    points: t.points.map((p) => ({ ...p, note: fix(p.note) })),
+    direction: { ...t.direction, keep: fix(t.direction.keep) },
+  };
+}
+
+/**
+ * Retira de un proyecto general las piezas que pasaron a privadas o se eliminaron, con sus
+ * referencias, puntos y roles. Quedan el proyecto, las otras piezas y los mensajes. La portada es
+ * la última pieza, así que se recalcula sola. Sin cambios devuelve el MISMO objeto.
+ */
+export function retireGalleryPieces(p: StudioProject, retired: RetiredPieces): StudioProject {
+  // Un proyecto privado nunca se escribe y se descarta al salir: puede tener piezas privadas.
+  if (p.zone === "private" || !retired.size) return p;
+  const gone = new Set(p.assets.filter((a) => isRetired(retired, a.sourceId, a.sourceAt)).map((a) => a.id));
+  if (!gone.size) return p;
+  const known = new Set(p.assets.map((a) => a.id));
+  const order = new Map(p.threads.map((t) => [t.id, t.selection.filter((id) => known.has(id))]));
+  const cleaned = [...gone].reduce(removeAsset, p);
+  return {
+    ...cleaned,
+    threads: cleaned.threads.map((t) => ({
+      ...renumberMentions(t, order.get(t.id) ?? [], gone),
+      messages: t.messages.map((m) => (m.plan ? { ...m, plan: scrubPlan(m.plan, gone) } : m)),
+    })),
   };
 }
 

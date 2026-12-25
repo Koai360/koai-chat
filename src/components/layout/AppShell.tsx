@@ -153,6 +153,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
       width: image.width,
       height: image.height,
       hidden: image.hidden === true,
+      listedAt: image.listedAt,
     });
     navigate({ kind: "creacion-imagenes" });
   }, []);
@@ -277,7 +278,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
             )}
             {route.kind === "galeria" && (
               <Suspense fallback={<PageFallback />}>
-                <GalleryPage onOpenInStudio={openInStudio} />
+                <GalleryPage ownerKey={user.id} onOpenInStudio={openInStudio} />
               </Suspense>
             )}
             {route.kind === "creacion-imagenes" && (

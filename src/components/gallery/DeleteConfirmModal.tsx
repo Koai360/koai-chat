@@ -1,18 +1,18 @@
+import { AffectedProjects, type ProjectLookup } from "./AffectedProjects";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { imagesLabel, projectNames } from "./imageMeta";
+import { imagesLabel } from "./imageMeta";
 import type { GalleryImage } from "./types";
 
 interface DeleteConfirmModalProps {
   images: GalleryImage[];
+  projects: ProjectLookup;
   busy: boolean;
   overViewer: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
-export function DeleteConfirmModal({ images, ...props }: DeleteConfirmModalProps) {
-  const affected = images.filter((image) => projectNames(image).length > 0);
-  const projects = [...new Set(affected.flatMap(projectNames))];
+export function DeleteConfirmModal({ images, projects, ...props }: DeleteConfirmModalProps) {
   return (
     <ConfirmDialog
       {...props}
@@ -21,14 +21,10 @@ export function DeleteConfirmModal({ images, ...props }: DeleteConfirmModalProps
       confirmLabel="Eliminar"
       busyLabel="Eliminando…"
       danger
+      confirmDisabled={projects === null}
     >
       <p>El borrado es definitivo.</p>
-      {projects.length > 0 && (
-        <p className="text-amber-300">
-          {affected.length === 1 ? "1 pieza pertenece" : `${affected.length} piezas pertenecen`} a un
-          lienzo. Proyectos afectados: {projects.join(", ")}.
-        </p>
-      )}
+      <AffectedProjects images={images} lookup={projects} />
     </ConfirmDialog>
   );
 }

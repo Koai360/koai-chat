@@ -9,6 +9,13 @@ const merge = (prev: GalleryImage[], next: GalleryImage[]) => {
   return [...prev, ...next.filter((i) => !known.has(i.id))];
 };
 
+/** El momento es el del PEDIDO: lo que cambió después no está reflejado en la respuesta. */
+const listGallery = async (opts: Parameters<typeof listImages>[0]) => {
+  const listedAt = Date.now();
+  const page = await listImages(opts);
+  return { ...page, items: page.items.map((i): GalleryImage => ({ ...i, listedAt })) };
+};
+
 /**
  * Carga paginada de la galería. Cada cambio de vista abre una generación nueva:
  * una respuesta vieja (o privada, tras bloquear) nunca entra en la vista actual.
@@ -60,7 +67,7 @@ export function useGalleryImages(view: GalleryView) {
       let ok = false;
       const since = loadMark();
       try {
-        const page = await listImages({ limit, before, hidden: view === "private" });
+        const page = await listGallery({ limit, before, hidden: view === "private" });
         if (gen !== generation.current) return false;
         cursorRef.current = page.next_cursor || null;
         setState((s) => ({
@@ -115,7 +122,7 @@ export function useGalleryImages(view: GalleryView) {
       setLoadingAll(false);
       setState({ view, items, cursor, loading: false, loadError, pageError: false });
     };
-    listImages({ limit: 24, hidden: view === "private" }).then(
+    listGallery({ limit: 24, hidden: view === "private" }).then(
       (page) => settle(page.items, page.next_cursor || null, false),
       (err) => {
         console.warn("[Gallery] load failed", err);
@@ -147,7 +154,7 @@ export function useGalleryImages(view: GalleryView) {
         const gen = generation.current;
         const since = loadMark();
         try {
-          const page = await listImages({ limit: 24 });
+          const page = await listGallery({ limit: 24 });
           if (gen !== generation.current) return;
           const items = present("all", page.items, since);
           refreshed.current = { gen, since, items, cursor: page.next_cursor || null };

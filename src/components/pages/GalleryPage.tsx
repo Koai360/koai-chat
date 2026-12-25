@@ -13,6 +13,13 @@ import { MoveConfirmModal } from "@/components/gallery/MoveConfirmModal";
 import { filterImages, imagesLabel, ratingOf } from "@/components/gallery/imageMeta";
 import { confirmRemoval, currentOwner, type GalleryView } from "@/components/gallery/removals";
 import { useGalleryImages } from "@/components/gallery/useGalleryImages";
+import type { ProjectLookup } from "@/components/gallery/AffectedProjects";
+import {
+  cleanRetiredPieces,
+  findAffectedProjects,
+  markRetiredPieces,
+  type AffectedProject,
+} from "@/components/studio/studioStore";
 import type {
   GalleryFilter,
   GalleryImage,
@@ -57,11 +64,15 @@ interface PendingAction {
   fromViewer?: boolean;
 }
 
+const quoted = (projects: AffectedProject[]) =>
+  [...new Set(projects.map((p) => `«${p.name}»`))].join(", ");
+
 export function GalleryPage({
+  ownerKey,
   onOpenInStudio,
   onMoveToPrivate,
   onMoveToGeneral,
-}: GalleryIntegrationProps = {}) {
+}: GalleryIntegrationProps) {
   const { hasPin, isUnlocked } = usePrivateMode();
   const [chosenView, setView] = useState<GalleryView>("all");
   // Bloquear saca la vista privada en el mismo render, sin esperar un efecto
@@ -196,6 +207,48 @@ export function GalleryPage({
   const toPrivate = view === "all";
   const customMove = toPrivate ? onMoveToPrivate : onMoveToGeneral;
 
+  // Antes de confirmar: qué lienzos de esta cuenta pierden las piezas elegidas
+  const leaving = pending && (pending.kind === "delete" || toPrivate) ? pending : null;
+  const [checked, setChecked] = useState<{ action: PendingAction; projects: AffectedProject[] | null } | null>(null);
+  useEffect(() => {
+    if (!leaving) return;
+    let alive = true;
+    const settle = (projects: AffectedProject[] | null) => {
+      if (alive) setChecked({ action: leaving, projects });
+    };
+    findAffectedProjects(ownerKey, leaving.ids).then(settle, (err) => {
+      console.warn("[Gallery] studio lookup failed", err);
+      settle(null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [leaving, ownerKey]);
+  const known = checked && checked.action === pending ? checked : null;
+  const lookup: ProjectLookup = known ? (known.projects?.map((p) => p.name) ?? "unknown") : null;
+
+  /** Saca de los lienzos lo que el servidor ya confirmó. Un fallo se avisa y queda para reintentar. */
+  const cleanStudio = async (ids: string[], expected: AffectedProject[] | null, durable: boolean) => {
+    try {
+      const cleaned = await cleanRetiredPieces(ownerKey);
+      if (cleaned.length) toast.info(`Lienzos actualizados: ${quoted(cleaned)}`);
+    } catch (err) {
+      console.warn("[Gallery] studio cleanup failed", err);
+      const left = expected?.filter((p) => p.pieces.some((id) => ids.includes(id)));
+      // Se sabía que ningún lienzo las usaba: no quedó nada por limpiar
+      if (left && !left.length) return;
+      toast.error(
+        left ? `Falta retirar imágenes de: ${quoted(left)}` : "No se pudo comprobar si algún lienzo usaba las imágenes",
+        {
+          duration: 15_000,
+          description: durable
+            ? "No se van a mostrar ahí. La limpieza se reintenta al abrir Creación de imágenes."
+            : "Abrí Creación de imágenes antes de cerrar NOA para reintentar la limpieza.",
+        },
+      );
+    }
+  };
+
   const finish = (action: PendingAction, from: GalleryView, done: string[]) => {
     setPending((current) => (current === action ? null : current));
     const failed = action.ids.filter((id) => !done.includes(id));
@@ -213,10 +266,25 @@ export function GalleryPage({
     const from = view;
     const owner = currentOwner();
     const ids = pendingImages.map((i) => i.id);
+    const leaves = action.kind === "delete" || toPrivate;
+    const expected = known?.projects ?? null;
+    const listedAt = new Map(pendingImages.map((i) => [i.id, i.listedAt ?? 0]));
+    const retired: string[] = [];
+    let durable = true;
+    // Solo lo que el servidor confirmó sale de la galería y de los lienzos
+    const settle = (gone: string[]) => {
+      if (leaves) {
+        // Nunca anterior al listado, aunque el reloj se haya atrasado
+        const pieces = new Map(gone.map((id) => [id, Math.max(Date.now(), listedAt.get(id) ?? 0)]));
+        durable = markRetiredPieces(ownerKey, pieces) && durable;
+        retired.push(...gone);
+      }
+      confirmRemoval(owner, from, gone);
+    };
     // Cada pieza se confirma apenas responde: puede haber ya otra Galería en pantalla
     const confirmed = (op: (id: string) => Promise<void>) => async (id: string) => {
       await op(id);
-      confirmRemoval(owner, from, [id]);
+      settle([id]);
     };
     busyRef.current = true;
     setInFlight(pendingImages);
@@ -230,7 +298,7 @@ export function GalleryPage({
         let done: string[];
         if (customMove) {
           done = await customMove(pendingImages);
-          confirmRemoval(owner, from, done);
+          settle(done);
         } else {
           done = await runInBatches(
             ids,
@@ -270,6 +338,7 @@ export function GalleryPage({
     }
     busyRef.current = false;
     setInFlight(null);
+    if (retired.length) await cleanStudio(retired, expected, durable);
   };
 
   const cancelPending = () => {
@@ -278,6 +347,7 @@ export function GalleryPage({
 
   const dialogProps = {
     images: pendingImages,
+    projects: lookup,
     busy: !!inFlight,
     overViewer: !!pending?.fromViewer,
     onConfirm: () => void runPending(),

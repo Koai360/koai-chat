@@ -147,8 +147,8 @@ const disk = (page, owner = USER.id) =>
   );
 async function saved(page, name, check) {
   for (let i = 0; i < 60; i++) {
-    const p = (await disk(page)).find((x) => x.name === name);
-    if (p && check(p)) return p;
+    const p = (await disk(page)).find((x) => x.name === name && check(x));
+    if (p) return p;
     await page.waitForTimeout(100);
   }
   assert.fail(`«${name}» no llegó al disco como se esperaba`);
@@ -264,7 +264,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     // Sigue sin espacio: se abre, avisa y no la muestra.
     await page.reload();
     await studio(page);
-    await page.getByText("No se pudieron borrar del almacenamiento").waitFor();
+    await page.getByText("Falta borrar de este navegador").filter({ hasText: "«vela»" }).waitFor();
     assert.equal(await page.getByTitle("vela").locator("img").count(), 0);
 
     await page.evaluate(() => localStorage.removeItem("prueba.falla"));
@@ -273,7 +273,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await page.getByTitle("vela").waitFor();
     const p = await saved(page, "vela", (x) => x.assets.length === 0);
     assert.equal(p.threads[0].draft, "texto de vela");
-    assert.equal(await page.getByText("No se pudieron borrar del almacenamiento").count(), 0);
+    assert.equal(await page.getByText("Falta borrar de este navegador").count(), 0);
     assert.equal(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("noa44-retired")).length), 0);
     await ctx.close();
   });
@@ -401,6 +401,49 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await openInStudio(B, "planta");
     await typed(B, "planta", "otra vez");
     assert.deepEqual(pieces((await disk(B))[0]), ["g-planta"]);
+    await ctx.close();
+  });
+
+  test("de privada a general con los botones: visor y lote, y la pieza se puede volver a abrir", async () => {
+    const { ctx, page, api } = await start(["silla", "banco"]);
+    await openInStudio(page, "silla");
+    await typed(page, "silla", "texto de silla");
+    await gallery(page);
+    await page.getByRole("button", { name: "Seleccionar" }).click();
+    await tile(page, "silla").click();
+    await tile(page, "banco").click();
+    await page.getByRole("button", { name: "Mover a privado" }).click();
+    await confirm(page).getByText("Proyectos afectados: «silla»").waitFor();
+    await givePin(page);
+    await accept(page, "Mover");
+    await page.getByText("Lienzos actualizados: «silla»").waitFor();
+
+    await go(page, "#/config/privacidad");
+    await page.getByRole("button", { name: "Desbloquear" }).click();
+    for (const [i, digit] of [...PIN].entries()) await page.locator("input[maxlength='1']").nth(i).fill(digit);
+    await page.getByText("Desbloqueada", { exact: true }).first().waitFor();
+    await gallery(page);
+    await page.getByRole("button", { name: "Privada", exact: true }).click();
+    await tile(page, "silla").click();
+    await page.getByRole("button", { name: "Mover a general" }).click();
+    await accept(page, "Mover");
+    await page.getByText("Movido a la galería general: 1 imagen").waitFor();
+    await tile(page, "silla").waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Seleccionar" }).click();
+    await tile(page, "banco").click();
+    await page.getByRole("button", { name: "Mover a la galería general" }).click();
+    await accept(page, "Mover");
+    await tile(page, "banco").waitFor({ state: "detached" });
+    assert.ok(api.images.every((i) => !i.hidden));
+
+    await page.getByRole("button", { name: "General", exact: true }).click();
+    // No reconstruye el lienzo anterior: abre uno nuevo y ese sí queda guardado.
+    await openInStudio(page, "silla");
+    await typed(page, "silla", "de vuelta");
+    assert.deepEqual((await disk(page)).map((p) => [p.threads[0].draft, pieces(p)]).sort(), [
+      ["de vuelta", ["g-silla"]],
+      ["texto de silla", []],
+    ]);
     await ctx.close();
   });
 

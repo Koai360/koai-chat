@@ -61,11 +61,19 @@ export interface AffectedProject {
   name: string;
   /** Ids de galería de las piezas que salen de él. */
   pieces: string[];
+  /** El listado más nuevo de donde salió alguna. */
+  listedAt: number;
 }
 
 const affected = (before: StudioProject, clean: StudioProject): AffectedProject => {
   const kept = new Set(clean.assets.map((a) => a.id));
-  return { id: before.id, name: before.name, pieces: before.assets.flatMap((a) => (kept.has(a.id) ? [] : (a.sourceId ?? []))) };
+  const gone = before.assets.filter((a) => !kept.has(a.id));
+  return {
+    id: before.id,
+    name: before.name,
+    pieces: gone.flatMap((a) => a.sourceId ?? []),
+    listedAt: Math.max(0, ...gone.map((a) => a.sourceAt ?? 0)),
+  };
 };
 
 /** Proyectos generales con alguna de las piezas, tomadas del listado que sea. */
@@ -76,7 +84,8 @@ const withPieces = (projects: StudioProject[], sourceIds: string[]) => {
 
 interface Backend {
   persistent: boolean;
-  loadProjects(): Promise<{ projects: StudioProject[]; retired: RetiredPieces }>;
+  /** `uncleaned`: proyectos que en el disco todavía tienen piezas retiradas. */
+  loadProjects(): Promise<{ projects: StudioProject[]; retired: RetiredPieces; uncleaned: string[] }>;
   findProjects(sourceIds: string[]): Promise<AffectedProject[]>;
   /** Anota las retiradas y limpia los proyectos, todo o nada. Devuelve los que cambiaron. */
   retire(pieces: RetiredPieces): Promise<AffectedProject[]>;
@@ -163,7 +172,7 @@ function memoryBackend(ownerKey: string): Backend {
   let ledger: ChargeEvent[] = [];
   return {
     persistent: false,
-    loadProjects: async () => ({ projects: [...projects.values()], retired }),
+    loadProjects: async () => ({ projects: [...projects.values()], retired, uncleaned: [] }),
     findProjects: async (sourceIds) => withPieces([...projects.values()], sourceIds),
     retire: async (pieces) => {
       retired = mergeRetired(retired, pieces);
@@ -249,7 +258,12 @@ function idbBackend(db: IDBDatabase, ownerKey: string): Backend {
         };
       };
       await finished;
-      return { projects: records.map((p) => retireGalleryPieces(hydrate(images, p), retired)), retired };
+      const clean = records.map((p) => retireGalleryPieces(p, retired));
+      return {
+        projects: clean.map((p) => hydrate(images, p)),
+        retired,
+        uncleaned: records.filter((p, i) => p !== clean[i]).map((p) => p.name),
+      };
     },
     findProjects: async (sourceIds) =>
       withPieces((await request(db.transaction(PROJECTS).objectStore(PROJECTS).getAll())) as StudioProject[], sourceIds),
@@ -455,8 +469,8 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
   const [slow, setSlow] = useState(false);
   const [persistent, setPersistent] = useState(true);
   const [storageError, setStorageError] = useState(false);
-  /** Hay piezas retiradas que siguen en el disco: no se muestran, pero falta limpiarlas. */
-  const [cleanupFailed, setCleanupFailed] = useState(false);
+  /** Proyectos con piezas retiradas que siguen en el disco: no se muestran, pero falta limpiarlas. */
+  const [uncleaned, setUncleaned] = useState<string[]>([]);
   /** La versión más reciente, al día en el acto y viva aunque la página ya no esté. */
   const projectsRef = useRef<StudioProject[]>([]);
   const readyRef = useRef(false);
@@ -581,17 +595,15 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
   /** Relee el disco: trae lo de otras pestañas sin tocar lo que aquí está sin guardar. */
   const reload = useCallback(async () => {
     await settled(ownerKey);
-    // Limpieza que quedó pendiente. Si vuelve a fallar se avisa, y la lectura filtra igual.
-    await applyRetired(ownerKey).then(
-      () => setCleanupFailed(false),
-      () => setCleanupFailed(true),
-    );
-    const [persisted, { projects: loaded, retired }, events] = await withBackend(ownerKey, async (b) => [
+    // Limpieza que quedó pendiente. Si vuelve a fallar, la lectura filtra igual y dice qué falta.
+    await applyRetired(ownerKey).catch((err) => console.warn("[Studio] cleanup failed", err));
+    const [persisted, { projects: loaded, retired, uncleaned: left }, events] = await withBackend(ownerKey, async (b) => [
       b.persistent,
       await b.loadProjects(),
       await b.loadLedger(),
     ] as const);
     setPersistent(persisted);
+    setUncleaned(left);
     setLedger(events);
     const fresh = loaded.filter(
       (l) =>
@@ -707,7 +719,7 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
     slow: slow && !ready,
     persistent,
     storageError,
-    cleanupFailed,
+    uncleaned,
     isRetired,
     addProject,
     settleRequest,

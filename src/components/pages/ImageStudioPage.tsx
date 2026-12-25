@@ -102,7 +102,7 @@ function Studio({
     slow,
     persistent,
     storageError,
-    cleanupFailed,
+    uncleaned,
     isRetired,
     addProject,
     updateProject,
@@ -192,19 +192,17 @@ function Studio({
     ? "No se pudo guardar en este dispositivo (¿sin espacio?). Exporta una copia JSON antes de salir."
     : !persistent
       ? "Este navegador no permite guardar: lo que hagas se pierde al recargar. Exporta una copia JSON."
-      : null;
+      : uncleaned.length
+        ? `Falta borrar de este navegador imágenes que moviste a privado o eliminaste, en: ${uncleaned
+            .map((name) => `«${name}»`)
+            .join(", ")}. Ya no se muestran; recarga la página para reintentarlo.`
+        : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       {slow && (
         <p role="status" className="shrink-0 bg-[var(--color-warning-soft)] px-4 py-1.5 text-[12px] text-[var(--color-warning)]">
           El almacenamiento del navegador no responde. Cierra otras pestañas de NOA o recarga.
-        </p>
-      )}
-      {cleanupFailed && ready && (
-        <p role="status" className="shrink-0 bg-[var(--color-warning-soft)] px-4 py-1.5 text-[12px] text-[var(--color-warning)]">
-          No se pudieron borrar del almacenamiento de este navegador las imágenes que moviste a privado o eliminaste. Ya no se
-          muestran en tus proyectos; recarga la página para reintentarlo.
         </p>
       )}
       {notice && ready && (

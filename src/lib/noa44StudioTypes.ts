@@ -285,7 +285,29 @@ export function addPoint(
   };
 }
 
-/** Quita una pieza del proyecto y limpia referencias, puntos y roles de todos los hilos. */
+const REMOVED_REF = "[imagen retirada]";
+
+/** Saca del plan ya enviado las referencias, los puntos y el nombre de una pieza retirada. */
+function scrubPlan(plan: StudioPlan, assetId: string): StudioPlan {
+  if (![...plan.refs, ...plan.points].some((x) => x.id === assetId)) return plan;
+  let { instructions } = plan;
+  for (const r of plan.refs) {
+    if (r.id !== assetId) continue;
+    const label = `${r.tag} · ${r.role} · `;
+    // Después del texto del usuario, que no se toca aunque diga lo mismo.
+    const at = instructions.indexOf(label + r.name, plan.source.length);
+    if (at >= 0)
+      instructions = instructions.slice(0, at) + label + REMOVED_REF + instructions.slice(at + label.length + r.name.length);
+  }
+  return {
+    ...plan,
+    refs: plan.refs.filter((r) => r.id !== assetId),
+    points: plan.points.filter((p) => p.id !== assetId),
+    instructions,
+  };
+}
+
+/** Quita una pieza del proyecto y limpia referencias, puntos, roles y planes de todos los hilos. */
 export function removeAsset(p: StudioProject, assetId: string): StudioProject {
   return {
     ...p,
@@ -293,7 +315,11 @@ export function removeAsset(p: StudioProject, assetId: string): StudioProject {
     threads: p.threads.map((t) => {
       const roles = { ...t.direction.roles };
       delete roles[assetId];
-      return { ...removeReference(t, assetId), direction: { ...t.direction, roles } };
+      return {
+        ...removeReference(t, assetId),
+        direction: { ...t.direction, roles },
+        messages: t.messages.map((m) => (m.plan ? { ...m, plan: scrubPlan(m.plan, assetId) } : m)),
+      };
     }),
   };
 }
@@ -309,28 +335,6 @@ export type RetiredPieces = ReadonlyMap<string, number>;
  */
 export const isRetired = (retired: RetiredPieces, sourceId: string | undefined, listedAt = 0): boolean =>
   sourceId !== undefined && listedAt <= (retired.get(sourceId) ?? -1);
-
-const REMOVED_REF = "[imagen retirada]";
-
-/** Saca del plan ya enviado las referencias, los puntos y el nombre de las piezas retiradas. */
-function scrubPlan(plan: StudioPlan, gone: ReadonlySet<string>): StudioPlan {
-  if (![...plan.refs, ...plan.points].some((x) => gone.has(x.id))) return plan;
-  let { instructions } = plan;
-  for (const r of plan.refs) {
-    if (!gone.has(r.id)) continue;
-    const label = `${r.tag} · ${r.role} · `;
-    // Después del texto del usuario, que no se toca aunque diga lo mismo.
-    const at = instructions.indexOf(label + r.name, plan.source.length);
-    if (at >= 0)
-      instructions = instructions.slice(0, at) + label + REMOVED_REF + instructions.slice(at + label.length + r.name.length);
-  }
-  return {
-    ...plan,
-    refs: plan.refs.filter((r) => !gone.has(r.id)),
-    points: plan.points.filter((p) => !gone.has(p.id)),
-    instructions,
-  };
-}
 
 /** Al quitar referencias cambian los números: lo aún sin enviar sigue nombrando a las mismas imágenes. */
 function renumberMentions(t: StudioThread, before: string[], gone: ReadonlySet<string>): StudioThread {
@@ -366,10 +370,7 @@ export function retireGalleryPieces(p: StudioProject, retired: RetiredPieces): S
   const cleaned = [...gone].reduce(removeAsset, p);
   return {
     ...cleaned,
-    threads: cleaned.threads.map((t) => ({
-      ...renumberMentions(t, order.get(t.id) ?? [], gone),
-      messages: t.messages.map((m) => (m.plan ? { ...m, plan: scrubPlan(m.plan, gone) } : m)),
-    })),
+    threads: cleaned.threads.map((t) => renumberMentions(t, order.get(t.id) ?? [], gone)),
   };
 }
 

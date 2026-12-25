@@ -225,7 +225,8 @@ export function GalleryPage({
     };
   }, [leaving, ownerKey]);
   const known = checked && checked.action === pending ? checked : null;
-  const lookup: ProjectLookup = known ? (known.projects?.map((p) => p.name) ?? "unknown") : null;
+  // Al volver a general nada sale de los lienzos: no hay qué comprobar
+  const lookup: ProjectLookup = !leaving ? [] : known ? (known.projects?.map((p) => p.name) ?? "unknown") : null;
 
   /** Saca de los lienzos lo que el servidor ya confirmó. Un fallo se avisa y queda para reintentar. */
   const cleanStudio = async (ids: string[], expected: AffectedProject[] | null, durable: boolean) => {
@@ -235,10 +236,10 @@ export function GalleryPage({
     } catch (err) {
       console.warn("[Gallery] studio cleanup failed", err);
       const left = expected?.filter((p) => p.pieces.some((id) => ids.includes(id)));
-      // Se sabía que ningún lienzo las usaba: no quedó nada por limpiar
-      if (left && !left.length) return;
+      // Ningún lienzo las usaba al preguntar, y la marca queda por si eso cambió
+      if (left && !left.length && durable) return;
       toast.error(
-        left ? `Falta retirar imágenes de: ${quoted(left)}` : "No se pudo comprobar si algún lienzo usaba las imágenes",
+        left?.length ? `Falta retirar imágenes de: ${quoted(left)}` : "No se pudo comprobar si algún lienzo usaba las imágenes",
         {
           duration: 15_000,
           description: durable
@@ -274,8 +275,9 @@ export function GalleryPage({
     // Solo lo que el servidor confirmó sale de la galería y de los lienzos
     const settle = (gone: string[]) => {
       if (leaves) {
-        // Nunca anterior al listado, aunque el reloj se haya atrasado
-        const pieces = new Map(gone.map((id) => [id, Math.max(Date.now(), listedAt.get(id) ?? 0)]));
+        // Nunca anterior a los listados de donde salió, aunque el reloj se haya atrasado
+        const placedAt = (expected ?? []).map((p) => p.listedAt);
+        const pieces = new Map(gone.map((id) => [id, Math.max(Date.now(), listedAt.get(id) ?? 0, ...placedAt)]));
         durable = markRetiredPieces(ownerKey, pieces) && durable;
         retired.push(...gone);
       }

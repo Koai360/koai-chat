@@ -448,6 +448,14 @@ select:focus-visible {
   font-family: var(--font-body);
 }
 
+/* 4.4: tipografía del hilo en un solo lugar. Vale para la respuesta que se está
+   escribiendo y para la terminada; si difieren, el texto salta al cerrar el turno. */
+[role="log"] .prose-noa {
+  color: var(--color-text);
+  font-size: 16px;
+  line-height: 1.7;
+}
+
 .prose-noa p {
   margin: 0;
 }

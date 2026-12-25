@@ -105,7 +105,7 @@ export const MessageBubble = memo(function MessageBubble({
           seg.kind === "text" ? (
             <div
               key={i}
-              className="prose-noa text-[var(--color-text)] text-[16px] leading-[1.7]"
+              className="prose-noa"
             >
               <NoaMarkdown content={seg.content} />
             </div>

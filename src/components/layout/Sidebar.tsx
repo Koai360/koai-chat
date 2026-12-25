@@ -537,7 +537,7 @@ function SidebarContent({
           {/* S332 F1: buscador ⌘K a la vista — el atajo se descubre leyéndolo acá */}
           <button
             onClick={openPalette}
-            className="w-full flex items-center gap-3 px-3 min-h-[42px] rounded-[10px] text-[14.5px] text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white transition-colors"
+            className="w-full flex items-center gap-3 px-3 min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.5px] text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white transition-colors"
           >
             <Search className="size-[18px]" />
             <span className="flex-1 text-left">Buscar…</span>
@@ -744,7 +744,7 @@ function NavItem({
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "w-full flex items-center gap-3 px-3 min-h-[42px] rounded-[10px] text-[14.5px] transition-colors duration-150",
+        "w-full flex items-center gap-3 px-3 min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.5px] transition-colors duration-150",
         active
           ? "bg-[var(--color-hi)] text-white"
           : "text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white",

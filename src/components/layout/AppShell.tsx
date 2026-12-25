@@ -275,7 +275,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
             onModelModeChange={setModelMode}
           />
 
-          <main className={cn("flex-1 overflow-hidden min-h-0", isHome && "md:flex-none md:max-h-[60%] md:overflow-y-auto")}>
+          <main className={cn("flex-1 overflow-hidden min-h-0", isHome && "md:flex-initial md:max-h-[60%] md:overflow-y-auto")}>
             {route.kind === "chat" && (
               <ChatSurface
                 messages={messages}

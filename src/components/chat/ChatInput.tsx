@@ -345,7 +345,9 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
                 "placeholder:text-[var(--color-text-subtle)]",
                 "text-[16px] leading-6 px-2 py-2",
                 "outline-none border-none focus:outline-none focus:ring-0",
-                "min-h-[44px] max-h-[160px]",
+                // Con poca altura y teclado abierto el texto cede: «Enviar» (única vía en táctil)
+                // tiene que seguir a la vista.
+                "min-h-[44px] max-h-[max(44px,min(160px,calc(var(--vvh,100dvh)-140px)))]",
               )}
               style={{ fieldSizing: "content" } as React.CSSProperties}
             />

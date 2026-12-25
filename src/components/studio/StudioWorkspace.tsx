@@ -486,6 +486,12 @@ export function StudioWorkspace({
       toast.error(next.errors.join(" "));
       return;
     }
+    // El resultado sólo puede recordar una imagen de galería de la que salió (para retirarse con ella).
+    const chosen = new Set(next.refs.map((r) => galleryOrigin(project.assets.find((a) => a.id === r.id)!)).filter(Boolean));
+    if (onSubmitPlan && chosen.size > 1) {
+      toast.error("Por ahora combina como máximo una imagen de la galería por solicitud.");
+      return;
+    }
     const threadId = thread.id;
     const append = (message: Omit<StudioMessage, "id" | "at">) =>
       editThread((t) => ({ ...t, messages: [...t.messages, { ...message, id: newId("msg"), at: Date.now() }] }), true, threadId);
@@ -535,7 +541,14 @@ export function StudioWorkspace({
       onSettle(requestId, (t) => ({
         ...t,
         pending: undefined,
-        draft: t.draft || (restore ?? ""),
+        // Si cambiaron las referencias a mitad, @Imagen N sigue nombrando a las mismas.
+        draft:
+          t.draft ||
+          renumberMentions(
+            { ...t, draft: restore ?? "", points: [], direction: { ...t.direction, keep: "" } },
+            request.refs.map((r) => r.id),
+            t.selection,
+          ).draft,
         // Solo los puntos enviados: los marcados mientras se esperaba se quedan.
         points: done ? t.points.filter((p) => !done.has(p.id)) : t.points,
         messages: [...t.messages, { id: newId("msg"), at: Date.now(), from: "noa", text }],

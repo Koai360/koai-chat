@@ -91,7 +91,7 @@ test("camino completo: proyecto, subida, plan, orden con la llave del plan y ren
   assert.deepEqual(plan.body.refs, [{ id: UPLOADED, name: "pieza a", role: "Base" }]);
   assert.deepEqual(plan.body.output, { count: 1, w: 1080, h: 1350 });
   assert.equal(plan.body.engine, "gpt-image-2.6-sunburst");
-  assert.deepEqual(ordered.body, { plan_id: "plan-1", variant: 1, idempotency_key: "req-0001-abcd", size: "1088x1344" });
+  assert.deepEqual(ordered.body, { plan_id: "plan-1", variant: 1, idempotency_key: "req-0001-abcd", size: "1088x1360" });
   assert.equal(out.sent, true);
   assert.deepEqual(out.image, { url: URL_OUT, assetId: RESULT, width: 1088, height: 1344 });
   assert.equal(out.event.cost_usd, 0.07);
@@ -122,9 +122,16 @@ test("la misma imagen dos veces se frena sin gastar: el servidor la nombra por c
   assert.ok(!paths().includes("plans"));
 });
 
+function svg() {
+  const request = order([], { draft: "un logo nuevo" });
+  request.plan.output = { ...request.plan.output, format: "svg" };
+  return request;
+}
+
 test("privado, zonas marcadas, motor sin conectar o formato imposible: no sale ni una llamada", async () => {
   for (const request of [
     order([], { draft: "un catálogo de gorras" }),
+    svg(),
     order([piece("a")], { draft: "vectoriza @Imagen 1" }),
     order([piece("a")], { zone: "private" }),
     order([piece("a")], { points: true }),
@@ -193,6 +200,27 @@ for (const [name, status, detail, sent, text] of [
   });
 }
 
+test("la orden en curso se busca también en la segunda página", async () => {
+  const ctx = context();
+  ctx.project.serverProjectId = PROJECT;
+  const running = { status: "dispatched", project_id: PROJECT, dispatched_at: new Date().toISOString() };
+  answers["/api/noa44/charges"] = (call) =>
+    call.url.includes("open_cursor=")
+      ? reply({ open_orders: [running] })
+      : reply({ open_orders: [{ ...running, status: "uncertain" }], next_open_cursor: "x|y" });
+  assert.match((await send(order(), ctx)).text, /generándose/);
+});
+
+test("el consumo de dos sesiones no se junta", async () => {
+  const token = globalThis.localStorage.getItem;
+  answers["/api/noa44/charges"] = () => {
+    globalThis.localStorage.getItem = () => "otra-sesion";
+    return reply({ items: [EVENT], next_cursor: "x|1" });
+  };
+  await assert.rejects(listStudioCharges(), /sesión cambió/);
+  globalThis.localStorage.getItem = token;
+});
+
 test("con una imagen del proyecto en curso no se crea otra orden; vieja o de otro proyecto no frena", async () => {
   const open = (extra) => () =>
     reply({ items: [], open_orders: [{ status: "dispatched", project_id: PROJECT, dispatched_at: new Date().toISOString(), ...extra }] });
@@ -257,6 +285,9 @@ test("consumo: pagina `items`, convierte importes y ata ids a los locales sin du
   const rows = await listStudioCharges();
   assert.equal(rows.length, 3);
   const project = { ...newProject("P", "C", "general", 1), serverProjectId: PROJECT, assets: [piece("a", { serverAssetId: RESULT })] };
+  // Envío en curso y pieza aún sin llegar: no se anota todavía.
+  const busy = { ...project, assets: [], threads: [{ ...project.threads[0], pending: "req" }] };
+  assert.deepEqual(localCharges(rows, [], [busy]), []);
   const events = localCharges(rows, [], [project]);
   assert.deepEqual(events.map((e) => [e.project_id, e.asset_id, e.cost_usd]), [[project.id, "a", 0.07], [project.id, "a", null]]);
   // Ya anotado con otra pieza (llegó con el render): conserva su atadura y unirlo no choca.
@@ -278,7 +309,7 @@ test("opciones por proveedor", () => {
   assert.deepEqual(studioRenderOptions("topaz", 10, 10), {});
   assert.throws(() => studioRenderOptions("grok-imagine-image-2.0", 1080, 1350), /no es un formato/);
   assert.throws(() => studioRenderOptions("gpt-image-2.6-flare", 4000, 1000), /3:1/);
-  for (const [w, h] of [[64, 64], [1500, 500], [500, 1500], [8192, 8192], [8192, 2731], [1080, 1350], [3000, 1000]]) {
+  for (const [w, h] of [[64, 64], [800, 820], [1500, 500], [500, 1500], [8192, 8192], [8192, 2731], [1080, 1350], [3000, 1000]]) {
     const [a, b] = studioRenderOptions("gpt-image-2.6-flare", w, h).size.split("x").map(Number);
     assert.ok(a % 16 === 0 && b % 16 === 0 && Math.max(a, b) <= 3840 && Math.max(a, b) <= 3 * Math.min(a, b), `${w}x${h} → ${a}x${b}`);
     assert.ok(a * b >= 655_360 && a * b <= 8_294_400, `${w}x${h} → ${a}x${b}`);

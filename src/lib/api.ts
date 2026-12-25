@@ -931,20 +931,26 @@ function nearestRatio(width: number, height: number, options: string[]): string 
   return best;
 }
 
-/** Tamaño para GPT Image: múltiplos de 16, lado ≤3840, hasta 3:1 y entre ~0,66 y ~8,3 megapíxeles. */
+/**
+ * Tamaño para GPT Image: múltiplos de 16, lado ≤3840, hasta 3:1 y entre 655.360 y 8.294.400 píxeles.
+ * Se busca entre los tamaños válidos el más parecido, para que redondear no rompa ningún límite.
+ */
 function openAiSize(width: number, height: number): string {
-  if (Math.max(width, height) / Math.min(width, height) > 3)
+  const ratio = width / height;
+  if (Math.max(ratio, 1 / ratio) > 3)
     throw new Error("GPT Image admite como máximo una proporción de 3:1. Cambia la medida en Dirección.");
-  const pixels = width * height;
-  let scale = Math.min(1, 3840 / Math.max(width, height), Math.sqrt(8_294_400 / pixels));
-  if (pixels * scale * scale < 655_360) scale = Math.sqrt(655_360 / pixels);
-  const round = scale > 1 ? Math.ceil : scale < 1 ? Math.floor : Math.round;
-  const side = (n: number) => Math.min(3840, round((n * scale) / 16) * 16);
-  let [w, h] = [side(width), side(height)];
-  // Redondear no puede pasar la proporción del tope de 3:1.
-  if (w > h * 3) h = Math.ceil(w / 48) * 16;
-  if (h > w * 3) w = Math.ceil(h / 48) * 16;
-  return `${w}x${h}`;
+  const target = Math.min(8_294_400, Math.max(655_360, width * height));
+  let best = "";
+  let score = Infinity;
+  for (let w = 16; w <= 3840; w += 16) {
+    for (const h of [Math.floor(w / ratio / 16) * 16, Math.ceil(w / ratio / 16) * 16]) {
+      const off = Math.abs(w / (h * ratio) - 1);
+      if (h < 16 || h > 3840 || w > h * 3 || h > w * 3 || w * h < 655_360 || w * h > 8_294_400 || off > 0.02) continue;
+      const next = Math.abs((w * h) / target - 1) + off * 5;
+      if (next < score) [best, score] = [`${w}x${h}`, next];
+    }
+  }
+  return best;
 }
 
 /** Opciones que exige la orden según el proveedor del motor elegido. */
@@ -1016,16 +1022,26 @@ interface RenderedImage {
 /** ¿Hay una imagen de este proyecto generándose? Si no se puede saber, se sigue: el envío dirá por qué. */
 async function inProgress(projectId: string): Promise<boolean> {
   try {
-    const res = await apiFetch("/api/noa44/charges?limit=1", { signal: AbortSignal.timeout(PREPARE_TIMEOUT) });
-    const { open_orders: open } = (await res.json()) as {
-      open_orders?: { status?: string; project_id?: string; dispatched_at?: string }[];
-    };
-    return !!open?.some(
-      (o) => o.status === "dispatched" && o.project_id === projectId && Date.now() - Date.parse(o.dispatched_at ?? "") < RUN_LIMIT,
-    );
+    let cursor = "";
+    // Vienen de la más vieja a la más nueva: la que está en marcha puede no estar en la primera página.
+    for (let page = 0; page < 10; page++) {
+      const query = new URLSearchParams({ limit: "1", ...(cursor && { open_cursor: cursor }) });
+      const res = await apiFetch(`/api/noa44/charges?${query}`, { signal: AbortSignal.timeout(PREPARE_TIMEOUT) });
+      const data = (await res.json()) as {
+        open_orders?: { status?: string; project_id?: string; dispatched_at?: string }[];
+        next_open_cursor?: string | null;
+      };
+      const running = data.open_orders?.some(
+        (o) => o.status === "dispatched" && o.project_id === projectId && Date.now() - Date.parse(o.dispatched_at ?? "") < RUN_LIMIT,
+      );
+      if (running) return true;
+      if (!data.next_open_cursor) break;
+      cursor = data.next_open_cursor;
+    }
   } catch {
-    return false;
+    // Se sigue.
   }
+  return false;
 }
 
 async function delivered(result: RenderedImage, plan: StudioPlan, context: StudioSubmitContext): Promise<SubmitPlanResult> {
@@ -1041,7 +1057,9 @@ async function delivered(result: RenderedImage, plan: StudioPlan, context: Studi
     event && event.cost_usd !== null
       ? `Costo ${event.status === "confirmed" ? "confirmado" : "estimado"}: $${event.cost_usd} USD.`
       : "Costo pendiente de confirmar.";
-  const variants = plan.output.count > 1 ? ` Se generó 1 de las ${plan.output.count} variantes pedidas.` : "";
+  const variants =
+    (plan.output.count > 1 ? ` Se generó 1 de las ${plan.output.count} variantes pedidas.` : "") +
+    (plan.output.format === "jpg" ? " El servidor todavía no permite elegir JPG: revisa el archivo antes de entregarlo." : "");
   return {
     sent: true,
     text: `Imagen lista en el lienzo (${result.model || plan.model}). ${cost}${variants}`,
@@ -1069,6 +1087,7 @@ export async function submitStudioPlan(
   if (!plan.requestId) return stop(`La solicitud no tiene llave. ${NOTHING_SENT}`);
   if (NOT_CONNECTED.includes(plan.engine))
     return stop(`Ese motor todavía no está conectado: elige GPT Image, Nano Banana o Grok. ${NOTHING_SENT}`);
+  if (plan.output.format === "svg") return stop(`La salida en SVG todavía no está conectada: elige PNG en Dirección. ${NOTHING_SENT}`);
   const sources = plan.refs.map((ref) => inputs.find((r) => r.id === ref.id)?.src);
   if (new Set(sources).size < sources.length)
     return stop(`Dos referencias son la misma imagen: quita una y vuelve a crear. ${NOTHING_SENT}`);
@@ -1190,11 +1209,14 @@ export async function submitStudioPlan(
 /** Movimientos del servidor. La respuesta real trae `items`; `events` es el nombre del contrato. */
 export async function listStudioCharges(): Promise<unknown[]> {
   const rows: unknown[] = [];
+  const session = getAuthToken();
   let cursor = "";
   for (let page = 0; page < 20; page++) {
     const query = new URLSearchParams({ limit: "500", ...(cursor && { cursor }) });
     const res = await apiFetch(`/api/noa44/charges?${query}`, { signal: AbortSignal.timeout(PREPARE_TIMEOUT) });
     const data = (await res.json()) as { items?: unknown; events?: unknown; next_cursor?: string | null };
+    // Nunca se juntan páginas de dos sesiones.
+    if (getAuthToken() !== session) throw new Error("La sesión cambió mientras se leía el consumo.");
     const list = data.items ?? data.events;
     if (!Array.isArray(list)) break;
     rows.push(...list);
@@ -1234,8 +1256,12 @@ export function localCharges(
     else {
       const project = byServer.get(row.project_id);
       const serverAsset = row.asset_id;
-      if (project)
-        row = { ...row, project_id: project.id, asset_id: project.assets.find((a) => a.serverAssetId === serverAsset)?.id ?? serverAsset };
+      if (project) {
+        const piece = project.assets.find((a) => a.serverAssetId === serverAsset);
+        // Con un envío en curso la pieza puede no estar todavía: anotarlo ya lo dejaría sin atar para siempre.
+        if (!piece && project.threads.some((t) => t.pending)) continue;
+        row = { ...row, project_id: project.id, asset_id: piece?.id ?? serverAsset };
+      }
     }
     try {
       mergeCharges(old ? [old] : [], [row]);

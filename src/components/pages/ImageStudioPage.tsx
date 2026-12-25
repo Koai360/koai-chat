@@ -6,7 +6,7 @@ import { StudioWorkspace, type PlanInput, type SubmitPlan } from "@/components/s
 import { checkProjectSize, parseProject } from "@/components/studio/projectFile";
 import { importCopy, importPiece, reconcileRetired } from "@/components/studio/retiredSync";
 import { measureImage } from "@/components/studio/studioFiles";
-import { inTime, retiredTokens, useStudioData } from "@/components/studio/studioStore";
+import { inTime, reservedPieces, retiredTokens, useStudioData } from "@/components/studio/studioStore";
 import { tokenOwner } from "@/hooks/useAuth";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
 import { localCharges, type StudioSubmitContext } from "@/lib/api";
@@ -216,6 +216,9 @@ function Studio({
         // El lienzo puede haberse cerrado: las retiradas se leen del almacén. Si no se puede, no se envía.
         isPresent: async (id) => {
           if (!(await context.isPresent(id))) return false;
+          // Un traslado a privado sin confirmar todavía también frena.
+          const moving = new Set((await reservedPieces(ownerKey)).map((r) => r.id));
+          if (origins.some((o) => moving.has(o.origin))) return false;
           for (const { origin, cleared } of origins) {
             const { tokens } = await retiredTokens(ownerKey, origin);
             if (tokens.some((token) => !cleared?.includes(token))) return false;
@@ -225,9 +228,18 @@ function Studio({
         isOwner: () => tokenOwner() === ownerKey,
         measure: (url) => measureImage(url),
       }));
+  /** Proyectos tocados por una respuesta (la original y, si hubo choque, la copia). */
+  const touched = useRef(new Set<string>());
+  const waitingFor = (requestId: string) => {
+    const ids = latest.current.projects.filter((p) => p.threads.some((t) => t.pending === requestId)).map((p) => p.id);
+    for (const id of ids) touched.current.add(id);
+    return ids;
+  };
   /** Aunque la página ya no esté: el resultado pagado se escribe en el disco de su cuenta. */
   const submitted = async (projectId: string) => {
-    await saveNow(projectId);
+    const ids = new Set([projectId, ...touched.current]);
+    touched.current.clear();
+    await Promise.all([...ids].map((id) => saveNow(id)));
     const view = views.get(ownerKey);
     if (view && view !== reload) await view();
     await loadCharges();
@@ -391,13 +403,16 @@ function Studio({
           onSubmitPlan={submitPlan}
           onPlace={(requestId, change) => {
             // Si hubo choque entre pestañas, la original y la copia esperan la misma respuesta.
-            const waiting = latest.current.projects.filter((p) => p.threads.some((t) => t.pending === requestId));
-            for (const id of waiting.length ? waiting.map((p) => p.id) : [open.id]) updateProject(id, change);
+            const waiting = waitingFor(requestId);
+            for (const id of waiting.length ? waiting : [open.id]) updateProject(id, change);
           }}
           onOpenConsumption={() => void loadCharges()}
           onSubmitted={() => void submitted(open.id).catch((err) => console.warn("[Studio] after submit failed", err))}
           saveNow={persistent ? () => saveNow(open.id) : undefined}
-          onSettle={settleRequest}
+          onSettle={(requestId, change) => {
+            waitingFor(requestId);
+            settleRequest(requestId, change);
+          }}
           notice={
             open.zone === "private" ? "Proyecto privado: no se guarda en este dispositivo ni se envía a proveedores." : notice
           }

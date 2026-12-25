@@ -3,17 +3,24 @@ import { toast } from "sonner";
 import { ConsumptionPanel } from "@/components/studio/ConsumptionPanel";
 import { ProjectsList } from "@/components/studio/ProjectsList";
 import { StudioWorkspace, type SubmitPlan } from "@/components/studio/StudioWorkspace";
-import { importPiece, reconcileRetired } from "@/components/studio/retiredSync";
+import { checkProjectSize, parseProject } from "@/components/studio/projectFile";
+import { importCopy, importPiece, reconcileRetired } from "@/components/studio/retiredSync";
 import { measureImage } from "@/components/studio/studioFiles";
 import { inTime, useStudioData } from "@/components/studio/studioStore";
 import { tokenOwner } from "@/hooks/useAuth";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
 import {
+  activePage,
   activeThread,
+  galleryOrigin,
   newId,
   newProject,
   newThread,
   nextSlot,
+  pageAssets,
+  pageOf,
+  pagesOf,
+  retireGalleryPieces,
   type InitialAsset,
   type StudioProject,
   type StudioZone,
@@ -48,6 +55,7 @@ function placeAsset(
   const zone: StudioZone = input.hidden ? "private" : "general";
   let project = existing ?? newProject(name, "", zone, now);
   let asset = project.assets.find((a) => a.sourceId === input.id);
+  const pageId = asset ? pageOf(project, asset) : activePage(project).id;
   if (!asset) {
     asset = {
       id: newId("a"),
@@ -56,12 +64,21 @@ function placeAsset(
       name,
       src: input.url,
       ...size,
-      ...nextSlot(project.assets),
+      page: pageId,
+      ...nextSlot(pageAssets(project, pageId)),
     };
     project = { ...project, assets: [...project.assets, asset] };
-  } else if (cleared.length) {
-    const placed = { ...asset, cleared };
-    project = { ...project, assets: project.assets.map((a) => (a.id === placed.id ? placed : a)) };
+  } else {
+    const placed = asset.id;
+    // Las marcas son de la imagen de la galería: valen también para sus duplicados y recortes.
+    project = {
+      ...project,
+      assets: project.assets.map((a) =>
+        galleryOrigin(a) === input.id
+          ? { ...a, ...(cleared.length && { cleared }), ...(a.id === placed && a.hidden && { hidden: false }) }
+          : a,
+      ),
+    };
   }
   const assetId = asset.id;
   const current = activeThread(project);
@@ -73,6 +90,7 @@ function placeAsset(
   return {
     ...project,
     updatedAt: now,
+    ...(pageId !== activePage(project).id && { pages: pagesOf(project), activePageId: pageId }),
     activeThreadId: ready.id,
     threads: busy ? [...project.threads, ready] : project.threads.map((t) => (t.id === ready.id ? ready : t)),
   };
@@ -100,6 +118,9 @@ function Studio({
     if (tokenOwner() === ownerKey)
       toast.warning(`Este proyecto cambió en otra pestaña. Tus cambios quedaron en «${copy.name}».`);
   }, [ownerKey]);
+  const onDeleted = useCallback((name: string) => {
+    if (tokenOwner() === ownerKey) toast.warning(`«${name}» se borró en otra pestaña: tus últimos cambios no se guardaron.`);
+  }, [ownerKey]);
   const {
     projects,
     ledger,
@@ -108,14 +129,16 @@ function Studio({
     persistent,
     storageError,
     uncleaned,
+    retired,
     reload,
     addProject,
+    deleteProject,
     updateProject,
     saveNow,
     settleRequest,
     purgePrivate,
     importEvents,
-  } = useStudioData(ownerKey, onConflict);
+  } = useStudioData(ownerKey, onConflict, onDeleted);
   const { isUnlocked } = usePrivateMode();
   const [showConsumption, setShowConsumption] = useState(false);
   const handled = useRef<string | null>(null);
@@ -220,6 +243,38 @@ function Studio({
     void open();
   }, [initialAsset, ready, isUnlocked, ownerKey, projects, addProject, updateProject, saveNow, reload, onInitialAssetHandled]);
 
+  /** Abre una copia JSON como proyecto nuevo. Falla con un motivo legible, sin crear nada. */
+  const importProject = async (file: File) => {
+    checkProjectSize(file.size);
+    const project = parseProject(await file.text(), file.size, Date.now());
+    const open = async (p: StudioProject) => {
+      if (!mounted.current) return;
+      addProject(p);
+      setOpenId(p.id);
+      await inTime(saveNow(p.id)).catch(() => {});
+    };
+    const origins = [...new Set(project.assets.map(galleryOrigin).filter((id) => id !== undefined))];
+    if (!origins.length) return open(project);
+    let refused: unknown;
+    await importCopy(ownerKey, origins, async (missing, cleared) => {
+      // Lo que se movió a privado o se eliminó no vuelve por una copia vieja.
+      const allowed = retireGalleryPieces(project, new Map([...missing].map((id) => [id, ["import"]])));
+      const lost = project.assets.length - allowed.assets.length;
+      await open({
+        ...allowed,
+        assets: allowed.assets.map((a) => {
+          const marks = cleared.get(galleryOrigin(a) ?? "");
+          return marks?.length ? { ...a, cleared: marks } : a;
+        }),
+      });
+      if (lost) toast.warning(`${lost === 1 ? "Una imagen ya no está" : `${lost} imágenes ya no están`} en la galería general y no se importó${lost === 1 ? "" : "aron"}.`);
+    }).catch((err) => {
+      console.warn("[Studio] import copy failed", err);
+      refused = err;
+    });
+    if (refused) throw new Error("No se pudo comprobar si las imágenes de la copia siguen en la galería general. Inténtalo de nuevo.");
+  };
+
   const notice = storageError
     ? "No se pudo guardar en este dispositivo (¿sin espacio?). Exporta una copia JSON antes de salir."
     : !persistent
@@ -254,6 +309,8 @@ function Studio({
             addProject(project);
             setOpenId(project.id);
           }}
+          onImport={importProject}
+          onDelete={deleteProject}
           onBack={onBack ?? (() => navigate({ kind: "chat" }))}
           onOpenGallery={onOpenGallery ?? (() => navigate({ kind: "galeria" }))}
           onOpenConsumption={() => setShowConsumption(true)}
@@ -266,6 +323,7 @@ function Studio({
           project={open}
           projects={visible}
           ledger={ledger}
+          retired={retired}
           update={(change, options) => updateProject(open.id, change, options)}
           onImportEvents={importEvents}
           onSubmitPlan={onSubmitPlan}

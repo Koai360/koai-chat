@@ -32,7 +32,7 @@ import type { GalleryImage } from "./types";
 const DESKTOP = "(min-width: 768px)";
 
 const iconButton =
-  "shrink-0 size-11 rounded-full flex items-center justify-center text-white bg-white/[0.08] hover:bg-white/[0.16] transition-colors disabled:opacity-30";
+  "shrink-0 size-11 rounded-full flex items-center justify-center text-white bg-[var(--color-hi)] hover:bg-[var(--color-border-strong)] transition-colors disabled:opacity-30";
 const actionButton =
   "flex items-center justify-center gap-2 min-h-11 px-4 rounded-full text-[13px] font-medium transition-colors disabled:opacity-40";
 
@@ -144,7 +144,7 @@ export function ImageViewerModal({
             onClick={() => setShowInfo((v) => !v)}
             aria-pressed={showInfo}
             aria-label="Info"
-            className={cn(iconButton, showInfo && "bg-white text-black hover:bg-white")}
+            className={cn(iconButton, showInfo && "bg-[var(--color-noa)] text-black hover:bg-[var(--color-noa)]")}
           >
             <Info className="size-5" />
           </button>
@@ -218,7 +218,7 @@ export function ImageViewerModal({
           <button
             type="button"
             onClick={fit}
-            className="h-11 min-w-16 px-2 rounded-full text-[13px] tabular-nums hover:bg-white/[0.08]"
+            className="h-11 min-w-16 px-2 rounded-full text-[13px] tabular-nums hover:bg-[var(--color-hi)]"
             aria-label={`Ajustar a la pantalla (ahora ${Math.round(transform.z * 100)}%)`}
           >
             {Math.round(transform.z * 100)}%
@@ -371,14 +371,14 @@ function InfoPanel({
   if (projects.length) rows.push(["Proyectos", projects.join(", ")]);
 
   return (
-    <aside className="shrink-0 max-h-[45%] md:max-h-none md:w-80 overflow-y-auto border-t md:border-t-0 md:border-l border-white/10 bg-[var(--color-bg-elevated)] px-4 pt-4 pb-[calc(var(--sab)+1rem)] md:pt-[calc(var(--sat)+1rem)]">
+    <aside className="shrink-0 max-h-[45%] md:max-h-none md:w-80 overflow-y-auto border-t md:border-t-0 md:border-l border-[var(--color-border-hi)] bg-[var(--color-bg-elevated)] px-4 pt-4 pb-[calc(var(--sab)+1rem)] md:pt-[calc(var(--sat)+1rem)]">
       <div className="flex flex-col gap-2 mb-4">
         <button
           type="button"
           onClick={onOpenInStudio}
           disabled={!onOpenInStudio}
           title={onOpenInStudio ? undefined : "El lienzo todavía no está disponible"}
-          className={cn(actionButton, "bg-white text-black hover:bg-white/90")}
+          className={cn(actionButton, "bg-[var(--color-noa)] text-black hover:brightness-110")}
         >
           <PenTool className="size-4" />
           Abrir en lienzo
@@ -386,7 +386,7 @@ function InfoPanel({
         <button
           type="button"
           onClick={onMove}
-          className={cn(actionButton, "bg-white/[0.08] hover:bg-white/[0.16]")}
+          className={cn(actionButton, "bg-[var(--color-hi)] hover:bg-[var(--color-border-strong)]")}
         >
           {image.hidden ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
           {image.hidden ? "Mover a general" : "Mover a privado"}
@@ -394,14 +394,14 @@ function InfoPanel({
         <button
           type="button"
           onClick={onDelete}
-          className={cn(actionButton, "text-red-400 bg-red-500/10 hover:bg-red-500/20")}
+          className={cn(actionButton, "text-[var(--color-danger)] bg-[var(--color-danger-soft)] hover:bg-[var(--color-danger)]/25")}
         >
           <Trash2 className="size-4" />
           Eliminar imagen
         </button>
       </div>
 
-      <dl className="text-[13px] divide-y divide-white/[0.06]">
+      <dl className="text-[13px] divide-y divide-[var(--color-border)]">
         {rows.map(([label, value]) => (
           <div key={label} className="flex justify-between gap-3 py-2">
             <dt className="text-white/45">{label}</dt>

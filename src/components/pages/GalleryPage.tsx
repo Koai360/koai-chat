@@ -468,7 +468,7 @@ export function GalleryPage({
             </p>
           </div>
           {hasPin && isUnlocked && (
-            <div className="flex gap-1 bg-[var(--color-bg-elevated)] p-1 rounded-full border border-white/[0.08]">
+            <div className="flex gap-1 bg-[var(--color-bg-elevated)] p-1 rounded-full border border-[var(--color-border)]">
               <Pill active={view === "all"} onClick={() => setView("all")}>
                 General
               </Pill>
@@ -489,7 +489,7 @@ export function GalleryPage({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Buscar imágenes"
               aria-label="Buscar imágenes"
-              className="w-full h-11 rounded-full bg-[var(--color-bg-elevated)] border border-white/[0.08] pl-10 pr-3 text-[16px] md:text-[14px] text-white placeholder:text-white/35"
+              className="w-full h-11 rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border)] pl-10 pr-3 text-[16px] md:text-[14px] text-white placeholder:text-white/35"
             />
           </label>
           {!selectMode && (
@@ -497,7 +497,7 @@ export function GalleryPage({
               type="button"
               onClick={() => setSelectMode(true)}
               disabled={!visible.length}
-              className="h-11 px-4 shrink-0 rounded-full text-[14px] font-medium border border-white/[0.08] bg-[var(--color-bg-elevated)] text-white/80 hover:text-white disabled:opacity-40"
+              className="h-11 px-4 shrink-0 rounded-full text-[14px] font-medium border border-[var(--color-border)] bg-[var(--color-bg-elevated)] text-white/80 hover:text-white disabled:opacity-40"
             >
               Seleccionar
             </button>
@@ -529,7 +529,7 @@ export function GalleryPage({
               value={sort}
               onChange={(e) => setSort(e.target.value as GallerySort)}
               aria-label="Orden"
-              className="h-11 min-w-0 rounded-full bg-[var(--color-bg-elevated)] border border-white/[0.08] px-3 text-[14px] text-white/80"
+              className="h-11 min-w-0 rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border)] px-3 text-[14px] text-white/80"
             >
               <option value="recent">Recientes</option>
               <option value="oldest">Más antiguas</option>
@@ -646,7 +646,7 @@ function Pill({
       aria-pressed={active}
       className={cn(
         "flex items-center gap-1.5 h-9 px-3.5 rounded-full text-[14px] font-medium transition-colors",
-        active ? "bg-white text-black" : "text-white/60 hover:text-white hover:bg-white/[0.04]",
+        active ? "bg-[var(--color-noa)] text-black" : "text-white/60 hover:text-white hover:bg-[var(--color-hi)]",
       )}
     >
       {children}
@@ -659,7 +659,7 @@ function SoftButton(props: React.ButtonHTMLAttributes<HTMLButtonElement>) {
     <button
       type="button"
       {...props}
-      className="min-h-11 px-5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-white/90 text-[14px] disabled:opacity-60"
+      className="min-h-11 px-5 rounded-full bg-[var(--color-hi)] hover:bg-[var(--color-border-strong)] text-white/90 text-[14px] disabled:opacity-60"
     />
   );
 }

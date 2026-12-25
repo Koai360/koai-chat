@@ -145,7 +145,7 @@ function Tile({
       className={cn(
         "relative w-full block overflow-hidden rounded-lg md:rounded-xl border-2 select-none",
         "bg-[var(--color-bg-elevated)] transition-colors",
-        selected ? "border-[var(--color-noa)]" : "border-transparent hover:border-white/20",
+        selected ? "border-[var(--color-noa)]" : "border-transparent hover:border-[var(--color-border-strong)]",
       )}
       style={{ aspectRatio: known ?? natural ?? "1 / 1", WebkitTouchCallout: "none" }}
     >
@@ -173,7 +173,7 @@ function Tile({
             "absolute top-1.5 right-1.5 size-6 rounded-full flex items-center justify-center border-2",
             selected
               ? "bg-[var(--color-noa)] border-[var(--color-noa)]"
-              : "bg-black/40 border-white/80",
+              : "bg-black/60 border-white/80",
           )}
         >
           {selected && <Check className="size-4 text-black" strokeWidth={3} />}

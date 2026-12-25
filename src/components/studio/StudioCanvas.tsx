@@ -1,9 +1,20 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ImagePlus, MapPin, Minus, Plus } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import { ImagePlus } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { IconButton } from "@/components/ui/IconButton";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/cn";
-import { boardSize, type StudioAsset, type StudioPoint } from "@/lib/noa44StudioTypes";
+import { MAX_POINTS, type StudioAsset, type StudioNote, type StudioPoint } from "@/lib/noa44StudioTypes";
+import { CORNERS, boundsOf, boxOf, overlaps, pieceSrc, resizeBox, versionOf, type Box, type Corner } from "./board";
+import { TapBar, ToolsBar, ZoomBar, type CanvasTool } from "./CanvasBars";
+import { shortcutBlocked } from "./shortcuts";
 
 interface View {
   x: number;
@@ -11,11 +22,26 @@ interface View {
   k: number;
 }
 
+/** Lo elegido en el tablero y las referencias del hilo. */
+export interface Picks {
+  picked: string[];
+  selection: string[];
+}
+
+/** Gesto en curso: se dibuja aquí y se guarda UNA vez, al soltar. */
+type Drag =
+  | { kind: "move"; ids: string[]; dx: number; dy: number }
+  | { kind: "resize"; id: string; box: Box }
+  | { kind: "marquee"; box: Box };
+
 const MIN_K = 0.08;
 const MAX_K = 8;
-const TAP_SLOP = 7;
+const TOUCH_SLOP = 7;
+const MOUSE_SLOP = 3;
 const DOUBLE_TAP_MS = 320;
+const GRID = 21;
 const clampK = (k: number) => Math.min(MAX_K, Math.max(MIN_K, k));
+const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 
 /** Zoom manteniendo fijo el punto (px, py) de la pantalla. */
 const zoomAt = (v: View, k: number, px: number, py: number): View => {
@@ -23,57 +49,123 @@ const zoomAt = (v: View, k: number, px: number, py: number): View => {
   return { k: next, x: px - ((px - v.x) / v.k) * next, y: py - ((py - v.y) / v.k) * next };
 };
 
+const HANDLE: Record<Corner, string> = {
+  nw: "left-0 top-0 cursor-nwse-resize",
+  ne: "left-full top-0 cursor-nesw-resize",
+  sw: "left-0 top-full cursor-nesw-resize",
+  se: "left-full top-full cursor-nwse-resize",
+};
+
 export function StudioCanvas({
   assets,
+  empty,
+  picked,
   selection,
   points,
-  markMode,
-  onToggle,
-  onRestoreSelection,
+  tool,
+  multi,
+  top,
+  history,
+  action,
+  onTool,
+  onMulti,
+  onTap,
+  onPick,
+  onRestore,
   onAddPoint,
   onEditPoint,
-  onToggleMarkMode,
+  onMove,
+  onResize,
+  onOpenSheet,
+  onNote,
+  onEditNote,
   onAddImages,
+  onDropFiles,
+  onChat,
 }: {
+  /** Piezas visibles de la página abierta, del fondo al frente. */
   assets: StudioAsset[];
+  /** La página no tiene ninguna pieza (ni oculta). */
+  empty: boolean;
+  picked: string[];
   selection: string[];
   points: StudioPoint[];
-  markMode: boolean;
-  onToggle: (assetId: string) => void;
-  onRestoreSelection: (selection: string[]) => void;
+  tool: CanvasTool;
+  /** Cada toque suma o quita, en vez de reemplazar. */
+  multi: boolean;
+  /** Reciben si el lienzo es angosto. */
+  top: (compact: boolean) => ReactNode;
+  history: ReactNode;
+  action: (compact: boolean) => ReactNode;
+  onTool: (tool: CanvasTool) => void;
+  onMulti: () => void;
+  /** `null`: el fondo. */
+  onTap: (assetId: string | null, additive: boolean) => void;
+  onPick: (assetIds: string[], additive: boolean) => void;
+  onRestore: (picks: Picks) => void;
   onAddPoint: (assetId: string, x: number, y: number) => void;
   onEditPoint: (n: number) => void;
-  onToggleMarkMode: () => void;
+  onMove: (assetIds: string[], dx: number, dy: number) => void;
+  onResize: (assetId: string, box: Box) => void;
+  onOpenSheet: (assetId: string) => void;
+  /** Con el centro de lo que se ve, en coordenadas del tablero. */
+  onNote: (kind: StudioNote["kind"], at: { x: number; y: number }) => void;
+  onEditNote: (assetId: string) => void;
   onAddImages: () => void;
+  onDropFiles: (files: FileList) => void;
+  onChat: () => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
   const [size, setSize] = useState({ w: 0, h: 0 });
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [dropping, setDropping] = useState(false);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const gesture = useRef({ startX: 0, startY: 0, moved: false, multi: false, asset: "" });
-  const lastTap = useRef({ at: 0, x: 0, y: 0, asset: "", selection: [] as string[] });
+  const gesture = useRef({
+    startX: 0,
+    startY: 0,
+    moved: false,
+    multi: false,
+    asset: "",
+    corner: "" as Corner | "",
+    pan: false,
+    additive: false,
+  });
+  const lastTap = useRef({ at: 0, x: 0, y: 0, asset: "", picks: { picked: [], selection: [] } as Picks });
+  /** Punto que se empezó a tocar. */
+  const pressedPoint = useRef("");
+  /** Barra espaciadora: desplazar mientras se mantiene. */
+  const space = useRef(false);
   /** Mientras el usuario no mueva la cámara, se reencuadra al cambiar el tamaño o las piezas. */
   const autoFit = useRef(true);
+  const coarse = useMediaQuery("(pointer: coarse)");
+  const compact = size.w < 610;
+  const touch = compact || coarse;
+  /** Con poco alto (teclado o conversación grande) queda lo imprescindible. */
+  const short = size.h < 300;
+
   const assetsRef = useRef(assets);
+  const touchRef = useRef(touch);
   useEffect(() => {
     assetsRef.current = assets;
-  }, [assets]);
+    touchRef.current = touch;
+  }, [assets, touch]);
 
   const fit = useCallback((only?: string) => {
     const el = viewport.current;
     const list = assetsRef.current.filter((a) => !only || a.id === only);
     if (!el || !list.length || !el.clientWidth || !el.clientHeight) return;
-    const boxes = list.map((a) => ({ ...boardSize(a), x: a.x, y: a.y }));
-    const left = Math.min(...boxes.map((b) => b.x));
-    const top = Math.min(...boxes.map((b) => b.y));
-    const width = Math.max(...boxes.map((b) => b.x + b.w)) - left;
-    const height = Math.max(...boxes.map((b) => b.y + b.h)) - top;
-    const pad = 32;
-    const k = clampK(Math.min((el.clientWidth - pad * 2) / width, (el.clientHeight - pad * 2) / height));
+    const bounds = boundsOf(list.map(boxOf));
+    // Aire para las barras flotantes, sin comerse un lienzo bajo.
+    const [w, h] = [el.clientWidth, el.clientHeight];
+    const above = Math.min(touchRef.current ? 138 : 112, h * 0.33);
+    const below = Math.min(touchRef.current ? 116 : 72, h * 0.27);
+    const side = 28;
+    const k = clampK(Math.min((w - side * 2) / bounds.w, (h - above - below) / bounds.h));
     setView({
       k,
-      x: (el.clientWidth - width * k) / 2 - left * k,
-      y: (el.clientHeight - height * k) / 2 - top * k,
+      x: (w - bounds.w * k) / 2 - bounds.x * k,
+      y: above + (h - above - below - bounds.h * k) / 2 - bounds.y * k,
     });
   }, []);
 
@@ -100,20 +192,52 @@ export function StudioCanvas({
       autoFit.current = false;
       const rect = el.getBoundingClientRect();
       const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-      setView((v) => zoomAt(v, v.k * Math.exp(-delta * 0.0015), e.clientX - rect.left, e.clientY - rect.top));
+      if (e.shiftKey) setView((v) => ({ ...v, x: v.x - (delta || e.deltaX) }));
+      else setView((v) => zoomAt(v, v.k * Math.exp(-delta * 0.0015), e.clientX - rect.left, e.clientY - rect.top));
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
   }, []);
 
-  const zoomButton = (factor: number) => {
+  const zoomTo = (to: (k: number) => number) => {
     autoFit.current = false;
-    setView((v) => zoomAt(v, v.k * factor, size.w / 2, size.h / 2));
+    setView((v) => zoomAt(v, to(v.k), size.w / 2, size.h / 2));
   };
+  const fitAll = () => {
+    autoFit.current = true;
+    fit();
+  };
+  const center = () => ({ x: (size.w / 2 - view.x) / view.k, y: (size.h / 2 - view.y) / view.k });
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (shortcutBlocked(e) || e.ctrlKey || e.metaKey) return;
+      if (e.key === " " && !(e.target as Element).closest?.("button:not([data-asset] > button), summary, a")) {
+        e.preventDefault();
+        space.current = true;
+      } else if (e.key.toLowerCase() === "f") fitAll();
+      else if (e.key === "+" || e.key === "=") zoomTo((k) => k * 1.25);
+      else if (e.key === "-") zoomTo((k) => k / 1.25);
+      else if (e.key.toLowerCase() === "t") onNote("text", center());
+      else return;
+      e.preventDefault();
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === " ") space.current = false;
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  });
 
   const down = (e: ReactPointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    if (target.closest("[data-nocanvas]") || (e.pointerType === "mouse" && e.button !== 0)) return;
+    if (target.closest("[data-nocanvas]") || (e.pointerType === "mouse" && e.button > 1)) return;
+    // El botón central desplaza; sin esto el navegador abre su desplazamiento automático.
+    if (e.button === 1) e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.current.size === 1) {
@@ -123,10 +247,32 @@ export function StudioCanvas({
         moved: false,
         multi: false,
         asset: target.closest<HTMLElement>("[data-asset]")?.dataset.asset ?? "",
+        corner: (target.closest<HTMLElement>("[data-corner]")?.dataset.corner ?? "") as Corner | "",
+        pan: tool !== "select" || space.current || e.button === 1,
+        additive: multi || e.shiftKey,
       };
     } else {
+      // Dos dedos son cámara: lo que se estuviera moviendo se queda donde estaba.
       gesture.current.multi = true;
+      setDrag(null);
     }
+  };
+
+  /** Qué hace el arrastre que empezó en `g`, según dónde y con qué. `null`: mover la cámara. */
+  const dragFrom = (g: typeof gesture.current, pointerType: string, x: number, y: number, free: boolean, rect: DOMRect): Drag | null => {
+    if (g.pan) return null;
+    const [dx, dy] = [(x - g.startX) / view.k, (y - g.startY) / view.k];
+    const asset = assets.find((a) => a.id === g.asset);
+    if (g.corner) return asset ? { kind: "resize", id: asset.id, box: resizeBox(boxOf(asset), g.corner, dx, dy, free) } : null;
+    // Con el dedo solo se mueve lo ya elegido: el resto del tablero se desplaza.
+    if (asset && (pointerType !== "touch" || picked.includes(asset.id)))
+      return { kind: "move", ids: picked.includes(asset.id) ? picked : [asset.id], dx, dy };
+    if (g.asset || pointerType === "touch") return null;
+    const start = { x: (g.startX - rect.left - view.x) / view.k, y: (g.startY - rect.top - view.y) / view.k };
+    return {
+      kind: "marquee",
+      box: { x: Math.min(start.x, start.x + dx), y: Math.min(start.y, start.y + dy), w: Math.abs(dx), h: Math.abs(dy) },
+    };
   };
 
   const move = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -135,6 +281,7 @@ export function StudioCanvas({
     // Ratón sin botón: se perdió el pointerup (p. ej. menú contextual).
     if (e.pointerType === "mouse" && e.buttons === 0) {
       pointers.current.delete(e.pointerId);
+      setDrag(null);
       return;
     }
     const next = { x: e.clientX, y: e.clientY };
@@ -153,10 +300,16 @@ export function StudioCanvas({
         return before > 0 ? zoomAt(panned, v.k * (after / before), mid.x - rect.left, mid.y - rect.top) : panned;
       });
     } else if (pointers.current.size === 1) {
-      if (!g.moved && Math.hypot(next.x - g.startX, next.y - g.startY) < TAP_SLOP) return;
+      const slop = e.pointerType === "mouse" ? MOUSE_SLOP : TOUCH_SLOP;
+      if (!g.moved && Math.hypot(next.x - g.startX, next.y - g.startY) < slop) return;
       g.moved = true;
-      autoFit.current = false;
-      setView((v) => ({ ...v, x: v.x + next.x - prev.x, y: v.y + next.y - prev.y }));
+      // El dedo que queda tras un pellizco sigue moviendo la cámara.
+      const dragged = g.multi ? null : dragFrom(g, e.pointerType, next.x, next.y, e.shiftKey, rect);
+      if (dragged) setDrag(dragged);
+      else if (!g.corner) {
+        autoFit.current = false;
+        setView((v) => ({ ...v, x: v.x + next.x - prev.x, y: v.y + next.y - prev.y }));
+      }
     }
     pointers.current.set(e.pointerId, next);
   };
@@ -164,76 +317,161 @@ export function StudioCanvas({
   const up = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!pointers.current.delete(e.pointerId)) return;
     const g = gesture.current;
-    if (pointers.current.size || g.moved || g.multi || e.type === "pointercancel") return;
+    const cancelled = e.type === "pointercancel";
+    if (g.moved && !g.multi && !cancelled && !pointers.current.size) {
+      const end = dragFrom(g, e.pointerType, e.clientX, e.clientY, e.shiftKey, e.currentTarget.getBoundingClientRect());
+      setDrag(null);
+      if (end?.kind === "move") onMove(end.ids, end.dx, end.dy);
+      else if (end?.kind === "resize") onResize(end.id, end.box);
+      else if (end) onPick(assets.filter((a) => overlaps(boxOf(a), end.box)).map((a) => a.id), g.additive);
+      return;
+    }
+    setDrag(null);
+    if (pointers.current.size || g.moved || g.multi || cancelled || g.corner) return;
 
-    const marking = markMode || e.ctrlKey || e.metaKey;
+    const marking = tool === "mark" || e.ctrlKey || e.metaKey;
+    if (!marking && g.pan) return;
     const now = e.timeStamp;
     const last = lastTap.current;
     // Dos marcas seguidas son dos puntos, no un zoom.
     const double =
       !marking && now - last.at < DOUBLE_TAP_MS && last.asset === g.asset && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 26;
-    lastTap.current = { at: double || marking ? 0 : now, x: e.clientX, y: e.clientY, asset: g.asset, selection };
+    lastTap.current = { at: double || marking ? 0 : now, x: e.clientX, y: e.clientY, asset: g.asset, picks: { picked, selection } };
 
     if (double) {
-      // El primer toque ya alternó la referencia: se repone la selección (y su orden @Imagen N).
-      if (g.asset) onRestoreSelection(last.selection);
+      // El primer toque ya cambió lo elegido: se repone (con su orden @Imagen N).
+      if (g.asset) onRestore(last.picks);
+      if (assets.some((a) => a.id === g.asset && a.note)) {
+        onEditNote(g.asset);
+        return;
+      }
       autoFit.current = !g.asset;
       fit(g.asset || undefined);
       return;
     }
-    if (!g.asset) return;
     if (!marking) {
-      onToggle(g.asset);
+      // Un toque en el fondo con el dedo suele ser accidental: no suelta las referencias.
+      if (g.asset || e.pointerType !== "touch") onTap(g.asset || null, g.additive);
       return;
     }
+    if (!g.asset) return;
     const el = e.currentTarget.querySelector<HTMLElement>(`[data-asset="${CSS.escape(g.asset)}"]`);
     if (!el) return;
     const box = el.getBoundingClientRect();
     onAddPoint(g.asset, (e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height);
   };
 
+  /** Dónde se dibuja cada pieza ahora mismo, con el gesto en curso. */
+  const shown = (a: StudioAsset): Box => {
+    const box = boxOf(a);
+    if (drag?.kind === "move" && drag.ids.includes(a.id)) return { ...box, x: box.x + drag.dx, y: box.y + drag.dy };
+    return drag?.kind === "resize" && drag.id === a.id ? drag.box : box;
+  };
+  const chosen = assets.filter((a) => picked.includes(a.id));
+  const chosenBounds = chosen.length ? boundsOf(chosen.map(boxOf)) : null;
+  const anchor = chosenBounds && {
+    x: view.x + (chosenBounds.x + chosenBounds.w / 2) * view.k,
+    y: view.y + chosenBounds.y * view.k,
+    visible:
+      view.x + chosenBounds.x * view.k < size.w &&
+      view.x + (chosenBounds.x + chosenBounds.w) * view.k > 0 &&
+      view.y + chosenBounds.y * view.k < size.h &&
+      view.y + (chosenBounds.y + chosenBounds.h) * view.k > 0,
+  };
+
   return (
-    <div className="relative size-full overflow-hidden bg-[var(--color-bg)]">
+    <div
+      className={cn("relative size-full overflow-hidden bg-black", dropping && "outline-2 -outline-offset-2 outline-[var(--color-brand-cyan)]")}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDropping(true);
+      }}
+      onDragLeave={() => setDropping(false)}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setDropping(false);
+        onDropFiles(e.dataTransfer.files);
+      }}
+    >
       <div
         ref={viewport}
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
         onPointerCancel={up}
-        onLostPointerCapture={(e) => pointers.current.delete(e.pointerId)}
+        onLostPointerCapture={(e) => {
+          if (pointers.current.delete(e.pointerId)) setDrag(null);
+        }}
         // Ctrl+clic en Mac es "marcar", no menú contextual.
         onContextMenu={(e) => e.preventDefault()}
         aria-label="Tablero del proyecto"
         role="group"
+        data-tool={tool}
         className={cn(
           "absolute inset-0 touch-none select-none",
-          markMode ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing",
+          tool === "mark" ? "cursor-crosshair" : tool === "hand" ? "cursor-grab active:cursor-grabbing" : "cursor-default",
         )}
         style={{
-          backgroundImage: "radial-gradient(rgba(255,255,255,0.08) 1px, transparent 1px)",
-          backgroundSize: "22px 22px",
+          backgroundColor: "#060607",
+          backgroundImage: "radial-gradient(circle, #1c1c1f 0.95px, transparent 1.15px)",
+          backgroundSize: `${GRID}px ${GRID}px`,
+          backgroundPosition: `${view.x % GRID}px ${view.y % GRID}px`,
         }}
       >
         <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
           {assets.map((a) => {
-            const { w, h } = boardSize(a);
+            const { x, y, w, h } = shown(a);
             const order = selection.indexOf(a.id);
+            const isPicked = picked.includes(a.id);
+            const outline = isPicked ? "var(--color-brand-cyan)" : order >= 0 ? "var(--color-noa)" : "";
             return (
-              <div key={a.id} data-asset={a.id} className="absolute" style={{ left: a.x, top: a.y, width: w, height: h }}>
+              <div
+                key={a.id}
+                data-asset={a.id}
+                className={cn("absolute", tool === "select" && "cursor-move")}
+                style={{ left: x, top: y, width: w, height: h }}
+              >
+                {/* El título abre la ficha con el ratón; con teclado está en «Ficha y versiones». */}
+                {w * view.k > 88 && !a.note && (
+                  <span
+                    aria-hidden
+                    data-nocanvas
+                    onClick={() => onOpenSheet(a.id)}
+                    className="absolute bottom-full left-0 flex origin-bottom-left cursor-pointer items-center gap-1.5 pb-1.5 text-[11px] text-[var(--color-text-muted)] hover:text-white"
+                    style={{ transform: `scale(${1 / view.k})`, width: w * view.k }}
+                  >
+                    <span
+                      className={cn(
+                        "shrink-0 rounded-[5px] px-1 py-px text-[10px] font-bold tabular-nums",
+                        isPicked ? "bg-[var(--color-noa)] text-black" : "bg-[var(--color-hi)] text-[var(--color-text-body)]",
+                      )}
+                    >
+                      V{versionOf(a)}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-medium">{a.name}</span>
+                    {w * view.k > 190 && (
+                      <span className="shrink-0 text-[10px] tabular-nums text-[var(--color-text-subtle)]">
+                        {a.width} × {a.height}
+                      </span>
+                    )}
+                  </span>
+                )}
                 <button
                   type="button"
                   // Toques y clics los resuelve el tablero; aquí solo entra el teclado.
                   onClick={(e) => {
                     if (e.detail !== 0) return;
-                    if (markMode) onAddPoint(a.id, 0.5, 0.5);
-                    else onToggle(a.id);
+                    if (tool === "mark") onAddPoint(a.id, 0.5, 0.5);
+                    else onTap(a.id, multi || e.shiftKey);
                   }}
-                  aria-pressed={order >= 0}
+                  aria-pressed={isPicked || order >= 0}
                   aria-label={order >= 0 ? `${a.name}, @Imagen ${order + 1}` : a.name}
-                  className="block size-full focus-visible:outline-2 focus-visible:outline-white"
-                  style={order >= 0 ? { outline: `${3 / view.k}px solid var(--color-noa)` } : undefined}
+                  className="block size-full cursor-[inherit] focus-visible:outline-2 focus-visible:outline-white"
+                  style={outline ? { outline: `${2 / view.k}px solid ${outline}`, outlineOffset: `${1 / view.k}px` } : undefined}
                 >
-                  <img src={a.src} alt="" draggable={false} className="pointer-events-none size-full object-fill" />
+                  <img src={pieceSrc(a)} alt="" draggable={false} className="pointer-events-none size-full object-fill" />
                 </button>
                 {order >= 0 && (
                   <span
@@ -250,65 +488,148 @@ export function StudioCanvas({
                       key={p.id}
                       type="button"
                       data-nocanvas
-                      onClick={() => onEditPoint(p.n)}
+                      onPointerDown={() => (pressedPoint.current = p.id)}
+                      // El toque que crea el punto termina en un clic sobre él: ese no lo abre.
+                      onClick={(e) => (e.detail === 0 || pressedPoint.current === p.id) && onEditPoint(p.n)}
                       aria-label={`Punto ${p.n}${p.note ? `: ${p.note}` : ""}. Editar`}
-                      className="absolute flex size-7 items-center justify-center rounded-full border-2 border-white bg-black/80 text-[12px] font-bold text-[var(--color-noa)] shadow-lg"
+                      className="absolute flex size-7 items-center justify-center rounded-full bg-[var(--color-noa)] text-[12px] font-bold text-black shadow-[0_0_0_2px_#111,0_2px_9px_rgba(0,0,0,0.6)] hover:bg-white"
                       style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%`, transform: `translate(-50%, -50%) scale(${1 / view.k})` }}
                     >
                       {p.n}
                     </button>
                   ))}
+                {isPicked &&
+                  picked.length === 1 &&
+                  tool === "select" &&
+                  CORNERS.map((corner) => (
+                    <span
+                      key={corner}
+                      aria-hidden
+                      data-corner={corner}
+                      // Se ve chico pero se agarra con el dedo: el área alrededor también cuenta.
+                      className={cn(
+                        "absolute size-2.5 rounded-[3px] border border-[var(--color-brand-cyan)] bg-white before:absolute before:-inset-2 pointer-coarse:size-3.5 pointer-coarse:rounded-full pointer-coarse:before:-inset-4",
+                        HANDLE[corner],
+                      )}
+                      style={{ transform: `translate(-50%, -50%) scale(${1 / view.k})` }}
+                    />
+                  ))}
               </div>
             );
           })}
+          {drag?.kind === "marquee" && (
+            <div
+              data-marquee
+              className="pointer-events-none absolute bg-[var(--color-brand-cyan)]/[0.13]"
+              style={{
+                left: drag.box.x,
+                top: drag.box.y,
+                width: drag.box.w,
+                height: drag.box.h,
+                outline: `${1 / view.k}px solid var(--color-brand-cyan)`,
+              }}
+            />
+          )}
         </div>
       </div>
 
       {!assets.length && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
-          <p className="text-sm text-white/55">El lienzo está vacío. Añade una imagen o describe lo que quieres crear.</p>
-          <Button type="button" className="pointer-events-auto" leadingIcon={<ImagePlus className="size-4" />} onClick={onAddImages}>
-            Añadir imagen
-          </Button>
+          <p className="font-[family-name:var(--font-display)] text-[17px] font-semibold">{empty ? "Un lienzo en blanco" : "Todo está oculto"}</p>
+          <p className="max-w-[300px] text-sm text-white/55">
+            {empty ? "Arrastra imágenes o describe una idea." : "Muestra las piezas de esta página desde Capas."}
+          </p>
+          {empty && !short && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              className="pointer-events-auto"
+              leadingIcon={<ImagePlus className="size-4" />}
+              onClick={onAddImages}
+            >
+              Añadir imágenes
+            </Button>
+          )}
         </div>
       )}
 
-      {markMode && (
-        <p className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/75 px-3 py-1 text-[12px] text-white/90">
-          Toca las zonas a cambiar · {points.length}/10
-        </p>
-      )}
-
-      <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 pointer-events-none">
-        <Button
-          type="button"
-          size="sm"
-          variant={markMode ? "primary" : "secondary"}
-          aria-pressed={markMode}
-          title="Marcar zonas (M)"
-          leadingIcon={<MapPin className="size-4" />}
-          onClick={onToggleMarkMode}
-          className="pointer-events-auto"
-        >
-          {markMode ? "Listo" : "Marcar"}
-        </Button>
-        <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-[var(--color-border-hi)] bg-[var(--color-bg-elevated)] p-0.5">
-          <IconButton size="sm" label="Alejar" icon={<Minus className="size-4" />} onClick={() => zoomButton(1 / 1.25)} />
-          <button
-            type="button"
-            onClick={() => {
-              autoFit.current = true;
-              fit();
-            }}
-            title="Ver todo"
-            aria-label={`Zoom ${Math.round(view.k * 100)}%. Ver todo`}
-            className="min-w-[52px] font-mono text-[12px] text-white/85"
-          >
-            {Math.round(view.k * 100)}%
-          </button>
-          <IconButton size="sm" label="Acercar" icon={<Plus className="size-4" />} onClick={() => zoomButton(1.25)} />
-        </div>
+      <div className="pointer-events-none absolute inset-x-2 top-2 flex items-start justify-between gap-1.5 md:inset-x-3.5 md:top-3.5">
+        {top(compact)}
+        {history}
       </div>
+
+      {anchor?.visible && !drag && tool === "select" && !short && (
+        <ActionDock x={anchor.x} y={anchor.y} width={size.w} height={size.h} below={touch ? 112 : 66}>
+          {action(size.w < 780)}
+        </ActionDock>
+      )}
+
+      <div className="pointer-events-none absolute inset-x-2 bottom-2 flex flex-col items-center gap-1.5 md:bottom-3.5">
+        {tool === "mark" && (
+          <p role="status" className="rounded-full bg-[var(--color-bg-elevated)]/95 px-3 py-1 text-[12px] text-white/90">
+            Toca las zonas a cambiar · {points.length}/{MAX_POINTS}
+          </p>
+        )}
+        {touch && <TapBar tool={tool} multi={multi} onTool={onTool} onMulti={onMulti} onChat={onChat} />}
+        {!short && (
+          <ToolsBar
+            tool={tool}
+            touch={touch}
+            onTool={onTool}
+            onNote={(kind) => onNote(kind, center())}
+            onAddImages={onAddImages}
+            onCreate={onChat}
+          />
+        )}
+      </div>
+      {!short && (
+        <div className={cn("pointer-events-none absolute right-2 md:right-3.5", compact ? "bottom-[108px]" : "bottom-2 md:bottom-3.5")}>
+          <ZoomBar zoom={view.k} onZoom={(k) => zoomTo(() => k)} onStep={(factor) => zoomTo((k) => k * factor)} onFit={fitAll} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Coloca las acciones encima de lo elegido, sin salirse del lienzo ni tapar las otras barras. */
+function ActionDock({
+  x,
+  y,
+  width,
+  height,
+  below,
+  children,
+}: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  below: number;
+  children: ReactNode;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [own, setOwn] = useState({ w: 0, h: 44 });
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setOwn({ w: el.offsetWidth, h: el.offsetHeight }));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div
+      ref={box}
+      data-actions
+      className="absolute w-max"
+      style={{
+        maxWidth: width - 16,
+        left: clamp(x - own.w / 2, 8, Math.max(8, width - own.w - 8)),
+        top: clamp(y - own.h - 30, 62, Math.max(62, height - own.h - below)),
+        visibility: own.w ? undefined : "hidden",
+      }}
+    >
+      {children}
     </div>
   );
 }

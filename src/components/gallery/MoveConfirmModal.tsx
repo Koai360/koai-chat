@@ -92,7 +92,7 @@ export function MoveConfirmModal({
             value={pin}
             onChange={(e) => setPin(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void confirm()}
-            className="mt-1 w-full h-11 rounded-xl bg-[var(--color-bg-input)] border border-white/15 px-3 text-[16px] text-white"
+            className="mt-1 w-full h-11 rounded-xl bg-[var(--color-bg-input)] border border-[var(--color-border-hi)] px-3 text-[16px] text-white"
           />
         </label>
       )}

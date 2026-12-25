@@ -3,7 +3,7 @@ import { cn } from "@/lib/cn";
 
 const button =
   "flex items-center justify-center gap-1.5 h-11 px-3.5 rounded-full text-[13px] font-medium whitespace-nowrap transition-colors disabled:opacity-40";
-const quiet = "text-white/75 hover:text-white hover:bg-white/[0.08]";
+const quiet = "text-white/75 hover:text-white hover:bg-[var(--color-hi)]";
 
 interface BatchActionBarProps {
   count: number;
@@ -50,7 +50,7 @@ export function BatchActionBar({
           onClick={onMove}
           disabled={count === 0}
           aria-label={moveLong}
-          className={cn(button, "bg-white/[0.08] hover:bg-white/[0.16] text-white")}
+          className={cn(button, "bg-[var(--color-hi)] hover:bg-[var(--color-border-strong)] text-white")}
         >
           {privateView ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
           <span className="md:hidden">{privateView ? "A general" : "A privado"}</span>
@@ -60,7 +60,7 @@ export function BatchActionBar({
           type="button"
           onClick={onDelete}
           disabled={count === 0}
-          className={cn(button, "text-red-400 bg-red-500/10 hover:bg-red-500/20")}
+          className={cn(button, "text-[var(--color-danger)] bg-[var(--color-danger-soft)] hover:bg-[var(--color-danger)]/25")}
         >
           <Trash2 className="size-4" />
           <span aria-live="polite">{count ? `Eliminar (${count})` : "Eliminar"}</span>

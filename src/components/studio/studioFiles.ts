@@ -3,9 +3,10 @@
 export const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 export const IMAGE_ACCEPT = "image/png,image/jpeg,image/webp";
 
+export const downloadText = (name: string, text: string, type: string): Promise<void> => downloadFile(new File([text], name, { type }));
+
 /** En la PWA de iOS `<a download>` no guarda bien: allí se usa la hoja de compartir. */
-export async function downloadText(name: string, text: string, type: string): Promise<void> {
-  const file = new File([text], name, { type });
+export async function downloadFile(file: File): Promise<void> {
   if (window.matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
@@ -17,7 +18,7 @@ export async function downloadText(name: string, text: string, type: string): Pr
   const url = URL.createObjectURL(file);
   const a = document.createElement("a");
   a.href = url;
-  a.download = name;
+  a.download = file.name;
   document.body.appendChild(a);
   a.click();
   a.remove();

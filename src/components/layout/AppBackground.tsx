@@ -1,13 +1,8 @@
 /**
- * AppBackground — capa visual fija detrás de toda la app.
- *
- * Implementación CSS-only en globals.css (.app-bg) con:
- * - Black base + indigo gradient bottom-up + violet glow
- * - Breath animation 18s (opacity 1.0 ↔ 0.85)
- * - Respeta prefers-reduced-motion (sin animación)
- *
- * En Fase 1+ agregamos opcional aurora particle field (canvas) detrás de este layer.
+ * AppBackground — capa visual fija detrás de toda la app (CSS en globals.css, .app-bg).
+ * NOA 4.4: negro puro con resplandor navy desde abajo, quieto; respira sólo mientras Noa
+ * trabaja (html[data-noa="live"]). `subtle`: atenuado en las pantallas que no son el chat.
  */
-export function AppBackground() {
-  return <div className="app-bg" aria-hidden />;
+export function AppBackground({ subtle = false }: { subtle?: boolean }) {
+  return <div className="app-bg" data-subtle={subtle || undefined} aria-hidden />;
 }

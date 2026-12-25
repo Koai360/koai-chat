@@ -32,7 +32,7 @@ export function TopBar({ onMenu, onNewChat, modelMode, onModelModeChange }: TopB
         variant="ghost"
         size="lg"
         onClick={onMenu}
-        className="text-[var(--color-noa)] hover:text-[var(--color-noa)]"
+        className="text-[var(--color-noa)]! hover:text-[var(--color-noa)]!"
       />
 
       <ModelPicker mode={modelMode} onChange={onModelModeChange} />
@@ -44,7 +44,7 @@ export function TopBar({ onMenu, onNewChat, modelMode, onModelModeChange }: TopB
         variant="ghost"
         size="lg"
         onClick={onNewChat}
-        className="text-[var(--color-noa)] hover:text-[var(--color-noa)]"
+        className="text-[var(--color-noa)]! hover:text-[var(--color-noa)]!"
       />
     </header>
   );

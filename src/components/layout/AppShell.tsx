@@ -224,7 +224,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
 
   return (
     <>
-      <AppBackground />
+      <AppBackground subtle={route.kind !== "chat"} />
       <CommandPalette
         open={paletteOpen}
         onClose={closePalette}

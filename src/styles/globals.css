@@ -202,6 +202,13 @@ body {
   overflow: hidden;
 }
 
+/* 4.4: el color de fondo lo pone <html> (más abajo). Si <body> o #root pintan el suyo,
+   tapan .app-bg (z-index -1) y el resplandor no se ve. */
+body,
+#root {
+  background: transparent;
+}
+
 /* S161 — BUG raíz de touch targets: este reset estaba SIN @layer, y el CSS
    sin capa le gana a TODAS las utilidades de Tailwind (@layer utilities) →
    las utilidades de padding en <button> estaban MUERTAS en toda la app (botones de 30px
@@ -218,11 +225,19 @@ body {
   }
 }
 
+/* 4.4: fondo y borde van en @layer base (mismo fallo que el de button en S161): sin capa
+   anulaban las clases de cada campo y los buscadores salían sin su caja. */
+@layer base {
+  input,
+  textarea {
+    background: none;
+    border: none;
+  }
+}
+
 input,
 textarea {
   font-family: inherit;
-  background: none;
-  border: none;
   outline: none;
   color: inherit;
   font-size: 16px; /* prevent iOS zoom */
@@ -251,6 +266,11 @@ pre {
 /* ============================================================
    APP BACKGROUND · negro con resplandor navy desde abajo
    ============================================================ */
+
+/* Fuera del chat (galería, ajustes…) el resplandor baja para no competir con el contenido. */
+.app-bg[data-subtle] {
+  opacity: 0.45;
+}
 
 .app-bg {
   position: fixed;

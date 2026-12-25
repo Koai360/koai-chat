@@ -41,10 +41,10 @@ export function LoginScreen({ mountGoogleButton, error, loading }: LoginScreenPr
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5, ease: [0.2, 0.8, 0.2, 1] }}
-            className="flex flex-col items-center text-center w-full max-w-[320px]"
+            className="flex flex-col items-center text-center w-full max-w-[360px]"
           >
             {/* S332: el wordmark ES el nombre — el panel de marca lo muestra; acá va el saludo. */}
-            <h1 className="display text-[29px] md:text-[32px] font-bold tracking-[-0.04em] leading-tight text-[var(--color-text)] text-balance">
+            <h1 className="display text-[29px] md:text-[32px] font-bold tracking-[-0.04em] leading-tight text-[var(--color-text)]">
               Te damos la bienvenida
             </h1>
             <p className="text-[var(--color-text-muted)] text-[15px] md:text-base mt-3 mb-8 leading-relaxed">
@@ -68,7 +68,7 @@ export function LoginScreen({ mountGoogleButton, error, loading }: LoginScreenPr
               </div>
             )}
 
-            <p className="flex items-center justify-center gap-1.5 w-full text-[var(--color-text-muted)] text-[13px] mt-5 pb-6 border-b border-[var(--color-border)]">
+            <p className="flex items-center justify-center gap-1.5 w-full text-[var(--color-text-muted)] text-[13px] mt-5">
               <Lock className="size-3.5 shrink-0" aria-hidden />
               Solo accesible para el equipo @koai360.com
             </p>

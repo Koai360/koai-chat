@@ -221,7 +221,7 @@ export function Sidebar({
           "hidden md:flex flex-col items-center justify-between",
           "w-[60px] h-full shrink-0",
           "bg-[var(--color-rail)]/95 border-r border-[var(--color-border)]",
-          "py-3 safe-top safe-bottom z-30 relative",
+          "pt-[calc(var(--sat)+0.75rem)] pb-[calc(var(--sab)+0.75rem)] z-30 relative",
         )}
       >
         <div className="flex flex-col items-center gap-2">

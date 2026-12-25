@@ -1,13 +1,42 @@
 import { forwardRef, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
-import { ArrowUp, Mic, Phone, Plus, Shield, Square, X, FileText, Image as ImageIcon } from "lucide-react";
+import { DropdownMenu as DM } from "radix-ui";
+import {
+  ArrowUp,
+  AtSign,
+  BadgeDollarSign,
+  BellRing,
+  ChartColumn,
+  ChevronLeft,
+  ChevronRight,
+  Files,
+  FileText,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  ListChecks,
+  MessagesSquare,
+  Mic,
+  Package,
+  Paperclip,
+  Plus,
+  ScanText,
+  Shield,
+  Sparkles,
+  Square,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { IconButton } from "@/components/ui/IconButton";
 import { VoiceBar } from "./VoiceBar";
 import { VoiceLiveBar } from "./VoiceLiveBar";
 import { ImageEnginePicker } from "./ImageEnginePicker";
 import { ComposerModelPicker } from "./ModelPicker";
 import type { ImageEngine } from "@/lib/imageEngine";
+import { getChatFileUrl } from "@/lib/api";
+import { navigate } from "@/lib/routing";
+import type { ChatMessage } from "@/types/api";
 import { cn } from "@/lib/cn";
 
 export interface AttachedFile {
@@ -22,7 +51,11 @@ export interface AttachedFile {
 interface ChatInputProps {
   /** Retornar `false` (o Promise<false>) si el envío NO fue aceptado — el
    *  input restaura el texto/adjuntos para no perder lo tipeado (S158-b). */
-  onSend: (text: string, attachments?: AttachedFile[]) => void | boolean | Promise<void | boolean>;
+  onSend: (
+    text: string,
+    attachments?: AttachedFile[],
+    complement?: string | null,
+  ) => void | boolean | Promise<void | boolean>;
   onStop?: () => void;
   loading?: boolean;
   /** S163: mensajes en cola (tipeados mientras Noa respondía) */
@@ -41,7 +74,33 @@ interface ChatInputProps {
   conversationId?: string | null;
   /** S322 — al colgar: recargar el chat y navegar si la conversación es nueva. */
   onVoiceLiveEnd?: (conversationId: string | null) => void;
+  /** 4.4 — mensajes de la conversación: de acá salen los «Archivos del chat». */
+  messages?: ChatMessage[];
+  /** 4.4 — flag del servidor `complements_pack`: habilita @kira, @koaihub, @ads, @web… */
+  complementsPack?: boolean;
+  /** 4.4 — qué está pasando en el campo, para el logotipo del inicio. */
+  onActivity?: (activity: "idle" | "typing" | "listening") => void;
 }
+
+/** Complementos `@` del backend (koai/complements.py). `pack` = sólo con el flag encendido. */
+interface Complement {
+  id: string;
+  handle: string;
+  title: string;
+  hint: string;
+  icon: LucideIcon;
+  color: string;
+  pack?: boolean;
+}
+const COMPLEMENTS: Complement[] = [
+  { id: "image", handle: "@imagen", title: "Crear imagen", hint: "Genera una imagen en este chat", icon: ImageIcon, color: "#86a6ff" },
+  { id: "kira", handle: "@kira", title: "Kira", hint: "Consultar clientes y conversaciones", icon: MessagesSquare, color: "#68d6b4", pack: true },
+  { id: "koaihub", handle: "@koaihub", title: "KoaiHub", hint: "Consultar pedidos, facturas y pagos", icon: Package, color: "#50bfff", pack: true },
+  { id: "ads", handle: "@ads", title: "ATLAS", hint: "Análisis de anuncios", icon: ChartColumn, color: "#a678ff", pack: true },
+  { id: "web", handle: "@web", title: "Buscar en la web", hint: "Responde con fuentes", icon: Globe, color: "#53ddfa", pack: true },
+  { id: "pdf", handle: "@pdf", title: "Entregar en PDF", hint: "Documento para descargar", icon: FileText, color: "#ffb454", pack: true },
+  { id: "recordame", handle: "@recordame", title: "Recordatorio", hint: "Programa un aviso", icon: BellRing, color: "#b6d94f", pack: true },
+];
 
 const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB safety cap
 const IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/heic", "image/heif"];
@@ -67,7 +126,7 @@ const SUPPORTS_FIELD_SIZING =
  * ChatInput — campo de dos niveles con textarea autogrow.
  *
  * Layout: arriba el texto; abajo, de izquierda a derecha,
- *   + (attach) · 🛡 (private mode toggle) · motor de imagen · … · modelo · 🎤 · llamada · → (send)
+ *   + (menú de recursos) · 🛡 (private mode toggle) · motor de imagen · complemento · … · modelo · llamada · 🎤 · → (send)
  *
  * Send button SOLO visible si hay texto o loading. Si loading → Square (stop).
  *
@@ -93,13 +152,20 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
     voiceLive = false,
     conversationId = null,
     onVoiceLiveEnd,
+      messages,
+      complementsPack = false,
+      onActivity,
     },
     ref,
   ) => {
     const [value, setValue] = useState("");
     const [attachments, setAttachments] = useState<AttachedFile[]>([]);
     const [voiceActive, setVoiceActive] = useState(false);
+    const [complement, setComplement] = useState<Complement | null>(null);
     const internalRef = useRef<HTMLTextAreaElement>(null);
+    const boxRef = useRef<HTMLDivElement>(null);
+    /** Texto que espera a que se elija el archivo («Analizar archivo»). */
+    const promptAfterPick = useRef<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const textareaRef = (ref as React.RefObject<HTMLTextAreaElement>) ?? internalRef;
 
@@ -148,6 +214,29 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    /** Deja una instrucción lista para completar. Un borrador empezado no se pierde. */
+    const composeText = (text: string) => {
+      setValue((prev) => (prev.trim() && !prev.includes(text.trim()) ? `${prev.trimEnd()}\n${text}` : text));
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        adjustHeight();
+        el.setSelectionRange(el.value.length, el.value.length);
+        el.scrollTop = el.scrollHeight;
+      });
+    };
+    // Atajos del inicio (Pedidos, Cobranza, Cotizar).
+    useEffect(() => {
+      const onCompose = (e: Event) => {
+        const text = (e as CustomEvent<{ text?: string }>).detail?.text;
+        if (text) composeText(text);
+      };
+      window.addEventListener("noa-compose", onCompose);
+      return () => window.removeEventListener("noa-compose", onCompose);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
     const handleVoiceStart = () => setVoiceActive(true);
     const handleVoiceCancel = () => setVoiceActive(false);
     // S322 — llamada en tiempo real (reemplaza el pill mientras dura)
@@ -157,15 +246,29 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
       setLiveActive(false);
       onVoiceLiveEnd?.(convId);
     };
+    // El logotipo del inicio se acelera 640 ms con cada tecla y sigue a la voz.
+    const typingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const talking = voiceActive || liveActive;
+    useEffect(() => {
+      onActivity?.(talking ? "listening" : "idle");
+      return () => clearTimeout(typingTimer.current);
+    }, [talking, onActivity]);
+    const noteTyping = () => {
+      if (!onActivity) return;
+      clearTimeout(typingTimer.current);
+      onActivity("typing");
+      typingTimer.current = setTimeout(() => onActivity("idle"), 640);
+    };
     const handleVoiceTranscript = (text: string) => {
       setVoiceActive(false);
       if (autoSendVoice) {
         // Send directo sin mostrar texto en el input — UX más rápida.
         // Si ya había texto tipeado, se combina (no se descarta).
         const combined = value.trim() ? `${value.trim()} ${text}` : text;
-        void onSend(combined, attachments.length > 0 ? attachments : undefined);
+        void onSend(combined, attachments.length > 0 ? attachments : undefined, complement?.id);
         setValue("");
         setAttachments([]);
+        setComplement(null);
       } else {
         // Populate el input para que el user edite antes de send
         setValue((prev) => (prev ? `${prev} ${text}` : text));
@@ -185,13 +288,17 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
       }
     };
 
-    const handleAttachClick = () => {
+    /** `prompt`: instrucción que se escribe recién cuando se eligió un archivo. */
+    const pickFiles = (prompt: string | null = null) => {
+      promptAfterPick.current = prompt;
       fileInputRef.current?.click();
     };
 
     const handleFilesPicked = async (e: ChangeEvent<HTMLInputElement>) => {
       const files = Array.from(e.target.files ?? []);
       e.target.value = ""; // reset input para permitir re-selección del mismo archivo
+      const prompt = promptAfterPick.current;
+      promptAfterPick.current = null;
       if (files.length === 0) return;
 
       const next: AttachedFile[] = [];
@@ -219,6 +326,7 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
         }
       }
       setAttachments((prev) => [...prev, ...next]);
+      if (prompt && next.length > 0) composeText(prompt);
     };
 
     const removeAttachment = (idx: number) => {
@@ -240,6 +348,7 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
 
     const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       setValue(e.target.value);
+      noteTyping();
       requestAnimationFrame(adjustHeight);
     };
 
@@ -264,17 +373,20 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
       // antes un fallo de createConversation perdía el mensaje tipeado (S158-b)
       const prevValue = value;
       const prevAttachments = attachments;
+      const prevComplement = complement;
       setValue("");
       setAttachments([]);
+      setComplement(null);
       requestAnimationFrame(() => {
         if (textareaRef.current) textareaRef.current.style.height = "auto";
       });
       const ok = await Promise.resolve(
-        onSend(text, prevAttachments.length > 0 ? prevAttachments : undefined),
+        onSend(text, prevAttachments.length > 0 ? prevAttachments : undefined, prevComplement?.id),
       ).catch(() => false);
       if (ok === false) {
         setValue(prevValue);
         setAttachments(prevAttachments);
+        setComplement(prevComplement);
         requestAnimationFrame(adjustHeight);
       }
     };
@@ -326,6 +438,7 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
 
           {!voiceActive && !liveActive && (
           <div
+            ref={boxRef}
             data-writing={hasContent || undefined}
             // 4.4: campo de dos niveles (texto arriba, controles abajo). El contorno
             // vive en .magic-border (globals.css): degradado fino y giro al escribir.
@@ -363,12 +476,16 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
                 botón, el sheet apunta al + (o sube desde abajo en iPhone).
                 opacity-0 (no `hidden`/`visibility`) para conservar el rect. */}
             <div className="relative shrink-0">
-              <IconButton
-                icon={<Plus className="size-[20px]" strokeWidth={2.2} />}
-                label="Adjuntar archivos"
-                variant="ghost"
-                size="md"
-                onClick={handleAttachClick}
+              <ResourcesMenu
+                boxRef={boxRef}
+                messages={messages}
+                complementsPack={complementsPack}
+                onPickFiles={pickFiles}
+                onCompose={composeText}
+                onComplement={(next) => {
+                  setComplement(next);
+                  requestAnimationFrame(() => textareaRef.current?.focus());
+                }}
               />
               <input
                 ref={fileInputRef}
@@ -404,6 +521,21 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
               />
             )}
 
+            {complement && (
+              <span className="min-w-0 inline-flex items-center gap-1.5 h-8 rounded-full border border-[var(--color-border-hi)] bg-[var(--color-hi)] pl-2.5 pr-1 text-[13px] text-[var(--color-text)]">
+                <complement.icon className="size-[15px] shrink-0" style={{ color: complement.color }} aria-hidden />
+                <span className="truncate">{complement.handle}</span>
+                <button
+                  type="button"
+                  onClick={() => setComplement(null)}
+                  aria-label={`Quitar ${complement.handle}`}
+                  className="relative shrink-0 size-6 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] after:absolute after:-inset-2 after:content-['']"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </span>
+            )}
+
             <div className="flex-1 min-w-0" />
 
             {/* NOA 4.4 — selector de modelo sólo en escritorio; en móvil está en TopBar */}
@@ -411,6 +543,17 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
               <ComposerModelPicker />
             </div>
 
+            {/* S322 — llamada en tiempo real: sólo con el flag `voice_live` del usuario */}
+            {!loading && voiceLive && (
+              <IconButton
+                icon={<VoiceBars />}
+                label="Llamar a Noa"
+                variant="ghost"
+                size="md"
+                onClick={handleLiveStart}
+                className="shrink-0"
+              />
+            )}
             {/* Right actions — mic SIEMPRE disponible (S161: antes desaparecía
                 con texto/adjuntos y no se podía seguir dictando) */}
             {!loading && (
@@ -421,17 +564,6 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
                 size="md"
                 onClick={handleVoiceStart}
                 className="shrink-0"
-              />
-            )}
-            {/* S322 — llamada en tiempo real: sólo con el flag `voice_live` del usuario */}
-            {!loading && voiceLive && (
-              <IconButton
-                icon={<Phone className="size-[18px]" />}
-                label="Llamar a Noa"
-                variant="ghost"
-                size="md"
-                onClick={handleLiveStart}
-                className="shrink-0 text-[var(--color-noa)]"
               />
             )}
             <AnimatePresence mode="wait" initial={false}>
@@ -483,6 +615,266 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
   },
 );
 ChatInput.displayName = "ChatInput";
+
+// ============================================================================
+// Menú de recursos (+)
+// ============================================================================
+
+/** Barras de voz lima (4.4). */
+function VoiceBars() {
+  return (
+    <span className="noa-bars" aria-hidden>
+      <i />
+      <i />
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+
+interface ChatFile {
+  key: string;
+  name: string;
+  detail: string;
+  image: boolean;
+  open: () => void;
+}
+
+/** Archivos e imágenes de la conversación, los últimos primero. */
+function chatFiles(messages: ChatMessage[]): ChatFile[] {
+  const files: ChatFile[] = [];
+  for (const m of messages) {
+    if (m.image) {
+      const url = m.image;
+      files.push({
+        key: `${m.id}-img`,
+        name: m.role === "user" ? "Imagen que enviaste" : "Imagen de Noa",
+        detail: "Imagen",
+        image: true,
+        open: () => void window.open(url, "_blank", "noopener"),
+      });
+    }
+    for (const f of m.attachments ?? []) {
+      files.push({
+        key: f.file_id,
+        name: f.name,
+        detail: f.size ? formatSize(f.size) : "Archivo",
+        image: f.kind === "image",
+        open: () => void openChatFile(f.file_id),
+      });
+    }
+  }
+  return files.reverse();
+}
+
+/** La pestaña se abre en el mismo toque: Safari bloquea la que se abre después de esperar. */
+async function openChatFile(fileId: string) {
+  const win = window.open("", "_blank");
+  try {
+    const { url } = await getChatFileUrl(fileId, true);
+    if (win) win.location.href = url;
+    else window.location.href = url;
+  } catch {
+    win?.close();
+    toast.error("No se pudo abrir el archivo.");
+  }
+}
+
+type MenuView = "main" | "complements" | "files";
+
+/**
+ * ResourcesMenu — el «+» del campo (4.4): ocupa el ancho del campo y sube desde él.
+ *
+ * «Subir archivo o foto» dispara el mismo `<input type=file>` de siempre dentro del toque, así
+ * iOS sigue mostrando su hoja nativa (Fototeca / Tomar foto / Archivos).
+ */
+function ResourcesMenu({
+  boxRef,
+  messages = [],
+  complementsPack,
+  onPickFiles,
+  onCompose,
+  onComplement,
+}: {
+  boxRef: React.RefObject<HTMLDivElement | null>;
+  messages?: ChatMessage[];
+  complementsPack: boolean;
+  onPickFiles: (prompt?: string | null) => void;
+  onCompose: (text: string) => void;
+  onComplement: (complement: Complement) => void;
+}) {
+  const [view, setView] = useState<MenuView>("main");
+  const [anchor, setAnchor] = useState({ width: 320, side: 8, align: 0 });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  /** La acción elegida ya puso el foco donde va: el menú no se lo devuelve al «+». */
+  const keepFocus = useRef(false);
+
+  const handleOpenChange = (open: boolean) => {
+    if (!open) return;
+    keepFocus.current = false;
+    setView("main");
+    const box = boxRef.current?.getBoundingClientRect();
+    const trigger = triggerRef.current?.getBoundingClientRect();
+    if (box && trigger) {
+      setAnchor({ width: box.width, side: trigger.top - box.top + 7, align: box.left - trigger.left });
+    }
+  };
+
+  const show = (next: MenuView) => (e: Event) => {
+    e.preventDefault(); // no cierra: cambia de lista
+    setView(next);
+    requestAnimationFrame(() => contentRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
+  };
+  const write = (text: string) => () => {
+    keepFocus.current = true;
+    onCompose(text);
+  };
+
+  const files = view === "files" ? chatFiles(messages) : [];
+  const complements = COMPLEMENTS.filter((c) => complementsPack || !c.pack);
+
+  return (
+    <DM.Root onOpenChange={handleOpenChange}>
+      <DM.Trigger asChild>
+        <IconButton
+          ref={triggerRef}
+          icon={<Plus className="size-[20px]" strokeWidth={2.2} />}
+          label="Adjuntar archivos"
+          variant="ghost"
+          size="md"
+          className="data-[state=open]:bg-[var(--color-hi)] data-[state=open]:text-white"
+        />
+      </DM.Trigger>
+      <DM.Portal>
+        <DM.Content
+          ref={contentRef}
+          side="top"
+          align="start"
+          sideOffset={anchor.side}
+          alignOffset={anchor.align}
+          collisionPadding={8}
+          aria-label="Añadir recursos"
+          onCloseAutoFocus={(e) => {
+            if (keepFocus.current) e.preventDefault();
+          }}
+          style={{ width: anchor.width }}
+          className="z-50 p-1.5 rounded-[18px] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto overscroll-contain bg-[var(--color-bg-overlay)] border border-[#27272b] shadow-[0_20px_60px_rgba(0,0,0,0.6)]"
+        >
+          {view === "main" && (
+            <>
+              <MenuRow icon={Paperclip} title="Subir archivo o foto" hint="Desde este dispositivo" onSelect={() => onPickFiles()} />
+              <MenuRow
+                icon={Layers}
+                color="#86a6ff"
+                title="Creación de imágenes"
+                hint="Abrir proyectos y lienzo"
+                onSelect={() => navigate({ kind: "creacion-imagenes" })}
+              />
+              <MenuRow
+                icon={BadgeDollarSign}
+                color="#50bfff"
+                title="Cotizar"
+                hint="Preparar una cotización"
+                onSelect={write("Quiero preparar una cotización para ")}
+              />
+              <MenuRow
+                icon={ScanText}
+                color="#a678ff"
+                title="Analizar archivo"
+                hint="Revisar datos y documentos"
+                onSelect={() => {
+                  keepFocus.current = true;
+                  onPickFiles("Analiza este archivo y resume lo importante: ");
+                }}
+              />
+              <MenuRow
+                icon={Sparkles}
+                color="#b6d94f"
+                title="Crear contenido"
+                hint="Redactar un texto de campaña"
+                onSelect={write("Redacta un texto de campaña para ")}
+              />
+              <MenuRow
+                icon={ListChecks}
+                color="#68d6b4"
+                title="Planificar"
+                hint="Organizar el trabajo por pasos"
+                onSelect={write("Ayúdame a planificar, paso a paso, ")}
+              />
+              <DM.Separator className="my-1 mx-2 h-px bg-[var(--color-border)]" />
+              <MenuRow icon={AtSign} color="#53ddfa" title="Complementos" hint="Menciones @ de Noa" more onSelect={show("complements")} />
+              <MenuRow icon={Files} title="Archivos del chat" hint="Lo que ya está en esta conversación" more onSelect={show("files")} />
+            </>
+          )}
+
+          {view !== "main" && (
+            <MenuRow
+              icon={ChevronLeft}
+              title={view === "complements" ? "Complementos" : "Archivos del chat"}
+              hint="Volver"
+              onSelect={show("main")}
+            />
+          )}
+
+          {view === "complements" &&
+            complements.map((c) => (
+              <MenuRow
+                key={c.id}
+                icon={c.icon}
+                color={c.color}
+                title={c.title}
+                hint={`${c.hint} · ${c.handle}`}
+                onSelect={() => {
+                  keepFocus.current = true;
+                  onComplement(c);
+                }}
+              />
+            ))}
+
+          {view === "files" && files.length === 0 && (
+            <>
+              <p className="px-3 py-2 text-[13.5px] text-[var(--color-text-muted)]">Esta conversación todavía no tiene archivos.</p>
+              <MenuRow icon={Paperclip} title="Subir archivo o foto" hint="Desde este dispositivo" onSelect={() => onPickFiles()} />
+            </>
+          )}
+          {files.map((f) => (
+            <MenuRow key={f.key} icon={f.image ? ImageIcon : FileText} title={f.name} hint={f.detail} onSelect={f.open} />
+          ))}
+        </DM.Content>
+      </DM.Portal>
+    </DM.Root>
+  );
+}
+
+function MenuRow({
+  icon: Icon,
+  title,
+  hint,
+  color,
+  more = false,
+  onSelect,
+}: {
+  icon: LucideIcon;
+  title: string;
+  hint: string;
+  color?: string;
+  more?: boolean;
+  onSelect: (e: Event) => void;
+}) {
+  return (
+    <DM.Item
+      onSelect={onSelect}
+      className="flex items-center gap-3 px-2.5 min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14px] text-[var(--color-text)] cursor-pointer outline-none data-[highlighted]:bg-[var(--color-hi)]"
+    >
+      <Icon className="size-[17px] shrink-0 text-[var(--color-text-muted)]" style={{ color }} strokeWidth={1.9} aria-hidden />
+      <span className="shrink-0 max-w-[62%] truncate">{title}</span>
+      <span className="flex-1 min-w-0 truncate text-[13.5px] text-[var(--color-text-subtle)]">{hint}</span>
+      {more && <ChevronRight className="size-4 shrink-0 text-[var(--color-text-subtle)]" aria-hidden />}
+    </DM.Item>
+  );
+}
 
 // ============================================================================
 // Helpers

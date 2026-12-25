@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   PanelLeft,
@@ -16,6 +16,18 @@ import {
   Palette,
   Pencil,
   Trash2,
+  Bell,
+  Brain,
+  Check,
+  ChevronDown,
+  Folder,
+  FolderInput,
+  LayoutGrid,
+  Pin,
+  PinOff,
+  Search,
+  Sun,
+  Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
 import { NoaWordmark } from "@/components/brand/NoaWordmark";
@@ -25,34 +37,9 @@ import { InlineConfirm, InlineRename } from "@/components/ui/InlineConfirm";
 import { cn } from "@/lib/cn";
 import type { AuthUser, Conversation } from "@/types/api";
 import { navigate, type Route } from "@/lib/routing";
-import { renameConversation as apiRenameConversation, deleteConversation as apiDeleteConversation, listInbox } from "@/lib/api";
+import { renameConversation as apiRenameConversation, deleteConversation as apiDeleteConversation } from "@/lib/api";
+import { PROJECT_NAME_MAX, useChatOrganization, type ChatProject } from "@/lib/chatProjects";
 import { openPalette, MOD_LABEL } from "@/hooks/useHotkeys";
-import { Search } from "lucide-react";
-
-/** Cuenta de dudas pendientes en la Bandeja para el badge del nav (poll 60s +
- *  refresco al navegar, ej. al salir de la Bandeja tras resolver). */
-function useInboxCount(): number {
-  const [count, setCount] = useState(0);
-  useEffect(() => {
-    let alive = true;
-    const refresh = () => {
-      listInbox()
-        .then((items) => { if (alive) setCount(items.length); })
-        .catch(() => { /* silencioso: el badge no es crítico */ });
-    };
-    refresh();
-    const t = setInterval(refresh, 60_000);
-    window.addEventListener("noa:navigate", refresh);
-    window.addEventListener("noa:inbox-changed", refresh);
-    return () => {
-      alive = false;
-      clearInterval(t);
-      window.removeEventListener("noa:navigate", refresh);
-      window.removeEventListener("noa:inbox-changed", refresh);
-    };
-  }, []);
-  return count;
-}
 
 /** S332: ≥1280px es escritorio "de verdad" — el sidebar expandido cabe al lado del chat
  *  (272 + 720 + aire) sin comprimir nada. Entre 768 y 1279 (tablet, ventana chica) se
@@ -93,11 +80,41 @@ function usePinned(): [boolean, (v: boolean) => void] {
   return [pinned, setPinned];
 }
 
+const COLLAPSED_KEY = "noa.sidebar.collapsed";
+type SectionId = "proyectos" | "fijados" | "recientes";
+
+/** Secciones plegadas (por navegador). */
+function useCollapsed(): [Set<string>, (id: string) => void] {
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+      return new Set(Array.isArray(saved) ? saved.filter((v): v is string => typeof v === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (id: string) => {
+    const next = new Set(collapsed);
+    if (!next.delete(id)) next.add(id);
+    setCollapsed(next);
+    try {
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+    } catch {
+      /* preferencia no persistida: no es crítico */
+    }
+  };
+  return [collapsed, toggle];
+}
+
 interface SidebarProps {
   user: AuthUser;
   route: Route;
   conversations: Conversation[];
   activeConversationId: string | null;
+  /** Pendientes de la Bandeja (los cuenta AppShell); null mientras no se sabe. */
+  inboxCount: number | null;
+  /** Abre «Hoy en KOAI». */
+  onOpenDay: () => void;
   onLogout: () => void;
   onNewChat: () => void;
   onSelectConversation: (id: string) => void;
@@ -118,15 +135,19 @@ interface SidebarProps {
  * - **≥1280px (xl), anclado** (default): panel de 272px EN FLUJO con labels, recientes,
  *   navegación y usuario. Empuja el contenido, no lo tapa. Se puede colapsar al rail.
  * - **≥768px (md) o xl colapsado**: rail de 60px. A diferencia del rail viejo (☰ ✎ 👤), este
- *   lleva SIEMPRE la navegación primaria (Bandeja con badge, Galería, Historial, Config):
+ *   lleva SIEMPRE la navegación primaria (Bandeja con badge, Galería, Historial):
  *   ir a la Bandeja ya no exige abrir el menú. ☰ abre el overlay de 280px (md) o re-ancla (xl).
  * - **Mobile** (`isMobile`): siempre expandido, vive dentro del Sheet drawer.
+ *
+ * 4.4: Configuración vive SÓLO junto al perfil, abajo.
  */
 export function Sidebar({
   user,
   route,
   conversations,
   activeConversationId,
+  inboxCount,
+  onOpenDay,
   onLogout,
   onNewChat,
   onSelectConversation,
@@ -138,7 +159,6 @@ export function Sidebar({
   const [expanded, setExpanded] = useState(false);
   const isXL = useIsXL();
   const [pinned, setPinned] = usePinned();
-  const inboxCount = useInboxCount();
   const docked = isXL && pinned;
   const open = isMobile || docked || expanded;
 
@@ -162,6 +182,10 @@ export function Sidebar({
         conversations={conversations}
         activeConversationId={activeConversationId}
         inboxCount={inboxCount}
+        onOpenDay={() => {
+          onCloseMobile?.();
+          onOpenDay();
+        }}
         onLogout={onLogout}
         onNewChat={() => {
           onNewChat();
@@ -194,6 +218,7 @@ export function Sidebar({
           activeConversationId={activeConversationId}
           inboxCount={inboxCount}
           recentLimit={18}
+          onOpenDay={onOpenDay}
           onLogout={onLogout}
           onNewChat={onNewChat}
           onSelectConversation={onSelectConversation}
@@ -281,12 +306,6 @@ export function Sidebar({
             active={route.kind === "historial"}
             onClick={() => navigate({ kind: "historial" })}
           />
-          <RailLink
-            icon={<Settings className="size-[20px]" strokeWidth={2} />}
-            label="Configuración"
-            active={route.kind === "config"}
-            onClick={() => navigate({ kind: "config" })}
-          />
         </nav>
 
         <Dropdown
@@ -360,6 +379,10 @@ export function Sidebar({
                 conversations={conversations}
                 activeConversationId={activeConversationId}
                 inboxCount={inboxCount}
+                onOpenDay={() => {
+                  onOpenDay();
+                  setExpanded(false);
+                }}
                 onLogout={onLogout}
                 onNewChat={() => {
                   onNewChat();
@@ -393,7 +416,7 @@ function RailLink({
   icon: React.ReactNode;
   label: string;
   active: boolean;
-  badge?: number;
+  badge?: number | null;
   onClick: () => void;
 }) {
   return (
@@ -431,7 +454,8 @@ interface SidebarContentProps {
   route: Route;
   conversations: Conversation[];
   activeConversationId: string | null;
-  inboxCount: number;
+  inboxCount: number | null;
+  onOpenDay: () => void;
   /** Cuántas recientes mostrar: 5 en overlay/drawer (poco alto útil), más en el panel anclado. */
   recentLimit?: number;
   onLogout: () => void;
@@ -448,6 +472,7 @@ function SidebarContent({
   conversations,
   activeConversationId,
   inboxCount,
+  onOpenDay,
   recentLimit = 5,
   onLogout,
   onNewChat,
@@ -456,53 +481,49 @@ function SidebarContent({
   onDeleteConversation,
   onCollapse,
 }: SidebarContentProps) {
-  const recent = conversations.slice(0, recentLimit);
-  // S332: renombrar/borrar EN LA FILA (antes window.prompt/confirm/alert).
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const { projects, assigned, pinned, actions } = useChatOrganization(user.id);
+  const [collapsed, toggleCollapsed] = useCollapsed();
+  const [openProjects, setOpenProjects] = useState<Set<string>>(() => new Set());
+  const [creatingProject, setCreatingProject] = useState(false);
 
-  const handleRename = async (conv: Conversation, next: string) => {
-    setRenamingId(null);
-    try {
-      await apiRenameConversation(conv.id, next);
-      onConversationsChanged?.();
-    } catch (err) {
-      console.warn("[Sidebar] rename failed", err);
-      toast.error("No se pudo renombrar el chat.");
-    }
-  };
+  const byId = new Map(conversations.map((c) => [c.id, c]));
+  const pinnedChats = pinned.flatMap((id) => byId.get(id) ?? []);
+  const unpinned = conversations.filter((c) => !pinned.includes(c.id));
+  const recent = unpinned.slice(0, recentLimit);
 
-  const handleDelete = async (conv: Conversation) => {
-    const wasActive = conv.id === activeConversationId;
-    setBusyId(conv.id);
-    try {
-      // P1-3 audit fix: si está disponible, usar useChat.deleteConversation
-      // que limpia activeId + messages cuando se borra la activa. Sino fallback
-      // al raw API (legacy, deja ghost state).
-      if (onDeleteConversation) {
-        await onDeleteConversation(conv.id);
-      } else {
-        await apiDeleteConversation(conv.id);
-        onConversationsChanged?.();
-      }
-      // S158-b: si se borró la conversación ACTIVA, sincronizar la URL a chat
-      // vacío — sino el hash apunta a una conv inexistente
-      if (wasActive) navigate({ kind: "chat" });
-    } catch (err) {
-      console.warn("[Sidebar] delete failed", err);
-      toast.error("No se pudo borrar el chat.");
-    } finally {
-      setBusyId(null);
-      setDeletingId(null);
-    }
-  };
+  const toggleProject = (id: string) =>
+    setOpenProjects((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
+  const row = (c: Conversation, nested = false) => (
+    <ConversationRow
+      key={c.id}
+      conversation={c}
+      active={c.id === activeConversationId}
+      nested={nested}
+      pinned={pinned.includes(c.id)}
+      projects={projects}
+      projectId={assigned[c.id] ?? null}
+      onSelect={() => onSelectConversation(c.id)}
+      onTogglePin={() => actions.togglePin(c.id)}
+      onMove={(projectId) => {
+        actions.moveChat(c.id, projectId);
+        if (projectId) setOpenProjects((prev) => new Set(prev).add(projectId));
+      }}
+      onMoveToNew={(name) => actions.createProject(name, c.id)}
+      onConversationsChanged={onConversationsChanged}
+      onDeleteConversation={onDeleteConversation}
+    />
+  );
 
   return (
     <div className="flex flex-col h-full safe-top safe-bottom">
       {/* Header: marca a la izquierda, colapsar a la derecha */}
       <div className="flex items-center justify-between gap-2.5 pl-5 pr-3 py-4">
-        <NoaWordmark height={30} />
+        <NoaWordmark height={37} />
         {onCollapse && (
           <IconButton
             icon={<PanelLeftClose className="size-5" />}
@@ -531,17 +552,14 @@ function SidebarContent({
         </button>
       </div>
 
-      {/* Navegación + recientes comparten el desplazamiento */}
+      {/* Navegación, proyectos, fijados y recientes comparten el desplazamiento */}
       <div className="flex-1 overflow-y-auto px-3.5 pb-3 min-h-0">
         <div className="flex flex-col gap-0.5">
           {/* S332 F1: buscador ⌘K a la vista — el atajo se descubre leyéndolo acá */}
-          <button
-            onClick={openPalette}
-            className="w-full flex items-center gap-3 px-3 min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.5px] text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white transition-colors"
-          >
-            <Search className="size-[18px]" />
-            <span className="flex-1 text-left">Buscar…</span>
-            <kbd className="mono text-[10px] text-[var(--color-text-subtle)] border border-[var(--color-border-hi)] rounded px-1.5 py-0.5 tracking-tight">{MOD_LABEL}K</kbd>
+          <button onClick={openPalette} className={cn(NAV_ITEM, NAV_IDLE)}>
+            <Search className="size-[18px] shrink-0" />
+            <span className="flex-1 text-left">Buscar en chats</span>
+            <kbd className="mono text-[10px] text-[var(--color-text-subtle)] border border-[var(--color-border-hi)] rounded px-1.5 py-0.5 tracking-tight">{MOD_LABEL === "⌘" ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <NavItem
             icon={<Inbox className="size-[18px]" />}
@@ -568,116 +586,101 @@ function SidebarContent({
             active={route.kind === "historial"}
             onClick={() => navigate({ kind: "historial" })}
           />
-          <NavItem
-            icon={<Settings className="size-[18px]" />}
-            label="Configuración"
-            active={route.kind === "config"}
-            onClick={() => navigate({ kind: "config" })}
-          />
+          <Dropdown
+            align="start"
+            trigger={
+              <button className={cn(NAV_ITEM, NAV_IDLE, "data-[state=open]:bg-[var(--color-hi)]")}>
+                <LayoutGrid className="size-[18px] shrink-0" />
+                <span className="flex-1 text-left">Más opciones</span>
+              </button>
+            }
+          >
+            <DropdownItem icon={<Sun className="size-4" />} onClick={onOpenDay}>
+              Hoy en KOAI
+            </DropdownItem>
+            <DropdownSeparator />
+            <DropdownItem icon={<Brain className="size-4" />} onClick={() => navigate({ kind: "config", tab: "memoria" })}>
+              Memoria
+            </DropdownItem>
+            <DropdownItem icon={<Wrench className="size-4" />} onClick={() => navigate({ kind: "config", tab: "tools" })}>
+              Herramientas
+            </DropdownItem>
+            <DropdownItem icon={<Bell className="size-4" />} onClick={() => navigate({ kind: "config", tab: "notificaciones" })}>
+              Notificaciones
+            </DropdownItem>
+          </Dropdown>
         </div>
 
-        <p className="text-[13px] font-semibold text-[var(--color-text-subtle)] px-3 mt-5 mb-1.5">
-          Recientes
-        </p>
-        <nav className="flex flex-col gap-0.5">
-          {recent.length === 0 ? (
-            <p className="text-xs text-white/55 px-2.5 py-2">Sin conversaciones aún</p>
-          ) : (
-            recent.map((c) => {
-              const isActive = c.id === activeConversationId;
-              const title = c.title || "Nueva conversación";
-              if (deletingId === c.id) {
-                return (
-                  <InlineConfirm
-                    key={c.id}
-                    question={`¿Borrar «${title}»?`}
-                    busy={busyId === c.id}
-                    onConfirm={() => handleDelete(c)}
-                    onCancel={() => setDeletingId(null)}
-                  />
-                );
-              }
-              if (renamingId === c.id) {
-                return (
-                  <InlineRename
-                    key={c.id}
-                    value={c.title || ""}
-                    onSubmit={(next) => handleRename(c, next)}
-                    onCancel={() => setRenamingId(null)}
-                    className="px-1 py-1"
-                  />
-                );
-              }
-              return (
-                <div
-                  key={c.id}
-                  className={cn(
-                    "group w-full flex items-center gap-1 pl-3 pr-1 py-1 rounded-[9px]",
-                    "transition-colors duration-150 min-h-[40px]",
-                    isActive
-                      ? "bg-[var(--color-wash)] text-[var(--color-accent)]"
-                      : "text-[var(--color-text)] hover:bg-[var(--color-hi)]",
-                  )}
-                >
-                  <button
-                    onClick={() => onSelectConversation(c.id)}
-                    className="flex-1 flex items-center gap-3 min-w-0 min-h-[32px] text-left"
-                  >
-                    <MessageCircle
-                      className={cn("size-4 shrink-0", !isActive && "text-[var(--color-text-subtle)]")}
-                      aria-hidden
-                    />
-                    <span className="flex-1 text-sm truncate">{title}</span>
-                  </button>
-                  <Dropdown
-                    align="end"
-                    side="right"
-                    trigger={
-                      <button
-                        aria-label="Opciones del chat"
-                        className={cn(
-                          // P2-16 audit: mobile siempre 44x44 (HIG). Desktop 28x28 ok
-                          // porque solo aparece en hover y el target real es el row.
-                          "shrink-0 size-7 md:size-7 [@media(pointer:coarse)]:size-11 rounded-md flex items-center justify-center",
-                          "text-white/55 hover:text-white hover:bg-white/[0.08]",
-                          "opacity-0 group-hover:opacity-100 focus:opacity-100",
-                          "md:opacity-0 opacity-100",
-                          "transition-opacity",
-                        )}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <MoreHorizontal className="size-4" />
-                      </button>
-                    }
-                  >
-                    <DropdownItem
-                      icon={<Pencil className="size-4" />}
-                      onClick={() => setRenamingId(c.id)}
-                    >
-                      Renombrar
-                    </DropdownItem>
-                    <DropdownSeparator />
-                    <DropdownItem
-                      icon={<Trash2 className="size-4" />}
-                      variant="danger"
-                      onClick={() => setDeletingId(c.id)}
-                    >
-                      Borrar
-                    </DropdownItem>
-                  </Dropdown>
-                </div>
-              );
-            })
+        <Section
+          id="proyectos"
+          title="Proyectos"
+          collapsed={collapsed}
+          onToggle={toggleCollapsed}
+          action={
+            <button
+              type="button"
+              aria-label="Nuevo proyecto"
+              title="Nuevo proyecto"
+              onClick={() => {
+                if (collapsed.has("proyectos")) toggleCollapsed("proyectos");
+                setCreatingProject(true);
+              }}
+              className="size-7 [@media(pointer:coarse)]:size-11 rounded-md flex items-center justify-center text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white transition-colors"
+            >
+              <Plus className="size-4" />
+            </button>
+          }
+        >
+          {creatingProject && (
+            <ProjectNameField
+              onSubmit={(name) => {
+                const error = actions.createProject(name);
+                if (!error) setCreatingProject(false);
+                return error;
+              }}
+              onCancel={() => setCreatingProject(false)}
+            />
           )}
-          {conversations.length > recentLimit && (
+          {projects.map((p, i) => (
+            <ProjectRow
+              key={p.id}
+              project={p}
+              color={FOLDER_COLORS[i % FOLDER_COLORS.length]}
+              open={openProjects.has(p.id)}
+              onToggle={() => toggleProject(p.id)}
+              onRename={(name) => actions.renameProject(p.id, name)}
+              onDelete={() => actions.deleteProject(p.id)}
+            >
+              {conversations.filter((c) => assigned[c.id] === p.id).map((c) => row(c, true))}
+            </ProjectRow>
+          ))}
+          {projects.length === 0 && !creatingProject && (
+            <p className="px-3 py-1.5 text-[12.5px] text-[var(--color-text-subtle)]">Agrupa tus chats en carpetas.</p>
+          )}
+        </Section>
+
+        {pinnedChats.length > 0 && (
+          <Section id="fijados" title="Fijados" collapsed={collapsed} onToggle={toggleCollapsed}>
+            {pinnedChats.map((c) => row(c))}
+          </Section>
+        )}
+
+        <Section id="recientes" title="Recientes" collapsed={collapsed} onToggle={toggleCollapsed}>
+          {recent.length === 0 && (
+            <p className="px-3 py-1.5 text-[12.5px] text-[var(--color-text-subtle)]">
+              {conversations.length === 0 ? "Sin conversaciones aún" : "Todos tus chats están fijados."}
+            </p>
+          )}
+          {recent.map((c) => row(c))}
+          {unpinned.length > recentLimit && (
             <button
               onClick={() => navigate({ kind: "historial" })}
-              className="text-xs text-white/45 hover:text-white/80 px-2.5 py-1.5 text-left transition"
+              className="text-[12.5px] text-[var(--color-text-subtle)] hover:text-white px-3 py-1.5 [@media(pointer:coarse)]:min-h-[44px] text-left transition"
             >
               ver todas →
             </button>
           )}
-        </nav>
+        </Section>
       </div>
 
       {/* User chip */}
@@ -726,6 +729,11 @@ function SidebarContent({
   );
 }
 
+const NAV_ITEM =
+  "w-full flex items-center gap-3 px-3 min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.5px] transition-colors duration-150";
+const NAV_IDLE = "text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white";
+const FOLDER_COLORS = ["#a678ff", "#50bfff", "#b6d94f", "#68d6b4", "#ffb454"];
+
 function NavItem({
   icon,
   label,
@@ -736,7 +744,7 @@ function NavItem({
   icon: React.ReactNode;
   label: string;
   active: boolean;
-  badge?: number;
+  badge?: number | null;
   onClick: () => void;
 }) {
   return (
@@ -744,10 +752,8 @@ function NavItem({
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "w-full flex items-center gap-3 px-3 min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.5px] transition-colors duration-150",
-        active
-          ? "bg-[var(--color-hi)] text-white"
-          : "text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white",
+        NAV_ITEM,
+        active ? "bg-[var(--color-hi)] text-white" : NAV_IDLE,
       )}
     >
       <span className={cn("shrink-0", active && "text-[var(--color-noa)]")}>{icon}</span>
@@ -758,5 +764,439 @@ function NavItem({
         </span>
       ) : null}
     </button>
+  );
+}
+
+/** Bloque plegable de la barra: título con flecha y, a la derecha, su acción. */
+function Section({
+  id,
+  title,
+  collapsed,
+  onToggle,
+  action,
+  children,
+}: {
+  id: SectionId;
+  title: string;
+  collapsed: Set<string>;
+  onToggle: (id: string) => void;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const open = !collapsed.has(id);
+  return (
+    <section aria-label={title} className="mt-4">
+      <div className="flex items-center justify-between pr-1 mb-1">
+        <button
+          type="button"
+          onClick={() => onToggle(id)}
+          aria-expanded={open}
+          className="flex items-center gap-1.5 px-3 min-h-[28px] [@media(pointer:coarse)]:min-h-[44px] text-[13px] font-semibold text-[var(--color-text-subtle)] hover:text-[var(--color-text-body)] transition-colors"
+        >
+          {title}
+          <ChevronDown className={cn("size-3.5 transition-transform duration-150", !open && "-rotate-90")} aria-hidden />
+        </button>
+        {action}
+      </div>
+      {open && <div className="flex flex-col gap-0.5">{children}</div>}
+    </section>
+  );
+}
+
+/** Nombre de un proyecto, en el lugar. Enter guarda, Escape cancela; un nombre repetido se avisa. */
+function ProjectNameField({
+  value = "",
+  onSubmit,
+  onCancel,
+}: {
+  value?: string;
+  /** Devuelve el error a mostrar, o null si se guardó. */
+  onSubmit: (name: string) => string | null;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [error, setError] = useState<string | null>(null);
+  const ref = useRef<HTMLInputElement>(null);
+  const closed = useRef(false);
+  useEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+  }, []);
+
+  const cancel = () => {
+    closed.current = true;
+    onCancel();
+  };
+  const commit = () => {
+    if (closed.current) return;
+    if (!draft.trim() || draft.trim() === value) {
+      cancel();
+      return;
+    }
+    const problem = onSubmit(draft);
+    if (problem) setError(problem);
+    else closed.current = true;
+  };
+
+  return (
+    <div className="px-1 py-1">
+      <div className="flex items-center gap-1">
+        <input
+          ref={ref}
+          value={draft}
+          maxLength={PROJECT_NAME_MAX}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setError(null);
+          }}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              e.stopPropagation();
+              cancel();
+            }
+          }}
+          placeholder="Nombre del proyecto"
+          aria-label="Nombre del proyecto"
+          aria-invalid={error ? true : undefined}
+          className="flex-1 min-w-0 h-9 px-2.5 rounded-md bg-[var(--color-bg-input)] border border-[var(--color-noa)]/40 text-[13.5px] [@media(pointer:coarse)]:text-[16px] text-white outline-none"
+        />
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={commit}
+          aria-label="Guardar proyecto"
+          className="shrink-0 size-8 [@media(pointer:coarse)]:size-11 rounded-md flex items-center justify-center text-[var(--color-noa)] hover:bg-[var(--color-noa-soft)] transition-colors"
+        >
+          <Check className="size-4" />
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="px-1.5 pt-1 text-[12px] text-[var(--color-danger)]">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const ROW_MENU =
+  "shrink-0 size-7 [@media(pointer:coarse)]:size-11 rounded-md flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.08] opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 md:data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100! transition-opacity";
+
+function ProjectRow({
+  project,
+  color,
+  open,
+  onToggle,
+  onRename,
+  onDelete,
+  children,
+}: {
+  project: ChatProject;
+  color: string;
+  open: boolean;
+  onToggle: () => void;
+  onRename: (name: string) => string | null;
+  onDelete: () => void;
+  children: React.ReactNode[];
+}) {
+  const [mode, setMode] = useState<"view" | "rename" | "delete">("view");
+  if (mode === "rename") {
+    return (
+      <ProjectNameField
+        value={project.name}
+        onSubmit={(name) => {
+          const error = onRename(name);
+          if (!error) setMode("view");
+          return error;
+        }}
+        onCancel={() => setMode("view")}
+      />
+    );
+  }
+  if (mode === "delete") {
+    return (
+      <InlineConfirm
+        question={`¿Eliminar «${project.name}»?`}
+        confirmLabel="Eliminar"
+        onConfirm={onDelete}
+        onCancel={() => setMode("view")}
+      />
+    );
+  }
+  return (
+    <div>
+      <div className="group flex items-center gap-1 pl-3 pr-1 py-1 min-h-[40px] rounded-[9px] text-[var(--color-text)] hover:bg-[var(--color-hi)] transition-colors duration-150">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          className="flex-1 flex items-center gap-3 min-w-0 min-h-[32px] [@media(pointer:coarse)]:min-h-[44px] text-left"
+        >
+          <Folder className="size-[17px] shrink-0" style={{ color }} aria-hidden />
+          <span className="flex-1 text-sm truncate">{project.name}</span>
+          {children.length > 0 && (
+            <span className="text-[12px] text-[var(--color-text-subtle)] tabular-nums">{children.length}</span>
+          )}
+        </button>
+        <Dropdown
+          align="end"
+          side="right"
+          trigger={
+            <button type="button" aria-label="Opciones del proyecto" className={ROW_MENU}>
+              <MoreHorizontal className="size-4" />
+            </button>
+          }
+        >
+          <DropdownItem icon={<Pencil className="size-4" />} onClick={() => setMode("rename")}>
+            Renombrar
+          </DropdownItem>
+          <DropdownSeparator />
+          <DropdownItem icon={<Trash2 className="size-4" />} variant="danger" onClick={() => setMode("delete")}>
+            Eliminar proyecto
+          </DropdownItem>
+        </Dropdown>
+      </div>
+      {open && (
+        <div className="ml-5 pl-1.5 border-l border-[var(--color-border-hi)] flex flex-col gap-0.5">
+          {children.length > 0 ? (
+            children
+          ) : (
+            <p className="px-2.5 py-1.5 text-[12.5px] text-[var(--color-text-subtle)]">
+              Vacío. Mueve chats desde su menú «···».
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Un chat de la lista: abrir, fijar, mover de carpeta, renombrar y borrar, todo en la fila. */
+function ConversationRow({
+  conversation: c,
+  active,
+  nested,
+  pinned,
+  projects,
+  projectId,
+  onSelect,
+  onTogglePin,
+  onMove,
+  onMoveToNew,
+  onConversationsChanged,
+  onDeleteConversation,
+}: {
+  conversation: Conversation;
+  active: boolean;
+  nested: boolean;
+  pinned: boolean;
+  projects: ChatProject[];
+  projectId: string | null;
+  onSelect: () => void;
+  onTogglePin: () => void;
+  onMove: (projectId: string | null) => void;
+  onMoveToNew: (name: string) => string | null;
+  onConversationsChanged?: () => void;
+  onDeleteConversation?: (id: string) => Promise<void>;
+}) {
+  const [mode, setMode] = useState<"view" | "rename" | "delete" | "move" | "move-new">("view");
+  const [busy, setBusy] = useState(false);
+  const title = c.title || "Nueva conversación";
+
+  const rename = async (next: string) => {
+    setMode("view");
+    try {
+      await apiRenameConversation(c.id, next);
+      onConversationsChanged?.();
+    } catch (err) {
+      console.warn("[Sidebar] rename failed", err);
+      toast.error("No se pudo renombrar el chat.");
+    }
+  };
+
+  const remove = async () => {
+    setBusy(true);
+    try {
+      // P1-3 audit fix: si está disponible, usar useChat.deleteConversation
+      // que limpia activeId + messages cuando se borra la activa. Sino fallback
+      // al raw API (legacy, deja ghost state).
+      if (onDeleteConversation) {
+        await onDeleteConversation(c.id);
+      } else {
+        await apiDeleteConversation(c.id);
+        onConversationsChanged?.();
+      }
+      // S158-b: si se borró la conversación ACTIVA, sincronizar la URL a chat
+      // vacío — sino el hash apunta a una conv inexistente
+      if (active) navigate({ kind: "chat" });
+    } catch (err) {
+      console.warn("[Sidebar] delete failed", err);
+      toast.error("No se pudo borrar el chat.");
+    } finally {
+      setBusy(false);
+      setMode("view");
+    }
+  };
+
+  if (mode === "delete") {
+    return (
+      <InlineConfirm
+        question={`¿Borrar «${title}»?`}
+        busy={busy}
+        onConfirm={() => void remove()}
+        onCancel={() => setMode("view")}
+      />
+    );
+  }
+  if (mode === "rename") {
+    return (
+      <InlineRename
+        value={c.title || ""}
+        onSubmit={(next) => void rename(next)}
+        onCancel={() => setMode("view")}
+        className="px-1 py-1"
+      />
+    );
+  }
+  if (mode === "move-new") {
+    return (
+      <ProjectNameField
+        onSubmit={(name) => {
+          const error = onMoveToNew(name);
+          if (!error) setMode("view");
+          return error;
+        }}
+        onCancel={() => setMode("view")}
+      />
+    );
+  }
+  if (mode === "move") {
+    return (
+      <MovePicker
+        title={title}
+        projects={projects}
+        current={projectId}
+        onPick={(id) => {
+          setMode("view");
+          onMove(id);
+        }}
+        onNew={() => setMode("move-new")}
+        onCancel={() => setMode("view")}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={cn(
+        "group w-full flex items-center gap-1 pr-1 py-1 rounded-[9px]",
+        nested ? "pl-2.5" : "pl-3",
+        "transition-colors duration-150 min-h-[40px]",
+        active
+          ? "bg-[var(--color-wash)] text-[var(--color-accent)]"
+          : "text-[var(--color-text)] hover:bg-[var(--color-hi)]",
+      )}
+    >
+      <button
+        onClick={onSelect}
+        className="flex-1 flex items-center gap-3 min-w-0 min-h-[32px] [@media(pointer:coarse)]:min-h-[44px] text-left"
+      >
+        {pinned && !nested ? (
+          <Pin className={cn("size-4 shrink-0", !active && "text-[var(--color-text-subtle)]")} aria-hidden />
+        ) : (
+          <MessageCircle className={cn("size-4 shrink-0", !active && "text-[var(--color-text-subtle)]")} aria-hidden />
+        )}
+        <span className="flex-1 text-sm truncate">{title}</span>
+      </button>
+      <Dropdown
+        align="end"
+        side="right"
+        trigger={
+          <button aria-label="Opciones del chat" className={ROW_MENU} onClick={(e) => e.stopPropagation()}>
+            <MoreHorizontal className="size-4" />
+          </button>
+        }
+      >
+        <DropdownItem icon={pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />} onClick={onTogglePin}>
+          {pinned ? "Desfijar" : "Fijar"}
+        </DropdownItem>
+        <DropdownItem icon={<FolderInput className="size-4" />} onClick={() => setMode("move")}>
+          Mover a proyecto
+        </DropdownItem>
+        <DropdownItem icon={<Pencil className="size-4" />} onClick={() => setMode("rename")}>
+          Renombrar
+        </DropdownItem>
+        <DropdownSeparator />
+        <DropdownItem icon={<Trash2 className="size-4" />} variant="danger" onClick={() => setMode("delete")}>
+          Borrar
+        </DropdownItem>
+      </Dropdown>
+    </div>
+  );
+}
+
+function MovePicker({
+  title,
+  projects,
+  current,
+  onPick,
+  onNew,
+  onCancel,
+}: {
+  title: string;
+  projects: ChatProject[];
+  current: string | null;
+  onPick: (projectId: string | null) => void;
+  onNew: () => void;
+  onCancel: () => void;
+}) {
+  const first = useRef<HTMLButtonElement>(null);
+  useEffect(() => first.current?.focus(), []);
+  const option =
+    "w-full flex items-center gap-2.5 px-2.5 min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] rounded-md text-left text-[13.5px] text-[var(--color-text)] hover:bg-[var(--color-hi)] transition-colors";
+  return (
+    <div
+      role="group"
+      aria-label={`Mover «${title}» a un proyecto`}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        e.stopPropagation();
+        onCancel();
+      }}
+      className="rounded-[10px] border border-[var(--color-border-hi)] bg-[var(--color-bg-elevated)] p-1.5"
+    >
+      <p className="px-2.5 pt-1 pb-1.5 text-[12px] text-[var(--color-text-subtle)] truncate">Mover «{title}» a…</p>
+      {[{ id: null, name: "Sin proyecto" }, ...projects].map((p, i) => (
+        <button
+          key={p.id ?? "none"}
+          ref={i === 0 ? first : undefined}
+          type="button"
+          aria-pressed={current === p.id}
+          onClick={() => onPick(p.id)}
+          className={option}
+        >
+          <Folder
+            className="size-4 shrink-0"
+            style={{ color: p.id === null ? "var(--color-text-subtle)" : FOLDER_COLORS[(i - 1) % FOLDER_COLORS.length] }}
+            aria-hidden
+          />
+          <span className="flex-1 truncate">{p.name}</span>
+          {current === p.id && <Check className="size-4 shrink-0 text-[var(--color-noa)]" aria-hidden />}
+        </button>
+      ))}
+      <button type="button" onClick={onNew} className={option}>
+        <Plus className="size-4 shrink-0 text-[var(--color-noa)]" aria-hidden />
+        Nuevo proyecto…
+      </button>
+      <button type="button" onClick={onCancel} className={cn(option, "text-[var(--color-text-muted)]")}>
+        <span className="size-4" aria-hidden />
+        Cancelar
+      </button>
+    </div>
   );
 }

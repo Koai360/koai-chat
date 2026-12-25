@@ -16,6 +16,17 @@ import type {
   SendMessagePayload,
   UserMemory,
 } from "@/types/api";
+// Ruta relativa y con extensión: `noa44.submit.test.mjs` importa este archivo con Node a secas.
+import {
+  mergeCharges,
+  parseCharge,
+  type BrandIdentity,
+  type ChargeEvent,
+  type EngineId,
+  type StudioPlan,
+  type StudioProject,
+  type SubmitPlanResult,
+} from "./noa44StudioTypes.ts";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "https://api.koai360.com";
 
@@ -856,4 +867,409 @@ export async function deletePushSubscription(sub: PushSubscriptionJSON): Promise
     method: "DELETE",
     json: { endpoint: sub.endpoint, keys: sub.keys ?? {} },
   });
+}
+
+// ============================================================
+// NOA 4.4 · Estudio de imagen (`/api/noa44/*`)
+// ============================================================
+
+/** Referencia del plan, en el orden de `plan.refs`. */
+export interface StudioSubmitInput {
+  id: string;
+  /** Id en la galería: el servidor la resuelve y comprueba su privacidad, sin volver a subirla. */
+  sourceId?: string;
+  /** URL remota o data URL con los bytes. */
+  src: string;
+  serverAssetId?: string;
+  serverAssetKey?: string;
+}
+
+export interface StudioSubmitContext {
+  project: { name: string; client: string; brand: BrandIdentity; serverProjectId?: string };
+  /** La sesión sigue siendo la de quien pidió. Se mira antes de CADA llamada. */
+  isOwner: () => boolean;
+  /** La pieza sigue en el proyecto (no pasó a privada ni se eliminó mientras tanto). */
+  isPresent: (assetId: string) => boolean | Promise<boolean>;
+  onProject: (serverProjectId: string) => void;
+  onAsset: (assetId: string, serverAssetId: string, serverAssetKey: string) => void;
+  measure: (url: string) => Promise<{ width: number; height: number }>;
+}
+
+const NOTHING_SENT = "No se generó ninguna imagen ni hubo cargos.";
+const STUDIO_OFF = `La ejecución del estudio todavía no está activada en el servidor. ${NOTHING_SENT}`;
+const UNVERIFIED =
+  "La orden quedó pendiente de verificar y no la repetí para evitar un doble cargo. Puede seguir generándose: espera unos minutos y revisa Consumo antes de volver a crear.";
+/** Plazo máximo de una orden en el servidor; pasado, ya no está en curso. */
+const RUN_LIMIT = 45 * 60_000;
+/** Motores sin adaptador en el servidor: pedirlos sólo dejaría una orden rechazada. */
+const NOT_CONNECTED: readonly EngineId[] = ["flux-3-image", "recraft", "topaz"];
+const PREPARE_TIMEOUT = 60_000;
+const UPLOAD_TIMEOUT = 120_000;
+const RENDER_TIMEOUT = 300_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Huella del `src`: un recorte o ajuste cambia los píxeles y obliga a subir de nuevo. */
+export async function studioAssetKey(src: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(src));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const RATIOS: Record<"wide" | "grok", string[]> = {
+  wide: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
+  grok: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "1:2", "2:1"],
+};
+
+/** La proporción admitida más cercana; el servidor rechaza una que se aparte más de 3 % de la salida. */
+function nearestRatio(width: number, height: number, options: string[]): string {
+  const off = (ratio: string) => {
+    const [w, h] = ratio.split(":").map(Number);
+    return Math.abs((w * height) / (h * width) - 1);
+  };
+  const best = options.reduce((a, b) => (off(b) < off(a) ? b : a));
+  if (off(best) > 0.03)
+    throw new Error(`${width} × ${height} no es un formato que acepte este motor (${options.join(", ")}). Cámbialo en Dirección.`);
+  return best;
+}
+
+/**
+ * Tamaño para GPT Image: múltiplos de 16, lado ≤3840, hasta 3:1 y entre 655.360 y 8.294.400 píxeles.
+ * Se busca entre los tamaños válidos el más parecido, para que redondear no rompa ningún límite.
+ */
+function openAiSize(width: number, height: number): string {
+  const ratio = width / height;
+  if (Math.max(ratio, 1 / ratio) > 3)
+    throw new Error("GPT Image admite como máximo una proporción de 3:1. Cambia la medida en Dirección.");
+  const target = Math.min(8_294_400, Math.max(655_360, width * height));
+  let best = "";
+  let score = Infinity;
+  for (let w = 16; w <= 3840; w += 16) {
+    for (const h of [Math.floor(w / ratio / 16) * 16, Math.ceil(w / ratio / 16) * 16]) {
+      const off = Math.abs(w / (h * ratio) - 1);
+      if (h < 16 || h > 3840 || w > h * 3 || h > w * 3 || w * h < 655_360 || w * h > 8_294_400 || off > 0.02) continue;
+      const next = Math.abs((w * h) / target - 1) + off * 5;
+      if (next < score) [best, score] = [`${w}x${h}`, next];
+    }
+  }
+  return best;
+}
+
+/** Opciones que exige la orden según el proveedor del motor elegido. */
+export function studioRenderOptions(engine: Exclude<EngineId, "auto">, width: number, height: number) {
+  if (engine === "recraft" || engine === "topaz") return {};
+  if (engine === "grok-imagine-image-2.0") return { aspect_ratio: nearestRatio(width, height, RATIOS.grok) };
+  if (engine === "flux-3-image") return { aspect_ratio: nearestRatio(width, height, RATIOS.wide) };
+  if (engine === "gemini-nano-banana-3") {
+    const long = Math.max(width, height);
+    return {
+      aspect_ratio: nearestRatio(width, height, RATIOS.wide),
+      resolution: long <= 1376 ? "1K" : long <= 2752 ? "2K" : "4K",
+    };
+  }
+  return { size: openAiSize(width, height) };
+}
+
+/** El `detail` del servidor, que en el 422 de un plan es un objeto. */
+function serverReason(err: unknown): string {
+  if (!(err instanceof ApiError)) return "";
+  const detail = (err.data as { detail?: unknown } | undefined)?.detail;
+  if (typeof detail === "string") return detail;
+  const { errors, message } = (detail ?? {}) as { errors?: unknown; message?: unknown };
+  if (Array.isArray(errors)) return errors.join(" ");
+  return typeof message === "string" ? message : "";
+}
+
+/** Estado de la orden que el render adjunta a sus errores. */
+function orderState(err: unknown): string | undefined {
+  if (!(err instanceof ApiError)) return undefined;
+  const state = (err.data as { detail?: { status?: unknown } } | undefined)?.detail?.status;
+  return typeof state === "string" ? state : undefined;
+}
+
+async function referenceBlob(src: string): Promise<Blob> {
+  if (!src.startsWith("data:")) return fetchImageBlob(src);
+  // Sin `fetch(dataUrl)`: la política de seguridad de la app no lo permite.
+  const comma = src.indexOf(",");
+  const bytes = Uint8Array.from(atob(src.slice(comma + 1)), (c) => c.charCodeAt(0));
+  return new Blob([bytes], { type: src.slice(5, src.indexOf(";")) });
+}
+
+async function postStudio<T>(path: string, init: FetchOpts, timeout: number): Promise<T> {
+  const res = await apiFetch(path, { method: "POST", signal: AbortSignal.timeout(timeout), ...init });
+  return res.json() as Promise<T>;
+}
+
+/** Movimiento del servidor (importes como texto) al formato del registro, o `null` si no cumple. */
+function serverCharge(raw: unknown): ChargeEvent | null {
+  if (!raw || typeof raw !== "object") return null;
+  const cost = (raw as { cost_usd?: unknown }).cost_usd;
+  try {
+    return parseCharge({ ...raw, cost_usd: cost === null || cost === undefined ? null : Number(cost) });
+  } catch {
+    return null;
+  }
+}
+
+interface RenderedImage {
+  image_generated?: boolean;
+  image_url?: string;
+  asset_id?: string;
+  model?: string;
+  width?: number;
+  height?: number;
+  event?: unknown;
+}
+
+/** ¿Hay una imagen de este proyecto generándose? Si no se puede saber, se sigue: el envío dirá por qué. */
+async function inProgress(projectId: string): Promise<boolean> {
+  try {
+    let cursor = "";
+    // Vienen de la más vieja a la más nueva: la que está en marcha puede no estar en la primera página.
+    for (let page = 0; page < 10; page++) {
+      const query = new URLSearchParams({ limit: "1", ...(cursor && { open_cursor: cursor }) });
+      const res = await apiFetch(`/api/noa44/charges?${query}`, { signal: AbortSignal.timeout(PREPARE_TIMEOUT) });
+      const data = (await res.json()) as {
+        open_orders?: { status?: string; project_id?: string; dispatched_at?: string }[];
+        next_open_cursor?: string | null;
+      };
+      const running = data.open_orders?.some(
+        (o) => o.status === "dispatched" && o.project_id === projectId && Date.now() - Date.parse(o.dispatched_at ?? "") < RUN_LIMIT,
+      );
+      if (running) return true;
+      if (!data.next_open_cursor) break;
+      cursor = data.next_open_cursor;
+    }
+  } catch {
+    // Se sigue.
+  }
+  return false;
+}
+
+async function delivered(result: RenderedImage, plan: StudioPlan, context: StudioSubmitContext): Promise<SubmitPlanResult> {
+  const { image_url: url, asset_id: assetId } = result;
+  if (result.image_generated !== true || !url?.startsWith("https://") || !assetId)
+    return { sent: true, text: `El servidor no devolvió una imagen. ${UNVERIFIED}` };
+  const size =
+    result.width && result.height
+      ? { width: result.width, height: result.height }
+      : await context.measure(url).catch(() => ({ width: plan.output.width, height: plan.output.height }));
+  const event = serverCharge(result.event) ?? undefined;
+  const cost =
+    event && event.cost_usd !== null
+      ? `Costo ${event.status === "confirmed" ? "confirmado" : "estimado"}: $${event.cost_usd} USD.`
+      : "Costo pendiente de confirmar.";
+  const variants =
+    (plan.output.count > 1 ? ` Se generó 1 de las ${plan.output.count} variantes pedidas.` : "") +
+    (plan.output.format === "jpg" ? " El servidor todavía no permite elegir JPG: revisa el archivo antes de entregarlo." : "");
+  return {
+    sent: true,
+    text: `Imagen lista en el lienzo (${result.model || plan.model}). ${cost}${variants}`,
+    image: { url, assetId, ...size },
+    event,
+  };
+}
+
+/**
+ * Proyecto → referencias → plan → orden → render. Sólo el último paso puede costar dinero: nada se
+ * reintenta solo, y `plan.requestId` es la llave de idempotencia de la orden.
+ */
+export async function submitStudioPlan(
+  plan: StudioPlan,
+  inputs: StudioSubmitInput[],
+  context: StudioSubmitContext,
+): Promise<SubmitPlanResult> {
+  const stop = (text: string): SubmitPlanResult => ({ sent: false, text });
+  if (plan.scope !== "general")
+    return stop(`Los proyectos privados no salen a proveedores externos. ${NOTHING_SENT}`);
+  if (plan.points.length)
+    return stop(
+      `Plan preparado (vista previa): la edición por zonas necesita aprobar una máscara y eso todavía no está en el estudio. ${NOTHING_SENT}`,
+    );
+  if (!plan.requestId) return stop(`La solicitud no tiene llave. ${NOTHING_SENT}`);
+  if (NOT_CONNECTED.includes(plan.engine))
+    return stop(`Ese motor todavía no está conectado: elige GPT Image, Nano Banana o Grok. ${NOTHING_SENT}`);
+  if (plan.output.format === "svg") return stop(`La salida en SVG todavía no está conectada: elige PNG en Dirección. ${NOTHING_SENT}`);
+  const sources = plan.refs.map((ref) => inputs.find((r) => r.id === ref.id)?.src);
+  if (new Set(sources).size < sources.length)
+    return stop(`Dos referencias son la misma imagen: quita una y vuelve a crear. ${NOTHING_SENT}`);
+  let options: ReturnType<typeof studioRenderOptions>;
+  try {
+    options = studioRenderOptions(plan.engine, plan.output.width, plan.output.height);
+  } catch (err) {
+    return stop(`${(err as Error).message} ${NOTHING_SENT}`);
+  }
+
+  const gone = `La sesión cambió o una referencia salió del proyecto antes de enviar. ${NOTHING_SENT}`;
+  const allowed = async () => {
+    for (const r of inputs) if (!(await context.isPresent(r.id))) return false;
+    // Al final: la llamada que sigue toma el token de la sesión de AHORA.
+    return context.isOwner();
+  };
+  const post = async <T>(path: string, init: FetchOpts, timeout = PREPARE_TIMEOUT): Promise<T> => {
+    if (!(await allowed())) throw new Error(gone);
+    return postStudio<T>(path, init, timeout);
+  };
+  /** Orden enviada a ejecutar: desde aquí puede haber cargo. */
+  let rendering = "";
+  try {
+    const { name, client, brand, serverProjectId } = context.project;
+    // Si la conexión se cortó con la imagen en marcha, otra orden sería un segundo cargo.
+    if (serverProjectId && context.isOwner() && (await inProgress(serverProjectId)))
+      return stop(
+        "Todavía hay una imagen de este proyecto generándose en el servidor. Espera unos minutos para no pagar dos veces. No se envió esta solicitud.",
+      );
+    const fields = { name: name.slice(0, 120), client, brand: { ...brand, tone: "" } };
+    const saveProject = (id?: string) =>
+      post<{ id: string }>("/api/noa44/projects", { json: id ? { id, ...fields } : { ...fields, private: false } });
+    // El plan toma cliente y marca del proyecto del servidor: se ponen al día en cada envío.
+    const project = await saveProject(serverProjectId).catch((err) => {
+      // El proyecto guardado ya no existe (o es de otra cuenta): se crea otro. Apagado, también da 404.
+      if (serverProjectId && err instanceof ApiError && err.status === 404) return saveProject();
+      throw err;
+    });
+    if (project.id !== serverProjectId) context.onProject(project.id);
+
+    const byId = new Map(inputs.map((r) => [r.id, r]));
+    const used = new Set<string>();
+    const refs: { id: string; name: string; role: string }[] = [];
+    for (const ref of plan.refs) {
+      const input = byId.get(ref.id);
+      if (!input) throw new Error(`Falta la imagen de ${ref.tag}. ${NOTHING_SENT}`);
+      const key = await studioAssetKey(input.src);
+      let id =
+        input.serverAssetId && input.serverAssetKey === key
+          ? input.serverAssetId
+          : input.sourceId && UUID.test(input.sourceId)
+            ? input.sourceId
+            : undefined;
+      if (!id) {
+        const blob = await referenceBlob(input.src);
+        if (!/^image\/(png|jpeg|webp)$/.test(blob.type))
+          throw new Error(`${ref.tag}: usa una imagen PNG, JPG o WebP. ${NOTHING_SENT}`);
+        const form = new FormData();
+        form.append("file", blob, `referencia.${blob.type.slice(6)}`);
+        const uploaded = await post<{ asset_id: string }>("/api/noa44/assets/upload", { body: form }, UPLOAD_TIMEOUT);
+        id = uploaded.asset_id;
+        context.onAsset(ref.id, id, key);
+      }
+      // El servidor nombra por contenido y el plan no admite repetidas.
+      if (used.has(id)) throw new Error(`Dos referencias son la misma imagen: quita una y vuelve a crear. ${NOTHING_SENT}`);
+      used.add(id);
+      refs.push({ id, name: ref.name.slice(0, 120), role: ref.role });
+    }
+
+    const saved = await post<{ plan_id: string }>("/api/noa44/plans", {
+      json: {
+        project_id: project.id,
+        thread_id: plan.threadId,
+        text: plan.source,
+        refs,
+        points: [],
+        engine: plan.engine,
+        output: { count: Math.min(plan.output.count, 10), w: plan.output.width, h: plan.output.height },
+        keep: plan.keep.slice(0, 2000),
+        copy: plan.copy.slice(0, 2000),
+        director: "auto",
+      },
+    });
+    const order = await post<{ order_id: string; status: string; result?: RenderedImage | null }>("/api/noa44/orders", {
+      json: { plan_id: saved.plan_id, variant: 1, idempotency_key: plan.requestId, ...options },
+    });
+    if (order.status === "succeeded" && order.result) return await delivered(order.result, plan, context);
+    if (order.status !== "reserved") return { sent: true, text: `Esta solicitud ya se había enviado. ${UNVERIFIED}` };
+
+    if (!(await allowed())) return stop(gone);
+    rendering = order.order_id;
+    const result = await postStudio<RenderedImage>(
+      `/api/noa44/orders/${encodeURIComponent(order.order_id)}/render`,
+      {},
+      RENDER_TIMEOUT,
+    );
+    return await delivered(result, plan, context);
+  } catch (err) {
+    const status = err instanceof ApiError ? err.status : 0;
+    const reason = serverReason(err);
+    // Un 404 en el render es la ruta apagada o ausente: no llegó a ejecutarse nada.
+    if (status === 404 && (rendering || !reason || /no habilitada|^not found$/i.test(reason))) return stop(STUDIO_OFF);
+    const why = reason ? ` (${reason.replace(/[. ]+$/, "")})` : "";
+    if (rendering) {
+      const state = orderState(err);
+      // `reserved`: no salió nada al proveedor. 401/403 sin estado: se frenó antes de la ruta (p. ej. sesión vieja).
+      if (state === "reserved" || (!state && (status === 401 || status === 403)))
+        return stop(`No se pudo generar${why}. ${NOTHING_SENT}`);
+      if (state === "failed")
+        return stop(`No se pudo completar la imagen${why}. La orden se cerró: revisa Consumo por si hubo cargo antes de volver a crear.`);
+      return { sent: true, text: `No pude confirmar la imagen${why}. ${UNVERIFIED} Referencia: ${rendering}.` };
+    }
+    if (status === 503) return stop(STUDIO_OFF);
+    if (err instanceof Error && err.message.endsWith(NOTHING_SENT)) return stop(err.message);
+    return stop(`No se pudo enviar${reason ? `: ${reason}` : ""}. ${NOTHING_SENT}`);
+  }
+}
+
+/** Movimientos del servidor. La respuesta real trae `items`; `events` es el nombre del contrato. */
+export async function listStudioCharges(): Promise<unknown[]> {
+  const rows: unknown[] = [];
+  const session = getAuthToken();
+  let cursor = "";
+  for (let page = 0; page < 20; page++) {
+    const query = new URLSearchParams({ limit: "500", ...(cursor && { cursor }) });
+    const res = await apiFetch(`/api/noa44/charges?${query}`, { signal: AbortSignal.timeout(PREPARE_TIMEOUT) });
+    const data = (await res.json()) as { items?: unknown; events?: unknown; next_cursor?: string | null };
+    // Nunca se juntan páginas de dos sesiones.
+    if (getAuthToken() !== session) throw new Error("La sesión cambió mientras se leía el consumo.");
+    const list = data.items ?? data.events;
+    if (!Array.isArray(list)) break;
+    rows.push(...list);
+    if (!data.next_cursor) break;
+    cursor = data.next_cursor;
+  }
+  return rows;
+}
+
+/**
+ * Traduce ids del servidor a los de este dispositivo. Un movimiento ya anotado conserva a qué
+ * proyecto y pieza quedó atado, y uno que lo contradiga se salta sin frenar el resto.
+ */
+export function localCharges(
+  rows: readonly unknown[],
+  ledger: readonly ChargeEvent[],
+  projects: readonly StudioProject[],
+): ChargeEvent[] {
+  const byServer = new Map(projects.flatMap((p) => (p.serverProjectId ? [[p.serverProjectId, p] as const] : [])));
+  const keyOf = (r: ChargeEvent) => JSON.stringify([r.provider, r.event_id]);
+  const known = new Map(ledger.map((r) => [keyOf(r), r]));
+  const out: ChargeEvent[] = [];
+  for (const raw of rows) {
+    let row = serverCharge(raw);
+    if (!row) continue;
+    const old = known.get(keyOf(row));
+    if (old) {
+      // Como el servidor: hasta confirmarse, la solicitud, el modelo y la hora pueden ser provisionales.
+      const settled = old.status === "confirmed" && row.status === "confirmed";
+      row = {
+        ...row,
+        project_id: old.project_id,
+        asset_id: old.asset_id,
+        ...(!settled && { request_id: old.request_id, model: old.model, occurred_at: old.occurred_at }),
+      };
+    }
+    else {
+      const project = byServer.get(row.project_id);
+      const serverAsset = row.asset_id;
+      if (project) {
+        const piece = project.assets.find((a) => a.serverAssetId === serverAsset);
+        // Con un envío en curso la pieza puede no estar todavía: anotarlo ya lo dejaría sin atar para siempre.
+        if (!piece && project.threads.some((t) => t.pending)) continue;
+        row = { ...row, project_id: project.id, asset_id: piece?.id ?? serverAsset };
+      }
+    }
+    try {
+      mergeCharges(old ? [old] : [], [row]);
+    } catch {
+      continue;
+    }
+    known.set(keyOf(row), row);
+    out.push(row);
+  }
+  return out;
 }

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, BarChart3, ChevronDown, Download, Images, MessagesSquare, Palette, Pencil, User } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { toast } from "sonner";
 import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
 import { IconButton } from "@/components/ui/IconButton";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { studioAssetKey, type StudioSubmitContext, type StudioSubmitInput } from "@/lib/api";
 import {
   MAX_POINTS,
   MAX_REFS,
@@ -13,6 +14,7 @@ import {
   addPoint,
   buildPlan,
   fileSlug,
+  galleryOrigin,
   isRetired,
   mentionedReferences,
   newId,
@@ -34,6 +36,7 @@ import {
   type StudioPlan,
   type StudioProject,
   type StudioThread,
+  type SubmitPlanResult,
 } from "@/lib/noa44StudioTypes";
 import { ArtDirectionPanel } from "./ArtDirectionPanel";
 import {
@@ -75,16 +78,18 @@ import { useBackLayer } from "./useBackLayer";
 const inFlight = new Set<string>();
 
 /** Imagen que acompaña a la solicitud, en el orden de `plan.refs`. */
-export interface PlanInput {
-  id: string;
+export interface PlanInput extends StudioSubmitInput {
   tag: string;
-  /** Id en la galería, si vino de allí. */
-  sourceId?: string;
-  /** URL remota o data URL con los bytes. */
-  src: string;
 }
 
-export type SubmitPlan = (plan: StudioPlan, inputs: PlanInput[]) => Promise<string | void>;
+/** Lo que el lienzo sabe del envío; la página añade de quién es la sesión y cómo medir. */
+export type CanvasSubmitContext = Omit<StudioSubmitContext, "isOwner" | "measure">;
+
+export type SubmitPlan = (
+  plan: StudioPlan,
+  inputs: PlanInput[],
+  context: CanvasSubmitContext,
+) => Promise<SubmitPlanResult | string | void>;
 
 type Panel =
   | "images"
@@ -114,6 +119,7 @@ export function StudioWorkspace({
   onSubmitPlan,
   saveNow,
   onSettle,
+  onSubmitted,
   notice,
   onClose,
 }: {
@@ -128,6 +134,8 @@ export function StudioWorkspace({
   /** Guardado inmediato; ausente si no hay almacenamiento persistente. */
   saveNow?: () => Promise<SaveOutcome>;
   onSettle: (requestId: string, change: (t: StudioThread) => StudioThread) => void;
+  /** Terminó un envío: guardar ya y traer el consumo. */
+  onSubmitted?: () => void;
   /** Aviso de almacenamiento (sin persistencia, privado…). */
   notice: string | null;
   onClose: () => void;
@@ -141,6 +149,11 @@ export function StudioWorkspace({
   const prompt = useRef<HTMLTextAreaElement>(null);
   const wide = useMediaQuery("(min-width: 768px)");
   const sending = useRef(false);
+  /** Para revisar, a mitad de un envío, que las referencias sigan en el proyecto. */
+  const current = useRef(project);
+  useLayoutEffect(() => {
+    current.current = project;
+  });
   const fileInput = useRef<HTMLInputElement>(null);
   const close = useBackLayer(onClose);
   const thread = activeThread(project);
@@ -427,11 +440,42 @@ export function StudioWorkspace({
     });
   };
 
+  /** Coloca el resultado en la página activa y anota su costo. No entra en deshacer: ya se pagó. */
+  const receive = async (result: SubmitPlanResult, request: StudioPlan, origin: StudioAsset | undefined) => {
+    const { image, event } = result;
+    if (!image) return;
+    const assetId = newId("a");
+    const serverAssetKey = await studioAssetKey(image.url);
+    update((p) => {
+      const pageId = activePage(p).id;
+      const piece: StudioAsset = {
+        id: assetId,
+        name: request.source.slice(0, 60) || "Imagen generada",
+        src: image.url,
+        width: image.width,
+        height: image.height,
+        page: pageId,
+        ...nextSlot(pageAssets(p, pageId)),
+        operation: "Generada",
+        serverAssetId: image.assetId,
+        serverAssetKey,
+        // Sale de una imagen de la galería: si aquella pasa a privada o se borra, esta se va con ella.
+        ...(origin && { derivedFrom: galleryOrigin(origin), cleared: origin.cleared }),
+      };
+      return { ...p, assets: [...p.assets, piece] };
+    });
+    if (!event) return;
+    const text = JSON.stringify({ events: [{ ...event, project_id: request.projectId, asset_id: assetId }] });
+    // Si el consumo ya lo trajo, se queda como estaba.
+    await onImportEvents(text, new TextEncoder().encode(text).length).catch((err) => console.warn("[Studio] charge", err));
+  };
+
   const send = async () => {
     if (sending.current || thread.pending) return;
-    const current = buildPlan(project, thread);
-    if (current.errors.length) {
-      toast.error(current.errors.join(" "));
+    const draft = thread.draft;
+    const next = buildPlan(project, thread);
+    if (next.errors.length) {
+      toast.error(next.errors.join(" "));
       return;
     }
     const threadId = thread.id;
@@ -439,8 +483,8 @@ export function StudioWorkspace({
       editThread((t) => ({ ...t, messages: [...t.messages, { ...message, id: newId("msg"), at: Date.now() }] }), true, threadId);
 
     const requestId = newId("req");
-    const request: StudioPlan = { ...current, requestId };
-    append({ from: "user", text: current.source || current.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request });
+    const request: StudioPlan = { ...next, requestId };
+    append({ from: "user", text: next.source || next.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request });
     editThread((t) => ({ ...t, draft: "" }), false, threadId);
     // Sin almacenamiento persistente no hay dónde anotar la llave: no se envía nada facturable.
     if (!onSubmitPlan || !saveNow) {
@@ -456,16 +500,29 @@ export function StudioWorkspace({
     const assets = new Map(project.assets.map((a) => [a.id, a]));
     const inputs: PlanInput[] = request.refs.map((r) => {
       const asset = assets.get(r.id)!;
-      return { id: r.id, tag: r.tag, sourceId: asset.sourceId, src: asset.src };
+      const { sourceId, src, serverAssetId, serverAssetKey } = asset;
+      return { id: r.id, tag: r.tag, sourceId, src, serverAssetId, serverAssetKey };
     });
+    const origin = request.refs.map((r) => assets.get(r.id)!).find((a) => galleryOrigin(a));
+    const context: CanvasSubmitContext = {
+      project: { name: project.name, client: project.client, brand: project.brand, serverProjectId: project.serverProjectId },
+      isPresent: (id) => current.current.assets.some((a) => a.id === id),
+      // Se anotan en el acto: un fallo posterior no crea otro proyecto ni vuelve a subir lo mismo.
+      onProject: (serverProjectId) => update((p) => ({ ...p, serverProjectId }), { touch: false }),
+      onAsset: (id, serverAssetId, serverAssetKey) =>
+        update((p) => ({ ...p, assets: p.assets.map((a) => (a.id === id ? { ...a, serverAssetId, serverAssetKey } : a)) }), {
+          touch: false,
+        }),
+    };
     sending.current = true;
     inFlight.add(requestId);
     editThread((t) => ({ ...t, pending: requestId }), true, threadId);
-    /** Responde y libera la llave; `done` son los puntos que ya viajaron. */
-    const settle = (text: string, done?: Set<string>) =>
+    /** Responde y libera la llave; `done` son los puntos que ya viajaron, `restore` el borrador a devolver. */
+    const settle = (text: string, done?: Set<string>, restore?: string) =>
       onSettle(requestId, (t) => ({
         ...t,
         pending: undefined,
+        draft: t.draft || (restore ?? ""),
         // Solo los puntos enviados: los marcados mientras se esperaba se quedan.
         points: done ? t.points.filter((p) => !done.has(p.id)) : t.points,
         messages: [...t.messages, { id: newId("msg"), at: Date.now(), from: "noa", text }],
@@ -476,14 +533,19 @@ export function StudioWorkspace({
         settle("No se envió: no se pudo guardar la solicitud. Revisa el aviso y vuelve a intentarlo.");
         return;
       }
-      const reply = await onSubmitPlan(request, inputs);
-      settle(reply || "Solicitud enviada.", sentPoints);
+      const reply = await onSubmitPlan(request, inputs, context);
+      if (typeof reply !== "object") settle(reply || "Solicitud enviada.", sentPoints);
+      else {
+        await receive(reply, request, origin);
+        settle(reply.text, reply.sent ? sentPoints : undefined, reply.sent ? undefined : draft);
+      }
     } catch {
       // Puede haber habido cargo: no se reintenta solo.
       settle("No pude confirmar el envío. Revisa el consumo antes de reintentar.");
     } finally {
       inFlight.delete(requestId);
       sending.current = false;
+      onSubmitted?.();
     }
   };
 

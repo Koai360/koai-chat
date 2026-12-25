@@ -15,7 +15,7 @@ import { useKeyboardViewport } from "@/hooks/useKeyboardViewport";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { useMediaQuery, XL_QUERY } from "@/hooks/useMediaQuery";
 import { onPrivateLock } from "@/hooks/usePrivateMode";
-import { getPanel, listImages, listInbox, type PanelData } from "@/lib/api";
+import { getPanel, listImages, listInbox, listStudioCharges, submitStudioPlan, type PanelData } from "@/lib/api";
 import { useChatOrganization } from "@/lib/chatProjects";
 import { CommandPalette } from "./CommandPalette";
 import { ContextPanel } from "./ContextPanel";
@@ -523,6 +523,8 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   ownerKey={user.id}
                   initialAsset={pendingAsset}
                   onInitialAssetHandled={handleAssetHandled}
+                  onSubmitPlan={submitStudioPlan}
+                  onLoadCharges={listStudioCharges}
                   // «Volver» regresa al chat que estaba abierto, no a uno vacío
                   onBack={() => goBackTo({ kind: "chat", conversationId: activeId ?? undefined })}
                 />

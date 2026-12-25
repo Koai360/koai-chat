@@ -95,6 +95,9 @@ export interface StudioAsset {
   version?: number;
   /** Qué se hizo para obtener esta versión. */
   operation?: string;
+  /** Id de la imagen en el servidor del estudio (subida o generada) y huella del `src` al que corresponde. */
+  serverAssetId?: string;
+  serverAssetKey?: string;
 }
 
 export interface StudioNote {
@@ -167,6 +170,8 @@ export interface StudioProject {
   id: string;
   /** Marca del último guardado (la pone el almacén). */
   rev?: string;
+  /** Id del proyecto en el servidor; se crea al primer envío. */
+  serverProjectId?: string;
   name: string;
   client: string;
   zone: StudioZone;
@@ -611,6 +616,23 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
     execution: "preview",
   };
   return { ...plan, instructions: planInstructions(plan) };
+}
+
+/* -------------------------------------------------------------------- envío */
+
+/** Resultado de un envío al estudio del servidor. */
+export interface SubmitPlanResult {
+  /** Mensaje para el hilo. */
+  text: string;
+  /**
+   * `false`: consta que no se pidió generar nada, así que borrador y puntos se conservan.
+   * `true`: hubo resultado o pudo haberlo (no se reintenta solo).
+   */
+  sent: boolean;
+  /** `assetId` es el id del resultado en el servidor. */
+  image?: { url: string; width: number; height: number; assetId: string };
+  /** Movimiento de consumo tal como llegó: falta atarlo a los ids locales. */
+  event?: ChargeEvent;
 }
 
 /* ------------------------------------------------------------- proyectos */

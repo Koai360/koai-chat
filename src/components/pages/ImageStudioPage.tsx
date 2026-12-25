@@ -2,13 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { toast } from "sonner";
 import { ConsumptionPanel } from "@/components/studio/ConsumptionPanel";
 import { ProjectsList } from "@/components/studio/ProjectsList";
-import { StudioWorkspace, type SubmitPlan } from "@/components/studio/StudioWorkspace";
+import { StudioWorkspace, type PlanInput, type SubmitPlan } from "@/components/studio/StudioWorkspace";
 import { checkProjectSize, parseProject } from "@/components/studio/projectFile";
 import { importCopy, importPiece, reconcileRetired } from "@/components/studio/retiredSync";
 import { measureImage } from "@/components/studio/studioFiles";
 import { inTime, useStudioData } from "@/components/studio/studioStore";
 import { tokenOwner } from "@/hooks/useAuth";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
+import { localCharges, type StudioSubmitContext } from "@/lib/api";
 import {
   activePage,
   activeThread,
@@ -22,8 +23,10 @@ import {
   pagesOf,
   retireGalleryPieces,
   type InitialAsset,
+  type StudioPlan,
   type StudioProject,
   type StudioZone,
+  type SubmitPlanResult,
 } from "@/lib/noa44StudioTypes";
 import { navigate } from "@/lib/routing";
 
@@ -36,9 +39,14 @@ export interface ImageStudioPageProps {
   onInitialAssetHandled?: (id: string) => void;
   onBack?: () => void;
   onOpenGallery?: () => void;
-  /** Conector a `/api/noa44/orders`. Sin él, la solicitud queda en vista previa. */
-  onSubmitPlan?: SubmitPlan;
+  /** Conector a `/api/noa44/*`. Sin él, la solicitud queda en vista previa. */
+  onSubmitPlan?: (plan: StudioPlan, inputs: PlanInput[], context: StudioSubmitContext) => Promise<SubmitPlanResult>;
+  /** Consumo del servidor; se suma al registro al entrar y al terminar cada envío. */
+  onLoadCharges?: () => Promise<unknown[]>;
 }
+
+/** La página montada de cada cuenta: un envío que termina después de salir y volver la pone al día. */
+const views = new Map<string, () => Promise<void>>();
 
 /**
  * Coloca la pieza en su proyecto de origen (o en uno nuevo de su mismo espacio) y deja
@@ -109,6 +117,7 @@ function Studio({
   onBack,
   onOpenGallery,
   onSubmitPlan,
+  onLoadCharges,
 }: ImageStudioPageProps) {
   const [openId, setOpenId] = useState<string | null>(null);
   // Si otra pestaña cambió el proyecto abierto, se sigue editando la copia con lo nuestro.
@@ -168,11 +177,48 @@ function Studio({
   }, [ready, ownerKey, reload]);
 
   /** Lo vigente AHORA, para revalidar después de esperar. */
-  const latest = useRef({ asset: initialAsset, unlocked: isUnlocked, projects });
+  const latest = useRef({ asset: initialAsset, unlocked: isUnlocked, projects, ledger });
   // De layout: se actualiza en el mismo commit, antes de que corra una medición que termine.
   useLayoutEffect(() => {
-    latest.current = { asset: initialAsset, unlocked: isUnlocked, projects };
+    latest.current = { asset: initialAsset, unlocked: isUnlocked, projects, ledger };
   });
+
+  const loadCharges = useCallback(async () => {
+    if (!onLoadCharges || tokenOwner() !== ownerKey) return;
+    try {
+      const rows = await onLoadCharges();
+      if (tokenOwner() !== ownerKey) return;
+      const events = localCharges(rows, latest.current.ledger, latest.current.projects);
+      if (!events.length) return;
+      const text = JSON.stringify({ events });
+      await importEvents(text, new TextEncoder().encode(text).length);
+    } catch (err) {
+      // Con el estudio apagado en el servidor responde 404: queda el registro local.
+      console.warn("[Studio] charges failed", err);
+    }
+  }, [onLoadCharges, ownerKey, importEvents]);
+  useEffect(() => {
+    if (ready) void loadCharges();
+  }, [ready, loadCharges]);
+  useEffect(() => {
+    if (!ready) return;
+    views.set(ownerKey, reload);
+    return () => {
+      if (views.get(ownerKey) === reload) views.delete(ownerKey);
+    };
+  }, [ready, ownerKey, reload]);
+
+  const submitPlan: SubmitPlan | undefined =
+    onSubmitPlan &&
+    ((plan, inputs, context) =>
+      onSubmitPlan(plan, inputs, { ...context, isOwner: () => tokenOwner() === ownerKey, measure: (url) => measureImage(url) }));
+  /** Aunque la página ya no esté: el resultado pagado se escribe en el disco de su cuenta. */
+  const submitted = async (projectId: string) => {
+    await saveNow(projectId);
+    const view = views.get(ownerKey);
+    if (view && view !== reload) await view();
+    await loadCharges();
+  };
   const visible = isUnlocked ? projects : projects.filter((p) => p.zone !== "private");
   const open = visible.find((p) => p.id === openId);
 
@@ -326,7 +372,8 @@ function Studio({
           retired={retired}
           update={(change, options) => updateProject(open.id, change, options)}
           onImportEvents={importEvents}
-          onSubmitPlan={onSubmitPlan}
+          onSubmitPlan={submitPlan}
+          onSubmitted={() => void submitted(open.id).catch((err) => console.warn("[Studio] after submit failed", err))}
           saveNow={persistent ? () => saveNow(open.id) : undefined}
           onSettle={settleRequest}
           notice={

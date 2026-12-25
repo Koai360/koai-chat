@@ -1,7 +1,7 @@
 import { memo, useState } from "react";
 import { AnimatePresence } from "framer-motion";
 import { AlertTriangle } from "lucide-react";
-import { NoaWordmark } from "@/components/brand/NoaWordmark";
+import { NoaAnimatedLogo, NoaInkMark } from "@/components/brand/NoaAnimatedLogo";
 import { CardRenderer } from "./CardRenderer";
 import { FileAttachments } from "./FileAttachments";
 import { SendCards } from "./SendCards";
@@ -14,11 +14,14 @@ import type { ChatMessage } from "@/types/api";
 interface MessageBubbleProps {
   message: ChatMessage;
   showAvatar: boolean;
+  /** La persona detuvo esta respuesta: queda en gris, no como terminada. */
+  stopped?: boolean;
 }
 
 export const MessageBubble = memo(function MessageBubble({
   message,
   showAvatar,
+  stopped = false,
 }: MessageBubbleProps) {
   const isUser = message.role === "user";
   // S163: tap en imagen → lightbox con botón Descargar (share sheet iOS)
@@ -66,7 +69,7 @@ export const MessageBubble = memo(function MessageBubble({
   if (message.notice === "error" || message.notice === "silent") {
     return (
       <div className="flex flex-col gap-1.5 px-4 md:px-6 py-2">
-        {showAvatar && <NoaWordmark height={14} className="opacity-90" />}
+        {showAvatar && <NoaInkMark state="error" />}
         <div className="min-w-0 pl-3">
           <div
             role="status"
@@ -99,7 +102,7 @@ export const MessageBubble = memo(function MessageBubble({
   // del contenedor; la única concesión es una sangría de 12px bajo el logo.
   return (
     <div className="flex flex-col gap-1.5 px-4 md:px-6 py-2">
-      {showAvatar && <NoaWordmark height={14} className="opacity-90" />}
+      {showAvatar && <NoaInkMark state={message.notice === "interrupted" ? "error" : stopped ? "stopped" : "done"} />}
       <div className="min-w-0 space-y-3 pl-3">
         {segments.map((seg, i) =>
           seg.kind === "text" ? (
@@ -164,3 +167,36 @@ export const MessageBubble = memo(function MessageBubble({
     </div>
   );
 });
+
+/** El modelo no avisa cuánto falta: la tinta avanza rápido al principio y nunca llega a llenarse. */
+const writingProgress = (length: number) => 1 - Math.exp(-length / 700);
+
+/**
+ * LiveMessage — la respuesta que NOA está escribiendo, antes de volverse un `ChatMessage`.
+ *
+ * Mismo esqueleto que la burbuja final (no salta al terminar), con el logotipo vivo arriba:
+ * azul mientras piensa, dorado con una herramienta, de dorado a verde mientras escribe.
+ */
+export function LiveMessage({ text, hint }: { text: string; hint?: string | null }) {
+  const segments = text ? parseCards(text) : [];
+  const lastTextIdx = segments.reduce((acc, seg, i) => (seg.kind === "text" ? i : acc), -1);
+  const working = Boolean(hint) && hint !== "Pensando…";
+  const state = working ? "tool" : text ? "writing" : "thinking";
+  return (
+    <div className="flex flex-col gap-1.5 px-4 md:px-6 py-2" data-testid="live-message">
+      <NoaAnimatedLogo variant="inline" state={state} progress={writingProgress(text.length)} />
+      <div className="min-w-0 space-y-3 pl-3">
+        {!text && <p className="text-[15px] text-[var(--color-text-muted)]">{hint ?? "Pensando…"}</p>}
+        {segments.map((seg, i) =>
+          seg.kind === "text" ? (
+            <div key={i} className={i === lastTextIdx ? "prose-noa stream-caret" : "prose-noa"}>
+              <NoaMarkdown content={seg.content} />
+            </div>
+          ) : (
+            <CardRenderer key={i} card={seg.card} />
+          ),
+        )}
+      </div>
+    </div>
+  );
+}

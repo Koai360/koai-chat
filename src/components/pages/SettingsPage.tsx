@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   User as UserIcon,
@@ -17,6 +17,9 @@ import {
   KeyRound,
   Check,
   Loader2,
+  ChartColumn,
+  Image as ImageIcon,
+  Sparkles,
 } from "lucide-react";
 import type { AuthUser, UserMemory } from "@/types/api";
 import { listMemories, deleteMemory } from "@/lib/api";
@@ -35,8 +38,17 @@ import { relativeTime } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
 import { navigate } from "@/lib/routing";
+import type { ImageEngine } from "@/lib/imageEngine";
 
-interface SettingsPageProps {
+interface ImageSettings {
+  imageEngine: ImageEngine;
+  onImageEngineChange: (engine: ImageEngine) => void;
+  /** Proporción por defecto ("auto" = la decide Noa). */
+  imageFormat: string;
+  onImageFormatChange: (format: string) => void;
+}
+
+interface SettingsPageProps extends ImageSettings {
   user: AuthUser;
   tab?: string;
   onLogout: () => void;
@@ -45,6 +57,7 @@ interface SettingsPageProps {
 const TABS: Array<{ id: string; label: string; icon: ReactNode; soon?: boolean }> = [
   { id: "cuenta", label: "Cuenta", icon: <UserIcon className="size-4" /> },
   { id: "tema", label: "Apariencia", icon: <Palette className="size-4" /> },
+  { id: "imagenes", label: "Imágenes", icon: <ImageIcon className="size-4" /> },
   { id: "voz", label: "Voz", icon: <Mic className="size-4" /> },
   { id: "notificaciones", label: "Notificaciones", icon: <Bell className="size-4" /> },
   { id: "privacidad", label: "Privacidad", icon: <Shield className="size-4" /> },
@@ -56,8 +69,8 @@ const TABS: Array<{ id: string; label: string; icon: ReactNode; soon?: boolean }
 /** S332 (critique: 8 tabs planos superan las 4 opciones sin jerarquía). En escritorio la nav
  *  se lee en cuatro grupos; los ids y las rutas no cambian. */
 const TAB_GROUPS: Array<{ title: string; ids: string[] }> = [
-  { title: "Vos", ids: ["cuenta", "tema"] },
-  { title: "Noa", ids: ["voz", "notificaciones", "memoria"] },
+  { title: "Tu cuenta", ids: ["cuenta", "tema"] },
+  { title: "Noa", ids: ["imagenes", "voz", "notificaciones", "memoria"] },
   { title: "Privacidad", ids: ["privacidad"] },
   { title: "Sistema", ids: ["tools"] },   // "kb" (Conocimiento) fuera de la nav hasta que exista (S332 F4); la ruta sigue válida
 ];
@@ -76,7 +89,7 @@ function useIsDesktop(): boolean {
   return isDesktop;
 }
 
-export function SettingsPage({ user, tab, onLogout }: SettingsPageProps) {
+export function SettingsPage({ user, tab, onLogout, ...imageSettings }: SettingsPageProps) {
   const isDesktop = useIsDesktop();
   const validTab = tab && TABS.some((t) => t.id === tab) ? tab : undefined;
   const activeTab = validTab ?? "cuenta";
@@ -85,6 +98,7 @@ export function SettingsPage({ user, tab, onLogout }: SettingsPageProps) {
     <>
       {id === "cuenta" && <AccountTab user={user} onLogout={onLogout} />}
       {id === "tema" && <ThemeTab />}
+      {id === "imagenes" && <ImagesTab {...imageSettings} />}
       {id === "voz" && <VoiceTab />}
       {id === "notificaciones" && <NotificationsTab />}
       {id === "privacidad" && <PrivacyTab />}
@@ -94,20 +108,20 @@ export function SettingsPage({ user, tab, onLogout }: SettingsPageProps) {
     </>
   );
 
-  // ── Mobile (S161): los 8 tabs en scroll horizontal eran inutilizables en
+  // ── Mobile (S161): los tabs en scroll horizontal eran inutilizables en
   // touch — ahora lista estilo iOS → sub-página con "volver" ──
   if (!isDesktop) {
     if (!validTab) {
       return (
         <div className="h-full overflow-y-auto">
           <header className="px-5 pt-6 pb-4">
-            <h1 className="display text-[24px] font-semibold text-white mb-1">
+            <h1 className="display text-[26px] font-bold tracking-[-0.035em] text-[var(--color-text)] mb-1">
               Configuración
             </h1>
-            <p className="text-sm text-white/45">Personalizá tu experiencia con Noa</p>
+            <p className="text-[14px] text-[var(--color-text-muted)]">Personaliza tu experiencia con Noa</p>
           </header>
           <nav className="px-3 pb-8">
-            <div className="rounded-2xl bg-[var(--color-bg-elevated)] border border-[var(--color-border-hi)] divide-y divide-[var(--color-border)] overflow-hidden">
+            <div className="rounded-2xl bg-[#0c0c0e] border border-[#1c1c1f] divide-y divide-[var(--color-border)] overflow-hidden">
               {TABS.filter((t) => !t.soon).map((t) => (
                 <button
                   key={t.id}
@@ -116,7 +130,7 @@ export function SettingsPage({ user, tab, onLogout }: SettingsPageProps) {
                   }}
                   className="w-full flex items-center gap-3.5 px-4 py-3.5 text-left active:bg-white/[0.06] transition-colors"
                 >
-                  <span className="size-8 rounded-lg bg-white/[0.06] flex items-center justify-center text-white/80 shrink-0">
+                  <span className="size-8 rounded-lg bg-[var(--color-hi)] flex items-center justify-center text-[var(--color-brand-cyan)] shrink-0">
                     {t.icon}
                   </span>
                   <span className="flex-1 text-[15px] text-white/90">{t.label}</span>
@@ -165,19 +179,19 @@ export function SettingsPage({ user, tab, onLogout }: SettingsPageProps) {
   return (
     <div className="h-full flex flex-col">
       <header className="px-6 pt-6 pb-3">
-        <h1 className="display text-[24px] md:text-[28px] xl:text-[32px] font-semibold text-white mb-1">
+        <h1 className="display text-[28px] xl:text-[32px] font-bold tracking-[-0.035em] text-[var(--color-text)] mb-1">
           Configuración
         </h1>
-        <p className="text-sm text-white/45">Personalizá tu experiencia con Noa</p>
+        <p className="text-[14px] text-[var(--color-text-muted)]">Personaliza tu experiencia con Noa</p>
       </header>
 
       <div className="flex-1 flex flex-row overflow-hidden max-w-[1180px] w-full">
         {/* Tab nav, en cuatro grupos */}
-        <nav aria-label="Secciones de configuración" className="w-60 shrink-0 px-6 pt-2 pr-2 overflow-y-auto border-r border-white/[0.04]">
+        <nav aria-label="Secciones de configuración" className="w-60 shrink-0 px-6 pt-2 pr-2 overflow-y-auto border-r border-[#1c1c1f]">
           <div className="flex flex-col gap-5 pb-6">
             {TAB_GROUPS.map((g) => (
               <div key={g.title}>
-                <p className="mono text-[10px] uppercase tracking-[0.12em] text-white/45 px-3 mb-1.5">{g.title}</p>
+                <p className="text-[13px] font-semibold text-[var(--color-text-subtle)] px-3 mb-1.5">{g.title}</p>
                 <div className="flex flex-col gap-0.5">
                   {g.ids.map((id) => TABS.find((t) => t.id === id)!).map((t) => (
                     <button
@@ -234,10 +248,10 @@ export function SettingsPage({ user, tab, onLogout }: SettingsPageProps) {
 
 function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
-    <section className="mb-8">
-      <h2 className="text-[15px] font-medium text-white mb-1">{title}</h2>
-      {description && <p className="text-[13px] text-white/45 mb-3">{description}</p>}
-      <div className="card-glass p-4">{children}</div>
+    <section className="mb-7">
+      <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[var(--color-text)]">{title}</h2>
+      {description && <p className="mt-0.5 text-[13.5px] leading-snug text-[var(--color-text-muted)]">{description}</p>}
+      <div className="mt-3 rounded-[14px] border border-[#1c1c1f] bg-[#0c0c0e] p-4 md:p-5">{children}</div>
     </section>
   );
 }
@@ -275,6 +289,163 @@ function AccountTab({ user, onLogout }: { user: AuthUser; onLogout: () => void }
           Cerrar sesión
         </Button>
       </Section>
+    </>
+  );
+}
+
+/** Interruptor 4.4 (44 px de alto útil en táctil). */
+function Switch({
+  label,
+  checked,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        "relative shrink-0 h-[26px] w-[46px] rounded-full border transition-colors disabled:opacity-50 after:absolute after:-inset-2.5 after:content-['']",
+        checked ? "bg-[var(--color-noa)] border-[var(--color-noa)]" : "bg-[var(--color-hi)] border-[var(--color-border-hi)]",
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "absolute top-[3px] left-[3px] size-[18px] rounded-full transition-transform",
+          checked ? "translate-x-5 bg-[#111600]" : "bg-[var(--color-text-body)]",
+        )}
+      />
+    </button>
+  );
+}
+
+const IMAGE_ENGINES: Array<{ id: ImageEngine; label: string; hint: string }> = [
+  { id: "auto", label: "Auto", hint: "Noa elige el motor y, si uno falla, prueba con el siguiente." },
+  { id: "gpt", label: "GPT Image 2.6", hint: "La mejor dirección de arte." },
+  { id: "nbp", label: "Nano Banana 3", hint: "Rápido; permite fondo transparente." },
+  { id: "grok", label: "Grok 2.0", hint: "Tipografía fuerte; tarda más." },
+  { id: "flux3", label: "FLUX 3", hint: "Fotorrealismo en 2K; tarda más." },
+];
+
+/** Proporciones que acepta el servidor (koai/image_catalog.py). */
+const IMAGE_FORMATS: Array<{ id: string; label: string }> = [
+  { id: "auto", label: "Automático" },
+  { id: "1:1", label: "1:1 · Cuadrado" },
+  { id: "4:5", label: "4:5 · Publicación vertical" },
+  { id: "3:4", label: "3:4 · Vertical" },
+  { id: "2:3", label: "2:3 · Póster" },
+  { id: "9:16", label: "9:16 · Historia" },
+  { id: "4:3", label: "4:3 · Horizontal" },
+  { id: "3:2", label: "3:2 · Foto" },
+  { id: "16:9", label: "16:9 · Panorámico" },
+];
+
+function SelectField({
+  label,
+  hint,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  value: string;
+  options: Array<{ id: string; label: string }>;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="grid gap-1.5">
+      <label htmlFor={id} className="text-[14.5px] text-[var(--color-text)]">
+        {label}
+      </label>
+      <select
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        aria-describedby={`${id}-hint`}
+        className="h-11 w-full rounded-[10px] border border-[var(--color-border-hi)] bg-[var(--color-wash)] px-3 text-[15px] [@media(pointer:coarse)]:text-[16px] text-[var(--color-text)] outline-none focus-visible:border-[var(--color-brand-cyan)] [color-scheme:dark]"
+      >
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <p id={`${id}-hint`} className="text-[13px] leading-snug text-[var(--color-text-muted)]">
+        {hint}
+      </p>
+    </div>
+  );
+}
+
+function ImagesTab({ imageEngine, onImageEngineChange, imageFormat, onImageFormatChange }: ImageSettings) {
+  const engine = IMAGE_ENGINES.find((e) => e.id === imageEngine) ?? IMAGE_ENGINES[0];
+  const format = IMAGE_FORMATS.some((f) => f.id === imageFormat) ? imageFormat : "auto";
+  return (
+    <>
+      <Section title="Imágenes" description="Cómo crea Noa las imágenes en el chat. Se guarda en este navegador.">
+        <div className="grid gap-5">
+          <SelectField
+            label="Motor por defecto"
+            hint={engine.hint}
+            value={engine.id}
+            options={IMAGE_ENGINES}
+            onChange={(v) => onImageEngineChange(v as ImageEngine)}
+          />
+          <SelectField
+            label="Formato por defecto"
+            hint="Se aplica al usar @imagen desde el botón + del chat. Si tu mensaje dice otro formato, manda el mensaje."
+            value={format}
+            options={IMAGE_FORMATS}
+            onChange={onImageFormatChange}
+          />
+        </div>
+      </Section>
+
+      <Section title="Consumo" description="Cuánto se usó por modelo, cliente y proyecto.">
+        <button
+          type="button"
+          onClick={() => navigate({ kind: "creacion-imagenes" })}
+          className="w-full flex items-center gap-3 min-h-[48px] rounded-[10px] px-2.5 -mx-1 text-left hover:bg-[var(--color-hi)] transition-colors"
+        >
+          <ChartColumn className="size-[18px] shrink-0 text-[var(--color-brand-cyan)]" aria-hidden />
+          <span className="flex-1 min-w-0">
+            <span className="block text-[14.5px] text-[var(--color-text)]">Consumo por modelo y cliente</span>
+            <span className="block text-[13px] text-[var(--color-text-muted)]">Está en Creación de imágenes, botón «Consumo»</span>
+          </span>
+          <ChevronRight className="size-4 shrink-0 text-[var(--color-text-subtle)]" aria-hidden />
+        </button>
+      </Section>
+
+      <div className="flex flex-wrap gap-2.5">
+        <Button
+          variant="primary"
+          size="md"
+          leadingIcon={<Sparkles className="size-4" />}
+          onClick={() => navigate({ kind: "creacion-imagenes" })}
+        >
+          Creación de imágenes
+        </Button>
+        <Button
+          variant="secondary"
+          size="md"
+          leadingIcon={<ImageIcon className="size-4" />}
+          onClick={() => navigate({ kind: "galeria" })}
+        >
+          Galería
+        </Button>
+      </div>
     </>
   );
 }
@@ -339,19 +510,17 @@ function NotificationsTab() {
     <Section title="Notificaciones push" description="Recibí alertas críticas en tu dispositivo (CFO + Cal.com + Meta).">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <p className="text-white text-[14px]">Estado:</p>
-          <p className="text-[12px] text-white/55">{label}</p>
+          <p className="text-[14.5px] text-[var(--color-text)]">Avisos en este dispositivo</p>
+          <p role="status" className="text-[13px] text-[var(--color-text-muted)]">{busy ? "Guardando…" : label}</p>
         </div>
-        {support.ok &&
-          (state.subscribed ? (
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => toggle(false)}>
-              {busy ? "..." : "Desactivar"}
-            </Button>
-          ) : (
-            <Button variant="primary" size="sm" disabled={busy} onClick={() => toggle(true)}>
-              {busy ? "Activando..." : "Activar"}
-            </Button>
-          ))}
+        {support.ok && (
+          <Switch
+            label="Avisos en este dispositivo"
+            checked={state.subscribed}
+            disabled={busy}
+            onChange={(next) => void toggle(next)}
+          />
+        )}
       </div>
 
       {/* iOS sólo expone Web Push si la PWA está en pantalla de inicio: sin
@@ -419,7 +588,7 @@ function MemoryTab() {
             ) : (
             <div
               key={m.id}
-              className="flex items-start gap-3 p-3 rounded-lg bg-white/[0.03] border border-white/[0.04]"
+              className="flex items-start gap-3 p-3 rounded-[10px] bg-[var(--color-wash)] border border-[#1c1c1f]"
             >
               <Pill tone="noa" size="sm">
                 {m.type}

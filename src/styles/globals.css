@@ -645,6 +645,11 @@ select:focus-visible {
   box-shadow: 0 0 12px 1px currentColor;
 }
 
+/* El saneador (lib/markdownSanitizeSchema.ts) hoy descarta `callout-<tipo>`: los avisos llegan
+   sólo con `callout`. Sin tipo, lima como [!TIP]; si el tipo llega, manda su regla de abajo. */
+.prose-noa .callout:not([class*="callout-"]) { border-color: #d1ff03; }
+.prose-noa .callout:not([class*="callout-"])::before { color: #d1ff03; }
+
 .prose-noa .callout-info {
   border-color: color-mix(in oklch, #60a5fa 45%, transparent);
   color: #93c5fd;
@@ -652,7 +657,7 @@ select:focus-visible {
 .prose-noa .callout-info { background: color-mix(in oklch, #60a5fa 8%, transparent); }
 
 .prose-noa .callout-tip {
-  border-color: color-mix(in oklch, var(--color-noa) 50%, transparent);
+  border-color: #d1ff03;
   color: var(--color-noa);
 }
 .prose-noa .callout-tip { background: color-mix(in oklch, var(--color-noa) 8%, transparent); }
@@ -927,43 +932,48 @@ html[data-noa="live"] .app-bg::after {
   50% { opacity: 0.85; }
 }
 
-/* ── Ondas a los lados de la marca en el inicio (escritorio) ── */
+/* ── Logotipo vivo del inicio ──
+   La caja ocupa todo el ancho; el lienzo pinta las letras al centro y las ondas a los lados.
+   Medidas del prototipo 4.4: en móvil sólo van las letras. */
 .noa-orbit {
   position: relative;
-  display: flex;
-  justify-content: center;
-  align-items: center;
+  width: 100%;
+  height: clamp(38px, 5.6dvh, 52px);
 }
-.noa-orbit img {
-  filter: drop-shadow(0 0 18px rgba(47, 107, 252, 0.28));
-}
-.noa-orbit::before,
-.noa-orbit::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  width: 190px;
-  height: 22px;
-  border-top: 1px solid;
-  border-radius: 50%;
-  opacity: 0.45;
-  pointer-events: none;
-}
-.noa-orbit::before {
-  right: calc(50% + 100px);
-  transform: rotate(5deg);
-  border-image: linear-gradient(90deg, transparent, #7553e5, transparent) 1;
-}
-.noa-orbit::after {
-  left: calc(50% + 100px);
-  transform: rotate(-5deg);
-  border-image: linear-gradient(90deg, transparent, #2bb8e0, transparent) 1;
-}
-@media (max-width: 767px) {
-  .noa-orbit::before,
-  .noa-orbit::after {
-    display: none;
+@media (min-width: 768px) {
+  .noa-orbit {
+    height: clamp(70.4px, 11.2vh, 112px);
+    margin-bottom: 1.15rem;
   }
+}
+@media (min-width: 768px) and (max-height: 770px) {
+  .noa-orbit {
+    height: 73.6px;
+  }
+}
+
+/* ── Barras de voz ── */
+.noa-bars {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2.5px;
+  height: 20px;
+}
+.noa-bars i {
+  width: 2.5px;
+  border-radius: 5px;
+  background: var(--color-noa);
+  animation: noaBars 0.65s ease-in-out infinite alternate;
+}
+.noa-bars i:nth-child(1) { height: 7px; }
+.noa-bars i:nth-child(2) { height: 14px; animation-delay: -0.4s; }
+.noa-bars i:nth-child(3) { height: 20px; animation-delay: -0.15s; }
+.noa-bars i:nth-child(4) { height: 12px; animation-delay: -0.5s; }
+.noa-bars i:nth-child(5) { height: 6px; animation-delay: -0.28s; }
+@keyframes noaBars {
+  from { transform: scaleY(0.45); }
+  to { transform: scaleY(1); }
 }
 
 /* ── Campo de escritura 4.4 ─────────────────────────────────
@@ -1064,6 +1074,7 @@ input[type="range"].noa-model-range {
 /* ── Reduced motion: todo el pack se apaga ─────────────────── */
 @media (prefers-reduced-motion: reduce) {
   .noa-pulse,
+  .noa-bars i,
   .msg-cv,
   .magic-border:focus-within::before,
   .magic-border[data-writing]::before,

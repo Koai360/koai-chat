@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatEmpty } from "./ChatEmpty";
-import { MessageBubble } from "./MessageBubble";
-import { MessageStream } from "./MessageStream";
+import { LiveMessage, MessageBubble } from "./MessageBubble";
+import type { NoaLogoState } from "@/components/brand/NoaAnimatedLogo";
+import type { PanelData } from "@/lib/api";
 import type { ChatMessage } from "@/types/api";
 
 interface ChatSurfaceProps {
@@ -13,6 +14,13 @@ interface ChatSurfaceProps {
   /** S158-b: error al cargar mensajes de la conversación (antes fallaba en silencio) */
   loadError?: boolean;
   onRetryLoad?: () => void;
+  /** 4.4 — inicio: estado del logotipo, resumen del día y cómo abrirlo. */
+  logoState?: NoaLogoState;
+  day?: PanelData | null;
+  inboxCount?: number | null;
+  onOpenDay?: () => void;
+  /** Mensajes de la persona cuya respuesta se detuvo a mano (sólo esta sesión). */
+  stoppedAfter?: string[];
 }
 
 /** Mensajes visibles inicialmente — conversaciones largas se renderizaban
@@ -22,8 +30,8 @@ const VISIBLE_BATCH = 50;
 /**
  * ChatSurface — render del thread completo de mensajes.
  *
- * Si messages=[] y !loading → ChatEmpty (greeting Gemini-style).
- * Si messages.length > 0 → list de MessageBubble + MessageStream activo si streaming.
+ * Si messages=[] y !loading → ChatEmpty (inicio 4.4).
+ * Si messages.length > 0 → list de MessageBubble + LiveMessage activo si streaming.
  *
  * Auto-scroll S158-b: SOLO si el usuario está pegado al fondo (pinned). Antes
  * cada token forzaba scrollIntoView y era imposible leer hacia arriba mientras
@@ -38,6 +46,11 @@ export function ChatSurface({
   userName,
   loadError = false,
   onRetryLoad,
+  logoState,
+  day,
+  inboxCount,
+  onOpenDay,
+  stoppedAfter = [],
 }: ChatSurfaceProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -129,7 +142,9 @@ export function ChatSurface({
   }
 
   if (isEmpty) {
-    return <ChatEmpty userName={userName} />;
+    return (
+      <ChatEmpty userName={userName} logoState={logoState} day={day} inboxCount={inboxCount} onOpenDay={onOpenDay} />
+    );
   }
 
   const hiddenCount = Math.max(0, messages.length - visibleCount);
@@ -185,13 +200,17 @@ export function ChatSurface({
           const showAvatar = !prev || prev.role !== msg.role;
           return (
             <div key={msg.id} className="msg-cv">
-              <MessageBubble message={msg} showAvatar={showAvatar} />
+              <MessageBubble
+                message={msg}
+                showAvatar={showAvatar}
+                stopped={prev?.role === "user" && stoppedAfter.includes(prev.id)}
+              />
             </div>
           );
         })}
 
         {(loading || streamingText) && (
-          <MessageStream streamingText={streamingText} hint={loadingHint} />
+          <LiveMessage text={streamingText} hint={loadingHint} />
         )}
 
         <div ref={bottomRef} className="h-2" />

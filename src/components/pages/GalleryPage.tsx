@@ -19,7 +19,7 @@ import {
   claimPieces,
   cleanRetiredPieces,
   findAffectedProjects,
-  markRetiredPieces,
+  confirmPieces,
   releasePieces,
   renewReserve,
   type AffectedProject,
@@ -267,7 +267,6 @@ export function GalleryPage({
   const settleDoubts = async (
     owner: string,
     from: GalleryView,
-    ids: string[],
     expected: AffectedProject[],
     answered: Set<string>,
   ) => {
@@ -279,13 +278,11 @@ export function GalleryPage({
       return;
     }
     if (!gone.length) return;
-    const mine = gone.filter((id) => ids.includes(id));
+    // También lo que quedó en duda en un intento anterior
+    confirmRemoval(owner, "all", gone);
     // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
-    if (from === "all" && mine.length) {
-      confirmRemoval(owner, from, mine);
-      toast.info(`El cambio sí se había hecho: ${imagesLabel(mine.length)}`);
-    }
-    await cleanStudio(gone, expected);
+    if (from === "all") toast.info(`El cambio sí se había hecho: ${imagesLabel(gone.length)}`);
+    await cleanStudio(gone, await findAffectedProjects(ownerKey, gone).catch(() => expected));
   };
 
   const finish = (action: PendingAction, from: GalleryView, done: string[]) => {
@@ -315,7 +312,7 @@ export function GalleryPage({
     // Solo lo que el servidor confirmó sale de la galería y de los lienzos
     const settle = (gone: string[]) => {
       if (leaves) {
-        markRetiredPieces(ownerKey, new Map(gone.map((id) => [id, claimed.get(id) ?? []])));
+        confirmPieces(ownerKey, claimed, gone);
         retired.push(...gone);
       }
       confirmRemoval(owner, from, gone);
@@ -411,7 +408,7 @@ export function GalleryPage({
     stop();
     if (retired.length) await cleanStudio(retired, expected);
     const doubtful = leaves ? ids.filter((id) => !retired.includes(id)) : [];
-    if (doubtful.length) await settleDoubts(owner, from, doubtful, expected, answered);
+    if (doubtful.length) await settleDoubts(owner, from, expected, answered);
   };
 
   const cancelPending = () => {

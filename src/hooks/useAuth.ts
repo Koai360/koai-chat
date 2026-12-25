@@ -4,6 +4,7 @@ import { lockPrivateSession } from "@/hooks/usePrivateMode";
 import type { AuthUser } from "@/types/api";
 
 const USER_KEY = "noa.user";
+const TOKEN_KEY = "noa.token";
 const API_BASE = import.meta.env.VITE_API_BASE || "https://api.koai360.com";
 
 interface AuthState {
@@ -75,6 +76,26 @@ export interface UseAuthReturn {
   logout: () => void;
 }
 
+/** De quién es el token con el que saldría AHORA un pedido. */
+export function tokenOwner(): string | undefined {
+  try {
+    const payload = getAuthToken()!.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    return (JSON.parse(atob(payload)) as { sub?: string }).sub;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Perfil guardado, solo si el token es de la misma cuenta: se escriben en dos claves. */
+function storedUser(): AuthUser | null {
+  try {
+    const user = JSON.parse(localStorage.getItem(USER_KEY) ?? "null") as AuthUser | null;
+    return user && user.id === tokenOwner() ? user : null;
+  } catch {
+    return null;
+  }
+}
+
 let gisScriptPromise: Promise<void> | null = null;
 
 function loadGisScript(): Promise<void> {
@@ -112,17 +133,10 @@ async function fetchClientId(): Promise<string> {
 
 export function useAuth(): UseAuthReturn {
   const [state, setState] = useState<AuthState>(() => {
-    const token = getAuthToken();
-    const rawUser = localStorage.getItem(USER_KEY);
+    const user = storedUser();
     // Solo confiar en la sesión guardada si el token NO está expirado.
     // Un token vencido dejaba la app "logueada" pero muerta (todo 401).
-    if (token && rawUser && !isJwtExpired(token)) {
-      try {
-        return { user: JSON.parse(rawUser) as AuthUser, loading: false, error: null };
-      } catch {
-        /* fallthrough — user corrupt */
-      }
-    }
+    if (user && !isJwtExpired(getAuthToken())) return { user, loading: false, error: null };
     return { user: null, loading: true, error: null };
   });
 
@@ -160,14 +174,9 @@ export function useAuth(): UseAuthReturn {
   useEffect(() => {
     if (!userId) return;
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== USER_KEY && event.key !== null) return;
-      let next: string | undefined;
-      try {
-        next = (JSON.parse(localStorage.getItem(USER_KEY) ?? "null") as AuthUser | null)?.id;
-      } catch {
-        next = undefined;
-      }
-      if (next !== userId) window.location.reload();
+      // `null`: se vació todo. Renovar el token de la misma cuenta no recarga.
+      if (event.key !== null && event.key !== USER_KEY && event.key !== TOKEN_KEY) return;
+      if (storedUser()?.id !== userId) window.location.reload();
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);

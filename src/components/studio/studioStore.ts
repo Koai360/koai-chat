@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  dropOrphanRefs,
   importCharges,
   newId,
   retireGalleryPieces,
@@ -163,6 +162,16 @@ export function releasePieces(ownerKey: string, pieces: RetiredPieces) {
       // Repetir una retirada ya aplicada no cambia nada.
     }
   });
+}
+
+/**
+ * El servidor respondió bien a estos pedidos. Si la reserva ya no está (otra pestaña la dio por
+ * hecha), la marca es nueva: la pieza pudo volver a General y al lienzo antes de esta respuesta.
+ */
+export function confirmPieces(ownerKey: string, claimed: RetiredPieces, sourceIds: string[]) {
+  const reserved = new Set(reservedPieces(ownerKey).map((r) => r.token));
+  const fresh = (token: string) => (reserved.has(token) ? token : newId("t"));
+  markRetiredPieces(ownerKey, new Map(sourceIds.map((id) => [id, (claimed.get(id) ?? []).map(fresh)])));
 }
 
 /** Suelta una reserva sin tocarla si entretanto alguien la confirmó. */
@@ -431,20 +440,10 @@ function openBackend(ownerKey: string): Promise<Backend> {
     };
     try {
       // v2: mismas tablas. El cambio de número deja fuera a una pestaña con el código anterior, que
-      // guardaría sin aplicar las retiradas. De paso, los planes sueltan las piezas que esa versión
-      // quitaba solo del lienzo: ya no habría cómo saber de qué imagen de la galería eran.
+      // guardaría sin aplicar las retiradas.
       const open = indexedDB.open(`noa44-studio:${ownerKey}`, 2);
       open.onupgradeneeded = (e) => {
-        if (e.oldVersion) {
-          const cursor = open.transaction!.objectStore(PROJECTS).openCursor();
-          cursor.onsuccess = () => {
-            const c = cursor.result;
-            if (!c) return;
-            c.update(dropOrphanRefs(c.value as StudioProject));
-            c.continue();
-          };
-          return;
-        }
+        if (e.oldVersion) return;
         open.result.createObjectStore(PROJECTS, { keyPath: "id" });
         open.result.createObjectStore(IMAGES);
         open.result.createObjectStore(META);
@@ -550,11 +549,11 @@ export function claimPieces(
   });
 }
 
-/** Marcas de todas las veces que se retiró esta pieza; `null` si no se pudieron leer las del disco. */
+/** Marcas de todas las veces que se retiró esta pieza; `null` si este navegador no guarda nada. */
 export function retiredTokens(ownerKey: string, sourceId: string): Promise<string[] | null> {
   return inTime(
     withBackend(ownerKey, async (b) => (b.persistent ? [...((await b.loadRetired()).get(sourceId) ?? [])] : null)),
-  ).catch(() => null);
+  );
 }
 
 async function applyRetired(ownerKey: string): Promise<AffectedProject[]> {

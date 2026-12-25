@@ -129,10 +129,16 @@ function Studio({
   // Traslados o borrados de la Galería que quedaron sin respuesta: decide el servidor.
   useEffect(() => {
     if (!ready) return;
-    reconcileRetired(ownerKey)
-      // Releer limpia el disco y, si no puede, dice qué proyectos faltan.
-      .then((gone) => (gone.length ? reload() : undefined))
-      .catch((err) => console.warn("[Studio] reconcile failed", err));
+    const reconcile = () => {
+      if (document.visibilityState === "hidden") return;
+      reconcileRetired(ownerKey)
+        // Releer limpia el disco y, si no puede, dice qué proyectos faltan.
+        .then((gone) => (gone.length ? reload() : undefined))
+        .catch((err) => console.warn("[Studio] reconcile failed", err));
+    };
+    reconcile();
+    document.addEventListener("visibilitychange", reconcile);
+    return () => document.removeEventListener("visibilitychange", reconcile);
   }, [ready, ownerKey, reload]);
 
   /** Lo vigente AHORA, para revalidar después de esperar. */
@@ -196,10 +202,14 @@ function Studio({
       if (initialAsset.hidden) return place([]);
       const placed = await importPiece(ownerKey, initialAsset.id, place).catch((err) => {
         console.warn("[Studio] import failed", err);
-        return false;
+        return null;
       });
       if (placed || controller.signal.aborted || !mounted.current) return;
-      toast.error("Esta imagen ya no está en la galería general o se está moviendo. Vuelve a cargar la galería.");
+      toast.error(
+        placed === null
+          ? "No se pudo comprobar si la imagen sigue en la galería general. Inténtalo de nuevo."
+          : "Esta imagen ya no está en la galería general o se está moviendo. Vuelve a cargar la galería.",
+      );
       onInitialAssetHandled?.(initialAsset.id);
       // Pudo confirmarse recién una retirada: falta limpiarla del disco.
       await reload().catch((err) => console.warn("[Studio] reload failed", err));

@@ -50,6 +50,8 @@ async function start(names) {
     lost: new Map(),
     pageSize: 100,
     listFails: false,
+    /** Páginas siguientes pedidas. */
+    nextPages: 0,
     /** El pedido espera esta promesa antes de aplicarse. */
     wait: new Map(),
   };
@@ -58,6 +60,7 @@ async function start(names) {
     const url = new URL(req.url());
     if (url.hostname === "cdn.prueba.invalid" || url.pathname.startsWith("/cdn-cgi/"))
       return route.fulfill({ contentType: "image/png", body: PIXEL });
+    if (url.hostname === "accounts.google.com") return route.fulfill({ contentType: "text/javascript", body: "" });
     const json = (body, status = 200) =>
       route.fulfill({ status, json: body, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" } });
     if (req.method() === "OPTIONS") return json({});
@@ -77,6 +80,7 @@ async function start(names) {
       const items = token.includes("u2") ? [] : api.images.filter((i) => i.hidden === hidden);
       if (api.listFails) return json({ detail: "falla simulada" }, 502);
       const before = url.searchParams.get("before");
+      if (before) api.nextPages++;
       const rest = before ? items.filter((i) => i.created_at < before) : items;
       const page = rest.slice(0, api.pageSize);
       return json({ items: page, next_cursor: rest.length > page.length ? page.at(-1).created_at : null });
@@ -253,7 +257,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
   });
 
   test("eliminar desde el visor y en lote; lo que el servidor rechaza sigue en el lienzo", async () => {
-    const { ctx, page, api } = await start(["uno", "dos", "tres"]);
+    const { ctx, page, api } = await start(["cero", "uno", "dos", "tres"]);
     for (const name of ["uno", "dos", "tres"]) {
       await openInStudio(page, name);
       await typed(page, name, `texto de ${name}`);
@@ -268,7 +272,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     assert.deepEqual(pieces(await saved(page, "uno", (p) => p.threads[0].draft === "texto de uno")), []);
 
     api.fail.add("g-tres");
-    api.pageSize = 1; // la rechazada aparece recién en la segunda página del listado
+    api.pageSize = 1; // «cero» ocupa la primera página: la rechazada aparece en la segunda
     await page.getByRole("button", { name: "Seleccionar" }).click();
     await tile(page, "dos").click();
     await tile(page, "tres").click();
@@ -283,6 +287,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
 
     await page.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("noa44-retired")));
     assert.deepEqual(pieces((await disk(page)).find((p) => p.name === "tres")), ["g-tres"]);
+    assert.ok(api.nextPages > 0);
     api.pageSize = 100;
 
     // Mismo rechazo al mover a privado.
@@ -488,6 +493,59 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
+  test("un borrado que responde tarde retira también la pieza que volvió a entrar mientras tanto", async () => {
+    const { ctx, page, api } = await start(["ficha"]);
+    let answer;
+    api.wait.set("g-ficha", new Promise((resolve) => (answer = resolve)));
+    await tile(page, "ficha").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    const sent = page.waitForRequest((r) => r.method() === "DELETE");
+    await accept(page, "Eliminar");
+    await sent;
+    // Con la reserva envejecida, B la ve fuera de General, vuelve y la importa.
+    const age = () =>
+      page.evaluate(() => {
+        for (const k of Object.keys(localStorage))
+          if (k.startsWith("noa44-retired") && localStorage[k] !== "1") localStorage[k] = `?${Date.now() - 6 * 60_000}`;
+      });
+    await age();
+    const [image] = api.images;
+    image.hidden = true;
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/creacion-imagenes`);
+    await studio(B);
+    await B.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("noa44-retired")));
+    image.hidden = false;
+    await gallery(B);
+    await openInStudio(B, "ficha");
+    await typed(B, "ficha", "de vuelta");
+    assert.deepEqual(pieces((await disk(B))[0]), ["g-ficha"]);
+    answer();
+    await saved(B, "ficha", (p) => p.assets.length === 0);
+    await canvas(B, "ficha").getByRole("button", { name: "ficha, @Imagen 1" }).waitFor({ state: "detached" });
+    await ctx.close();
+  });
+
+  test("al resolver una duda de antes también sale de la Galería abierta, con sus proyectos", async () => {
+    const { ctx, page, api } = await start(["vieja", "nueva"]);
+    await openInStudio(page, "vieja");
+    await typed(page, "vieja", "texto");
+    await gallery(page);
+    await page.evaluate((key) => localStorage.setItem(key, `?${Date.now()}`), `noa44-retired:${USER.id}:g-vieja:duda`);
+    api.images = api.images.filter((i) => i.id !== "g-vieja");
+    api.fail.add("g-nueva");
+    await page.evaluate(() => localStorage.setItem("prueba.falla", "cuota"));
+    await tile(page, "nueva").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    await accept(page, "Eliminar");
+    await page.getByText("Falta retirar imágenes de: «vieja»").waitFor();
+    await page.keyboard.press("Escape");
+    await tile(page, "vieja").waitFor({ state: "detached" });
+    await ctx.close();
+  });
+
   test("una duda vieja no impide usar la pieza, pero se conserva hasta que el servidor la resuelva", async () => {
     const { ctx, page, api } = await start(["cuadro"]);
     await page.evaluate((key) => localStorage.setItem(key, `?${Date.now() - 6 * 60_000}`), `noa44-retired:${USER.id}:g-cuadro:vieja`);
@@ -522,48 +580,6 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
-  test("la base anterior se actualiza conservando proyectos e imágenes, sin restos en los planes", async () => {
-    const { ctx, page } = await start(["nada"]);
-    await page.evaluate(
-      (name) =>
-        new Promise((resolve, reject) => {
-          const req = indexedDB.open(name, 1);
-          req.onerror = () => reject(req.error);
-          req.onupgradeneeded = () => {
-            req.result.createObjectStore("projects", { keyPath: "id" });
-            req.result.createObjectStore("images");
-            req.result.createObjectStore("meta");
-          };
-          req.onsuccess = () => {
-            const tx = req.result.transaction(["projects", "images"], "readwrite");
-            const output = { width: 10, height: 10, format: "png", count: 1 };
-            const plan = {
-              version: 1, source: "cambia", keep: "", copy: "", brand: {}, output, errors: [], warnings: [], qa: [],
-              refs: [{ id: "quitada", tag: "@Imagen 1", name: "secreto", role: "Base" }],
-              points: [{ id: "quitada", n: 1, x: 0.5, y: 0.5, note: "nota secreta", tolerance: 70 }],
-              instructions: "cambia\n@Imagen 1 · Base · secreto\nPunto 1 · nota secreta",
-            };
-            tx.objectStore("images").put("data:image/png;base64,AAAA", "a1");
-            tx.objectStore("projects").put({
-              id: "p1", name: "viejo", client: "", zone: "general", pinned: false, createdAt: 1, updatedAt: 1, brand: {},
-              assets: [{ id: "a1", name: "queda", src: "idb:a1", width: 1, height: 1, x: 0, y: 0 }], activeThreadId: "t1",
-              threads: [{ id: "t1", name: "Hilo 1", draft: "", engine: "auto", selection: [], points: [],
-                direction: { roles: {}, keep: "", copy: "", output },
-                messages: [{ id: "m1", from: "user", text: "cambia", at: 1, plan }] }],
-            });
-            tx.oncomplete = () => (req.result.close(), resolve());
-          };
-        }),
-      `noa44-studio:${USER.id}`,
-    );
-    await studio(page);
-    assert.match(await page.getByTitle("viejo").locator("img").getAttribute("src"), /^data:/);
-    const [p] = await disk(page);
-    assert.ok(!JSON.stringify(p).includes("secret"));
-    assert.equal(p.threads[0].messages[0].text, "cambia");
-    await ctx.close();
-  });
-
   test("con el token de otra cuenta el listado no decide nada", async () => {
     const { ctx, page } = await start(["marco"]);
     await openInStudio(page, "marco");
@@ -580,6 +596,10 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await page.waitForTimeout(500);
     assert.deepEqual(pieces((await disk(page))[0]), ["g-marco"]);
     assert.equal(await marks(page), 1);
+    // Un par así no arranca como sesión: pide entrar de nuevo.
+    await page.reload();
+    await page.waitForFunction(() => !localStorage.getItem("noa.token") && !localStorage.getItem("noa.user"));
+    assert.equal(await page.getByRole("button", { name: "Nuevo proyecto" }).count(), 0);
     await ctx.close();
   });
 

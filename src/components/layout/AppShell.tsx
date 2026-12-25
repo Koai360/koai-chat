@@ -267,7 +267,9 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         </Sheet>
 
         {/* Main column */}
-        <div className={cn("flex-1 flex flex-col min-w-0 h-full", isHome && "md:justify-center md:pb-10")}>
+        {/* justify-end: si con teclado y adjuntos no cabe todo, sobra por ARRIBA (encabezado)
+            y la fila de «Enviar» sigue a la vista. Con espacio no cambia nada: main crece. */}
+        <div className={cn("flex-1 flex flex-col justify-end min-w-0 h-full", isHome && "md:justify-center md:pb-10")}>
           <TopBar
             onMenu={() => setDrawerOpen(true)}
             onNewChat={handleNewChat}

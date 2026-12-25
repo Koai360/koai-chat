@@ -409,7 +409,11 @@ export function StudioWorkspace({
           thread={thread}
           onClose={closePanel}
           onApply={(direction, brand, engine) => {
-            update((p) => updateThread({ ...p, brand }, thread.id, (t) => ({ ...t, direction, engine })));
+            update((p) => {
+              // El panel copia los roles al abrirse: los de una pieza retirada después no vuelven.
+              const roles = Object.fromEntries(Object.entries(direction.roles).filter(([id]) => p.assets.some((a) => a.id === id)));
+              return updateThread({ ...p, brand }, thread.id, (t) => ({ ...t, direction: { ...direction, roles }, engine }));
+            });
             closePanel();
             toast.success("Dirección guardada en este hilo");
           }}

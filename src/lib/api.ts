@@ -76,7 +76,8 @@ async function apiFetch(path: string, opts: FetchOpts = {}): Promise<Response> {
       if (detail) message = String(detail);
     }
     // Token expirado/inválido: forzar re-login en vez de fallar en silencio.
-    if (res.status === 401 && !skipAuth && !skip401Handler) handleUnauthorized();
+    // Un 401 atrasado de una sesión anterior no cierra la de ahora.
+    if (res.status === 401 && !skipAuth && !skip401Handler && getAuthToken() === token) handleUnauthorized();
     throw new ApiError(res.status, message, data);
   }
 
@@ -710,7 +711,7 @@ export async function* streamMessage(
 // ============================================================
 
 export async function listImages(
-  opts: { limit?: number; before?: string; hidden?: boolean } = {},
+  opts: { limit?: number; before?: string; hidden?: boolean; signal?: AbortSignal } = {},
 ): Promise<{
   items: ChatImage[];
   next_cursor?: string | null;
@@ -719,7 +720,7 @@ export async function listImages(
   if (opts.limit) params.set("limit", String(opts.limit));
   if (opts.before) params.set("before", opts.before);
   if (opts.hidden) params.set("hidden", "true");
-  const res = await apiFetch(`/api/chat/images?${params}`);
+  const res = await apiFetch(`/api/chat/images?${params}`, { signal: opts.signal });
   return res.json();
 }
 

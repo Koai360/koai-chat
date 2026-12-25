@@ -52,6 +52,8 @@ async function start(names) {
     listFails: false,
     /** El listado ya está armado pero llega cuando se cumpla. */
     listWait: null,
+    /** El listado se pide con una sesión ya vencida. */
+    expired: false,
     /** Páginas siguientes pedidas. */
     nextPages: 0,
     /** El pedido espera esta promesa antes de aplicarse. */
@@ -86,7 +88,9 @@ async function start(names) {
       if (before) api.nextPages++;
       const rest = before ? items.filter((i) => i.created_at < before) : items;
       const page = rest.slice(0, api.pageSize);
+      const { expired } = api;
       await api.listWait;
+      if (expired) return json({ detail: "sesión vencida" }, 401);
       return json({ items: page, next_cursor: rest.length > page.length ? page.at(-1).created_at : null });
     }
     if (url.pathname === "/api/chat/private/status") return json({ has_pin: true, hasPin: true, configured: true });
@@ -619,6 +623,54 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await openInStudio(B, "remo");
     assert.deepEqual(pieces(await saved(B, "remo", () => true)), ["g-remo"]);
     assert.equal(await marks(B), 1);
+    await ctx.close();
+  });
+
+  test("un 401 atrasado de la sesión anterior no cierra la nueva", async () => {
+    const { ctx, page, api } = await start(["llave"]);
+    await tile(page, "llave").waitFor();
+    await page.evaluate((key) => localStorage.setItem(key, "?"), `noa44-retired:${USER.id}:g-llave:duda`);
+    let arrive;
+    api.listWait = new Promise((resolve) => (arrive = resolve));
+    api.expired = true;
+    const asked = page.waitForRequest((r) => r.method() === "GET" && r.url().includes("/api/chat/images?"));
+    await go(page, "#/creacion-imagenes");
+    await asked;
+    await page.waitForTimeout(200);
+    const token = await page.evaluate(() => {
+      const next = `${localStorage.getItem("noa.token")}-nuevo`;
+      localStorage.setItem("noa.token", next);
+      return next;
+    });
+    arrive();
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() => localStorage.getItem("noa.token")), token);
+    await page.getByRole("button", { name: "Nuevo proyecto" }).waitFor();
+    await ctx.close();
+  });
+
+  test("Dirección de arte abierta no repone el rol de una pieza retirada", async () => {
+    const { ctx, page } = await start(["ancora"]);
+    await openInStudio(page, "ancora");
+    const work = canvas(page, "ancora");
+    await work.locator("input[type=file]").setInputFiles({ name: "local.png", mimeType: "image/png", buffer: PIXEL });
+    await work.getByRole("button", { name: "local" }).waitFor();
+    const direction = () => work.getByRole("button", { name: "Dirección de arte" }).click();
+    const apply = page.getByRole("button", { name: "Aplicar al hilo" });
+    await direction();
+    await page.getByRole("group", { name: "Qué aporta cada referencia" }).locator("select").selectOption({ index: 2 });
+    await apply.click();
+    await saved(page, "ancora", (p) => Object.keys(p.threads[0].direction.roles).length === 1);
+    await work.getByRole("button", { name: "Quitar referencia 1" }).click();
+    await direction();
+    await apply.waitFor();
+    await retireEvent(page, "g-ancora");
+    await page.waitForTimeout(200);
+    await apply.click();
+    const p = await saved(page, "ancora", (x) => x.assets.length === 1);
+    await page.waitForTimeout(600);
+    assert.deepEqual((await disk(page))[0].threads[0].direction.roles, {});
+    assert.deepEqual(pieces(p), ["local"]);
     await ctx.close();
   });
 

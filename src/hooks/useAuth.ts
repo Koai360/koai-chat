@@ -194,8 +194,15 @@ export function useAuth(): UseAuthReturn {
       }
 
       const data: { token: string; user: AuthUser; expires_at: string } = await res.json();
-      setAuthToken(data.token);
-      localStorage.setItem(USER_KEY, JSON.stringify(data.user));
+      try {
+        setAuthToken(data.token);
+        localStorage.setItem(USER_KEY, JSON.stringify(data.user));
+      } catch (err) {
+        // Nunca el token de una cuenta con el perfil de otra: van los dos o ninguno.
+        setAuthToken(null);
+        localStorage.removeItem(USER_KEY);
+        throw err;
+      }
       setState({ user: data.user, loading: false, error: null });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Login falló";

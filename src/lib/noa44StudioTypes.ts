@@ -296,6 +296,20 @@ function scrubPlan(plan: StudioPlan, assetId: string): StudioPlan {
   return { ...next, instructions: planInstructions(next) };
 }
 
+/** Saca de los planes ya enviados las piezas que el proyecto ya no tiene. */
+export function dropOrphanRefs(p: StudioProject): StudioProject {
+  const known = new Set(p.assets.map((a) => a.id));
+  const clean = (plan: StudioPlan) =>
+    [...plan.refs, ...plan.points].map((x) => x.id).filter((id) => !known.has(id)).reduce(scrubPlan, plan);
+  return {
+    ...p,
+    threads: p.threads.map((t) => ({
+      ...t,
+      messages: t.messages.map((m) => (m.plan ? { ...m, plan: clean(m.plan) } : m)),
+    })),
+  };
+}
+
 /** Quita una pieza del proyecto y limpia referencias, puntos, roles y planes de todos los hilos. */
 export function removeAsset(p: StudioProject, assetId: string): StudioProject {
   return {

@@ -204,6 +204,8 @@ export function StudioWorkspace({
   };
 
   const point = typeof panel === "object" && panel ? thread.points.find((p) => p.n === panel.point) : undefined;
+  // Se retiró su imagen: si no, el próximo punto con ese número lo abriría solo.
+  if (typeof panel === "object" && panel && !point) setPanel(null);
   /** Si una pieza se retira con un panel abierto, este se rehace: su copia tenía los @Imagen viejos. */
   const pieces = project.assets.map((a) => a.id).join(" ");
   const closePanel = () => setPanel(null);

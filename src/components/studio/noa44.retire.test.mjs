@@ -1,7 +1,7 @@
 // node --test src/components/studio/noa44.retire.test.mjs   (Node ≥ 24, sin dependencias)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addPoint, buildPlan, newProject, newThread, retireGalleryPieces } from "../../lib/noa44StudioTypes.ts";
+import { dropOrphanRefs, addPoint, buildPlan, newProject, newThread, retireGalleryPieces } from "../../lib/noa44StudioTypes.ts";
 
 const piece = (id, sourceId, extra = {}) => ({
   id, sourceId, name: `nombre de ${id}`, src: `https://cdn/${id}.png`, width: 10, height: 10, x: 0, y: 0, ...extra,
@@ -75,4 +75,16 @@ test("sin piezas alcanzadas, o en un proyecto privado, devuelve el mismo objeto"
   assert.equal(retireGalleryPieces(p, retired({})), p);
   const secret = { ...sample(), zone: "private" };
   assert.equal(retireGalleryPieces(secret, retired({ "g-a": ["t1"] })), secret);
+});
+
+test("un plan viejo suelta la pieza que solo se había quitado del lienzo", () => {
+  const p = sample();
+  const [t] = p.threads;
+  t.messages[0].plan = buildPlan(p, t, "cambia @Imagen 1");
+  p.assets = p.assets.slice(1); // como lo hacía la versión anterior
+  const { plan, text } = dropOrphanRefs(p).threads[0].messages[0];
+  assert.deepEqual(plan.refs.map((r) => r.id), ["b", "c"]);
+  assert.deepEqual(plan.points.map((x) => x.id), ["b"]);
+  assert.ok(!plan.instructions.includes("nombre de a"));
+  assert.equal(text, t.messages[0].text);
 });

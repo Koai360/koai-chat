@@ -48,6 +48,8 @@ async function start(names) {
     fail: new Set(),
     /** Aplica el cambio pero la respuesta no llega: "abort" se corta, "hang" no contesta nunca. */
     lost: new Map(),
+    pageSize: 100,
+    listFails: false,
     /** El pedido espera esta promesa antes de aplicarse. */
     wait: new Map(),
   };
@@ -73,7 +75,11 @@ async function start(names) {
       const hidden = url.searchParams.get("hidden") === "true";
       const token = (await req.allHeaders()).authorization ?? "";
       const items = token.includes("u2") ? [] : api.images.filter((i) => i.hidden === hidden);
-      return json({ items, next_cursor: null });
+      if (api.listFails) return json({ detail: "falla simulada" }, 502);
+      const before = url.searchParams.get("before");
+      const rest = before ? items.filter((i) => i.created_at < before) : items;
+      const page = rest.slice(0, api.pageSize);
+      return json({ items: page, next_cursor: rest.length > page.length ? page.at(-1).created_at : null });
     }
     if (url.pathname === "/api/chat/private/status") return json({ has_pin: true, hasPin: true, configured: true });
     if (url.pathname === "/api/chat/private/verify-pin") return json({ ok: req.postDataJSON().pin === PIN });
@@ -184,13 +190,13 @@ const holdWrites = (page, key) =>
 /** El aviso de otra pestaña, en el momento exacto que la prueba necesita. */
 const retireEvent = (page, id) =>
   page.evaluate(
-    (key) => {
-      const newValue = "1";
-      localStorage.setItem(key, newValue);
-      window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+    ([owner, id]) => {
+      localStorage.setItem(`noa44-retired:${owner}:${id}:prueba`, "1");
+      new BroadcastChannel(`noa44-retired:${owner}`).postMessage(new Map([[id, ["prueba"]]]));
     },
-    `noa44-retired:${USER.id}:${id}:prueba`,
+    [USER.id, id],
   );
+const marks = (page) => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("noa44-retired")).length);
 const pieces = (p) => p.assets.map((a) => a.sourceId ?? "local");
 
 describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
@@ -262,6 +268,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     assert.deepEqual(pieces(await saved(page, "uno", (p) => p.threads[0].draft === "texto de uno")), []);
 
     api.fail.add("g-tres");
+    api.pageSize = 1; // la rechazada aparece recién en la segunda página del listado
     await page.getByRole("button", { name: "Seleccionar" }).click();
     await tile(page, "dos").click();
     await tile(page, "tres").click();
@@ -273,6 +280,10 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await page.getByText("Lienzos actualizados: «dos»").waitFor();
     const after = Object.fromEntries((await disk(page)).map((p) => [p.name, pieces(p)]));
     assert.deepEqual(after, { uno: [], dos: [], tres: ["g-tres"] });
+
+    await page.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("noa44-retired")));
+    assert.deepEqual(pieces((await disk(page)).find((p) => p.name === "tres")), ["g-tres"]);
+    api.pageSize = 100;
 
     // Mismo rechazo al mover a privado.
     api.fail.add("g-tres");
@@ -312,7 +323,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     const p = await saved(page, "vela", (x) => x.assets.length === 0);
     assert.equal(p.threads[0].draft, "texto de vela");
     assert.equal(await page.getByText("Falta borrar de este navegador").count(), 0);
-    assert.equal(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("noa44-retired")).length), 0);
+    assert.equal(await marks(page), 0);
     await ctx.close();
   });
 
@@ -359,11 +370,12 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
-  test("si la confirmación no se puede anotar, la retirada se aplica igual", async () => {
+  test("si la confirmación no se puede anotar, la retirada se aplica igual, también en otra pestaña", async () => {
     const { ctx, page } = await start(["faro"]);
-    await openInStudio(page, "faro");
-    await typed(page, "faro", "texto");
-    await gallery(page);
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/galeria`);
+    await openInStudio(B, "faro");
+    await typed(B, "faro", "texto");
     await page.evaluate(() => {
       const set = Storage.prototype.setItem;
       Storage.prototype.setItem = function (key, value) {
@@ -376,6 +388,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await page.getByRole("button", { name: "Eliminar imagen" }).click();
     await accept(page, "Eliminar");
     await page.getByText("Lienzos actualizados: «faro»").waitFor();
+    await canvas(B, "faro").getByRole("button", { name: "faro, @Imagen 1" }).waitFor({ state: "detached" });
     assert.deepEqual(pieces((await disk(page))[0]), []);
     await ctx.close();
   });
@@ -442,6 +455,134 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
+  test("respuesta perdida: sin listado se conserva; con listado y sin poder limpiar, dice qué proyectos faltan", async () => {
+    const { ctx, page, api } = await start(["vaso", "plato"]);
+    for (const name of ["vaso", "plato"]) {
+      await openInStudio(page, name);
+      await typed(page, name, name);
+      await gallery(page);
+    }
+    const remove = async (name) => {
+      await tile(page, name).click();
+      await info(page);
+      await page.getByRole("button", { name: "Eliminar imagen" }).click();
+      await accept(page, "Eliminar");
+    };
+    api.lost.set("g-vaso", "abort").set("g-plato", "abort");
+    await page.evaluate(() => localStorage.setItem("prueba.falla", "cuota"));
+    await remove("plato");
+    await page.getByText("El cambio sí se había hecho: 1 imagen").waitFor();
+    await page.getByText("Falta retirar imágenes de: «plato»").waitFor();
+    await tile(page, "plato").waitFor({ state: "detached" });
+    await page.evaluate(() => localStorage.removeItem("prueba.falla"));
+
+    api.listFails = true;
+    await remove("vaso");
+    await page.getByText("No se pudo eliminar: 1 imagen").nth(0).waitFor();
+    await page.waitForTimeout(300);
+    assert.deepEqual(pieces((await disk(page)).find((p) => p.name === "vaso")), ["g-vaso"]);
+    api.listFails = false;
+    await studio(page);
+    await saved(page, "vaso", (p) => p.assets.length === 0);
+    await saved(page, "plato", (p) => p.assets.length === 0);
+    await ctx.close();
+  });
+
+  test("una duda vieja no impide usar la pieza, pero se conserva hasta que el servidor la resuelva", async () => {
+    const { ctx, page, api } = await start(["cuadro"]);
+    await page.evaluate((key) => localStorage.setItem(key, `?${Date.now() - 6 * 60_000}`), `noa44-retired:${USER.id}:g-cuadro:vieja`);
+    await openInStudio(page, "cuadro");
+    await typed(page, "cuadro", "texto");
+    assert.equal(await marks(page), 1);
+    api.images = []; // el pedido demorado se aplicó al final
+    await page.reload();
+    await studio(page);
+    await saved(page, "cuadro", (p) => p.assets.length === 0);
+    await ctx.close();
+  });
+
+  test("«Atrás» mientras espera su turno cancela: nada se pide al servidor y lo dice", async () => {
+    const { ctx, page, api } = await start(["ancla"]);
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/galeria`);
+    await B.evaluate(
+      (name) => new Promise((held) => void navigator.locks.request(name, () => new Promise((free) => (held(), (window.__free = free))))),
+      `noa44-pieces:${USER.id}`,
+    );
+    await tile(page, "ancla").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    await accept(page, "Eliminar");
+    await page.goBack();
+    await confirm(page).waitFor({ state: "detached" });
+    await B.evaluate(() => window.__free());
+    await page.getByText("Cancelado: no se hizo ningún cambio").waitFor();
+    assert.equal(api.images.length, 1);
+    assert.equal(await marks(page), 0);
+    await ctx.close();
+  });
+
+  test("la base anterior se actualiza conservando proyectos e imágenes, sin restos en los planes", async () => {
+    const { ctx, page } = await start(["nada"]);
+    await page.evaluate(
+      (name) =>
+        new Promise((resolve, reject) => {
+          const req = indexedDB.open(name, 1);
+          req.onerror = () => reject(req.error);
+          req.onupgradeneeded = () => {
+            req.result.createObjectStore("projects", { keyPath: "id" });
+            req.result.createObjectStore("images");
+            req.result.createObjectStore("meta");
+          };
+          req.onsuccess = () => {
+            const tx = req.result.transaction(["projects", "images"], "readwrite");
+            const output = { width: 10, height: 10, format: "png", count: 1 };
+            const plan = {
+              version: 1, source: "cambia", keep: "", copy: "", brand: {}, output, errors: [], warnings: [], qa: [],
+              refs: [{ id: "quitada", tag: "@Imagen 1", name: "secreto", role: "Base" }],
+              points: [{ id: "quitada", n: 1, x: 0.5, y: 0.5, note: "nota secreta", tolerance: 70 }],
+              instructions: "cambia\n@Imagen 1 · Base · secreto\nPunto 1 · nota secreta",
+            };
+            tx.objectStore("images").put("data:image/png;base64,AAAA", "a1");
+            tx.objectStore("projects").put({
+              id: "p1", name: "viejo", client: "", zone: "general", pinned: false, createdAt: 1, updatedAt: 1, brand: {},
+              assets: [{ id: "a1", name: "queda", src: "idb:a1", width: 1, height: 1, x: 0, y: 0 }], activeThreadId: "t1",
+              threads: [{ id: "t1", name: "Hilo 1", draft: "", engine: "auto", selection: [], points: [],
+                direction: { roles: {}, keep: "", copy: "", output },
+                messages: [{ id: "m1", from: "user", text: "cambia", at: 1, plan }] }],
+            });
+            tx.oncomplete = () => (req.result.close(), resolve());
+          };
+        }),
+      `noa44-studio:${USER.id}`,
+    );
+    await studio(page);
+    assert.match(await page.getByTitle("viejo").locator("img").getAttribute("src"), /^data:/);
+    const [p] = await disk(page);
+    assert.ok(!JSON.stringify(p).includes("secret"));
+    assert.equal(p.threads[0].messages[0].text, "cambia");
+    await ctx.close();
+  });
+
+  test("con el token de otra cuenta el listado no decide nada", async () => {
+    const { ctx, page } = await start(["marco"]);
+    await openInStudio(page, "marco");
+    await typed(page, "marco", "texto");
+    await gallery(page);
+    await page.evaluate(
+      ([key, sub]) => {
+        localStorage.setItem(key, `?${Date.now()}`);
+        localStorage.setItem("noa.token", `x.${btoa(JSON.stringify({ sub }))}.${sub}`);
+      },
+      [`noa44-retired:${USER.id}:g-marco:duda`, OTHER.id],
+    );
+    await studio(page);
+    await page.waitForTimeout(500);
+    assert.deepEqual(pieces((await disk(page))[0]), ["g-marco"]);
+    assert.equal(await marks(page), 1);
+    await ctx.close();
+  });
+
   test("si otra pestaña usa la pieza con el diálogo abierto, vuelve a pedir confirmación", async () => {
     const { ctx, page, api } = await start(["tetera"]);
     await tile(page, "tetera").click();
@@ -503,7 +644,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
-  test("un autoguardado detenido no devuelve la pieza", async () => {
+  test("la consulta espera al autoguardado en curso y conserva lo último escrito", async () => {
     const { ctx, page } = await start(["lampara"]);
     await openInStudio(page, "lampara");
     await typed(page, "lampara", "primero");
@@ -545,7 +686,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
   test("una pestaña que no se enteró guarda después: la pieza no vuelve al disco y al volver a ella desaparece", async () => {
     const { ctx, page } = await start(["radio"]);
     const B = await ctx.newPage();
-    await B.addInitScript(() => window.addEventListener("storage", (e) => e.stopImmediatePropagation(), true));
+    await B.addInitScript(() => Object.defineProperty(BroadcastChannel.prototype, "onmessage", { set() {} }));
     await B.goto(`${base}#/galeria`);
     await openInStudio(B, "radio");
     await typed(B, "radio", "antes");

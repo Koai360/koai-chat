@@ -105,6 +105,7 @@ function Studio({
     persistent,
     storageError,
     uncleaned,
+    reload,
     addProject,
     updateProject,
     saveNow,
@@ -127,8 +128,12 @@ function Studio({
 
   // Traslados o borrados de la Galería que quedaron sin respuesta: decide el servidor.
   useEffect(() => {
-    if (ready) reconcileRetired(ownerKey).catch((err) => console.warn("[Studio] reconcile failed", err));
-  }, [ready, ownerKey]);
+    if (!ready) return;
+    reconcileRetired(ownerKey)
+      // Releer limpia el disco y, si no puede, dice qué proyectos faltan.
+      .then((gone) => (gone.length ? reload() : undefined))
+      .catch((err) => console.warn("[Studio] reconcile failed", err));
+  }, [ready, ownerKey, reload]);
 
   /** Lo vigente AHORA, para revalidar después de esperar. */
   const latest = useRef({ asset: initialAsset, unlocked: isUnlocked, projects });
@@ -196,9 +201,11 @@ function Studio({
       if (placed || controller.signal.aborted || !mounted.current) return;
       toast.error("Esta imagen ya no está en la galería general o se está moviendo. Vuelve a cargar la galería.");
       onInitialAssetHandled?.(initialAsset.id);
+      // Pudo confirmarse recién una retirada: falta limpiarla del disco.
+      await reload().catch((err) => console.warn("[Studio] reload failed", err));
     };
     void open();
-  }, [initialAsset, ready, isUnlocked, ownerKey, projects, addProject, updateProject, saveNow, onInitialAssetHandled]);
+  }, [initialAsset, ready, isUnlocked, ownerKey, projects, addProject, updateProject, saveNow, reload, onInitialAssetHandled]);
 
   const notice = storageError
     ? "No se pudo guardar en este dispositivo (¿sin espacio?). Exporta una copia JSON antes de salir."

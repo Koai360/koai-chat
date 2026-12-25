@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  dropOrphanRefs,
   importCharges,
   newId,
   retireGalleryPieces,
@@ -104,8 +105,7 @@ const mergeRetired = (...lists: RetiredPieces[]): Map<string, string[]> => {
 
 /* ------------------------------------------------ retiradas por aplicar
  * Fuera de IndexedDB a propósito: si la base está bloqueada o sin espacio, la marca sobrevive y
- * se reintenta al abrir el lienzo. Una clave por retirada, para que dos pestañas no se pisen. De
- * paso, el evento `storage` avisa a las otras pestañas.
+ * se reintenta al abrir el lienzo. Una clave por retirada, para que dos pestañas no se pisen.
  *
  * Antes de pedirle el cambio al servidor la marca se RESERVA (`?hora`); confirmarla es acortar ese
  * mismo valor, así que siempre hay lugar. Si la pestaña muere en el medio queda la duda anotada y
@@ -114,7 +114,8 @@ const mergeRetired = (...lists: RetiredPieces[]): Map<string, string[]> => {
 const CONFIRMED = "1";
 /** Confirmadas en esta pestaña: valen aunque localStorage deje de responder. */
 const confirmedHere = new Set<string>();
-const retireListeners = new Set<(ownerKey: string, pieces: RetiredPieces) => void>();
+/** Avisa a los lienzos abiertos, de esta pestaña y de las otras, aunque localStorage falle. */
+const retireChannel = (ownerKey: string) => new BroadcastChannel(`noa44-retired:${ownerKey}`);
 
 const markPrefix = (ownerKey: string) => `noa44-retired:${encodeURIComponent(ownerKey)}:`;
 const markKey = (ownerKey: string, id: string, token: string) => `${markPrefix(ownerKey)}${encodeURIComponent(id)}:${token}`;
@@ -164,13 +165,30 @@ export function releasePieces(ownerKey: string, pieces: RetiredPieces) {
   });
 }
 
+/** Suelta una reserva sin tocarla si entretanto alguien la confirmó. */
+export function releaseReserved(ownerKey: string, id: string, token: string) {
+  if (reservedPieces(ownerKey).some((r) => r.token === token)) releasePieces(ownerKey, new Map([[id, [token]]]));
+}
+
 /** No hay dónde anotar la retirada: no se le debe pedir nada al servidor. */
 export class CannotReserveError extends Error {}
+
+const writeReserve = (ownerKey: string, pieces: RetiredPieces) =>
+  eachMark(pieces, (id, token) => localStorage.setItem(markKey(ownerKey, id, token), `?${Date.now()}`));
+
+/** Pone la hora al día justo antes de cada pedido: un lote largo no vence a la mitad. */
+export function renewReserve(ownerKey: string, pieces: RetiredPieces) {
+  try {
+    writeReserve(ownerKey, pieces);
+  } catch {
+    // Queda la hora anterior.
+  }
+}
 
 function reservePieces(ownerKey: string, sourceIds: string[]): RetiredPieces {
   const pieces: RetiredPieces = new Map(sourceIds.map((id) => [id, [newId("t")]]));
   try {
-    eachMark(pieces, (id, token) => localStorage.setItem(markKey(ownerKey, id, token), `?${Date.now()}`));
+    writeReserve(ownerKey, pieces);
   } catch {
     releasePieces(ownerKey, pieces);
     throw new CannotReserveError("No hay espacio para anotar la retirada.");
@@ -179,9 +197,8 @@ function reservePieces(ownerKey: string, sourceIds: string[]): RetiredPieces {
 }
 
 /**
- * El servidor confirmó que estas piezas reservadas pasaron a privadas o se eliminaron. Sincrónico:
- * desde aquí ningún lienzo de esta cuenta las muestra ni las vuelve a guardar. Falta
- * `cleanRetiredPieces`.
+ * El servidor confirmó que estas piezas reservadas pasaron a privadas o se eliminaron. Los lienzos
+ * abiertos dejan de mostrarlas y ningún guardado las repone. Falta `cleanRetiredPieces`.
  */
 export function markRetiredPieces(ownerKey: string, pieces: RetiredPieces) {
   eachMark(pieces, (id, token) => {
@@ -194,7 +211,9 @@ export function markRetiredPieces(ownerKey: string, pieces: RetiredPieces) {
       console.warn("[Studio] retired mark failed", err);
     }
   });
-  retireListeners.forEach((listener) => listener(ownerKey, pieces));
+  const channel = retireChannel(ownerKey);
+  channel.postMessage(pieces);
+  channel.close();
 }
 
 /** Sin IndexedDB: vive lo que viva la pestaña (se conserva al cambiar de página). */
@@ -412,10 +431,20 @@ function openBackend(ownerKey: string): Promise<Backend> {
     };
     try {
       // v2: mismas tablas. El cambio de número deja fuera a una pestaña con el código anterior, que
-      // guardaría sin aplicar las retiradas.
+      // guardaría sin aplicar las retiradas. De paso, los planes sueltan las piezas que esa versión
+      // quitaba solo del lienzo: ya no habría cómo saber de qué imagen de la galería eran.
       const open = indexedDB.open(`noa44-studio:${ownerKey}`, 2);
       open.onupgradeneeded = (e) => {
-        if (e.oldVersion) return;
+        if (e.oldVersion) {
+          const cursor = open.transaction!.objectStore(PROJECTS).openCursor();
+          cursor.onsuccess = () => {
+            const c = cursor.result;
+            if (!c) return;
+            c.update(dropOrphanRefs(c.value as StudioProject));
+            c.continue();
+          };
+          return;
+        }
         open.result.createObjectStore(PROJECTS, { keyPath: "id" });
         open.result.createObjectStore(IMAGES);
         open.result.createObjectStore(META);
@@ -521,10 +550,11 @@ export function claimPieces(
   });
 }
 
-/** Marcas de todas las veces que se retiró esta pieza. */
-export async function retiredTokens(ownerKey: string, sourceId: string): Promise<string[]> {
-  const retired = await inTime(withBackend(ownerKey, (b) => b.loadRetired())).catch(() => pendingRetired(ownerKey));
-  return [...(retired.get(sourceId) ?? [])];
+/** Marcas de todas las veces que se retiró esta pieza; `null` si no se pudieron leer las del disco. */
+export function retiredTokens(ownerKey: string, sourceId: string): Promise<string[] | null> {
+  return inTime(
+    withBackend(ownerKey, async (b) => (b.persistent ? [...((await b.loadRetired()).get(sourceId) ?? [])] : null)),
+  ).catch(() => null);
 }
 
 async function applyRetired(ownerKey: string): Promise<AffectedProject[]> {
@@ -591,21 +621,9 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
 
   // Antes que la carga: una retirada que llegue mientras se lee no se pierde.
   useEffect(() => {
-    const prefix = markPrefix(ownerKey);
-    const onRetire = (who: string, pieces: RetiredPieces) => {
-      if (who === ownerKey) dropRetired(pieces);
-    };
-    const onStorage = (e: StorageEvent) => {
-      if (!e.key?.startsWith(prefix) || e.newValue !== CONFIRMED) return;
-      const { id, token } = readKey(e.key);
-      dropRetired(new Map([[id, [token]]]));
-    };
-    retireListeners.add(onRetire);
-    window.addEventListener("storage", onStorage);
-    return () => {
-      retireListeners.delete(onRetire);
-      window.removeEventListener("storage", onStorage);
-    };
+    const channel = retireChannel(ownerKey);
+    channel.onmessage = (e: MessageEvent<RetiredPieces>) => dropRetired(e.data);
+    return () => channel.close();
   }, [ownerKey, dropRetired]);
 
   const save = useCallback(
@@ -799,6 +817,7 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
     persistent,
     storageError,
     uncleaned,
+    reload,
     addProject,
     settleRequest,
     updateProject,

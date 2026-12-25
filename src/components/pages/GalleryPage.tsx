@@ -21,6 +21,7 @@ import {
   findAffectedProjects,
   markRetiredPieces,
   releasePieces,
+  renewReserve,
   type AffectedProject,
 } from "@/components/studio/studioStore";
 import type { RetiredPieces } from "@/lib/noa44StudioTypes";
@@ -114,7 +115,8 @@ export function GalleryPage({
   const [pending, setPending] = useState<PendingAction | null>(null);
   // Las piezas de la acción en curso: el diálogo no se vacía a medida que se confirman
   const [inFlight, setInFlight] = useState<GalleryImage[] | null>(null);
-  const busyRef = useRef(false);
+  /** "claiming": todavía no se le pidió nada al servidor, «Atrás» cancela. */
+  const busyRef = useRef<"claiming" | "sending" | null>(null);
 
   const exitSelectMode = useCallback(() => {
     setSelectMode(false);
@@ -240,6 +242,9 @@ export function GalleryPage({
   const pendingRef = useRef(pending);
   useEffect(() => {
     pendingRef.current = pending;
+    return () => {
+      pendingRef.current = null;
+    };
   }, [pending]);
 
   /** Saca de los lienzos lo que el servidor ya confirmó. Un fallo se avisa y queda para reintentar. */
@@ -259,16 +264,28 @@ export function GalleryPage({
   };
 
   /** Sin respuesta clara del servidor (o con error), su listado dice si el cambio se hizo. */
-  const settleDoubts = async (owner: string, from: GalleryView, ids: string[], answered: Set<string>) => {
+  const settleDoubts = async (
+    owner: string,
+    from: GalleryView,
+    ids: string[],
+    expected: AffectedProject[],
+    answered: Set<string>,
+  ) => {
+    let gone: string[];
     try {
-      const gone = (await reconcileRetired(ownerKey, answered)).filter((id) => ids.includes(id));
-      // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
-      if (from !== "all" || !gone.length) return;
-      confirmRemoval(owner, from, gone);
-      toast.info(`El cambio sí se había hecho: ${imagesLabel(gone.length)}`);
+      gone = await reconcileRetired(ownerKey, answered);
     } catch (err) {
       console.warn("[Gallery] reconcile failed", err);
+      return;
     }
+    if (!gone.length) return;
+    const mine = gone.filter((id) => ids.includes(id));
+    // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
+    if (from === "all" && mine.length) {
+      confirmRemoval(owner, from, mine);
+      toast.info(`El cambio sí se había hecho: ${imagesLabel(mine.length)}`);
+    }
+    await cleanStudio(gone, expected);
   };
 
   const finish = (action: PendingAction, from: GalleryView, done: string[]) => {
@@ -305,6 +322,7 @@ export function GalleryPage({
     };
     // Cada pieza se confirma apenas responde: puede haber ya otra Galería en pantalla
     const confirmed = (op: (id: string) => Promise<void>) => async (id: string) => {
+      if (leaves) renewReserve(ownerKey, new Map([[id, claimed.get(id) ?? []]]));
       try {
         await op(id);
       } catch (err) {
@@ -313,10 +331,10 @@ export function GalleryPage({
       }
       settle([id]);
     };
-    busyRef.current = true;
+    busyRef.current = leaves ? "claiming" : "sending";
     setInFlight(pendingImages);
     const stop = () => {
-      busyRef.current = false;
+      busyRef.current = null;
       setInFlight(null);
     };
     if (leaves) {
@@ -327,7 +345,8 @@ export function GalleryPage({
         expected = claim.projects;
       } catch (err) {
         console.warn("[Gallery] claim failed", err);
-        if (err instanceof CannotReserveError)
+        if (pendingRef.current !== action) toast.info("Cancelado: no se hizo ningún cambio");
+        else if (err instanceof CannotReserveError)
           toast.error("El almacenamiento del navegador está lleno o bloqueado. No se hizo ningún cambio.");
         else setChecked({ action, projects: null });
         return stop();
@@ -335,9 +354,11 @@ export function GalleryPage({
       const changed = expected.some((p) => !shown.some((s) => s.id === p.id));
       if (changed || pendingRef.current !== action) {
         releasePieces(ownerKey, claimed);
-        if (changed) setChecked({ action, projects: expected, changed });
+        if (pendingRef.current !== action) toast.info("Cancelado: no se hizo ningún cambio");
+        else setChecked({ action, projects: expected, changed });
         return stop();
       }
+      busyRef.current = "sending";
     }
     try {
       if (action.kind === "delete") {
@@ -390,11 +411,11 @@ export function GalleryPage({
     stop();
     if (retired.length) await cleanStudio(retired, expected);
     const doubtful = leaves ? ids.filter((id) => !retired.includes(id)) : [];
-    if (doubtful.length) await settleDoubts(owner, from, doubtful, answered);
+    if (doubtful.length) await settleDoubts(owner, from, doubtful, expected, answered);
   };
 
   const cancelPending = () => {
-    if (!busyRef.current) setPending(null);
+    if (busyRef.current !== "sending") setPending(null);
   };
 
   const dialogProps = {
@@ -570,7 +591,7 @@ export function GalleryPage({
           onClose={() => {
             setViewerId(null);
             // Con la acción en curso el diálogo queda hasta que termine
-            if (!busyRef.current) setPending(null);
+            if (busyRef.current !== "sending") setPending(null);
           }}
           onStep={step}
           onMove={(image) => request({ kind: "move", ids: [image.id], fromViewer: true })}

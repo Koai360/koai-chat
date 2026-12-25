@@ -10,11 +10,13 @@ const LIST_TIMEOUT = 15_000;
 async function missingFromGeneral(ownerKey: string, sourceIds: Iterable<string>): Promise<Set<string>> {
   const missing = new Set(sourceIds);
   const signal = AbortSignal.timeout(LIST_TIMEOUT);
+  // Vencido, se descarta todo el listado: una respuesta posterior no la mira nadie.
+  const expired = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
   let before: string | undefined;
   do {
     // `listImages` lee el token en el acto: el listado es de la cuenta que se acaba de comprobar.
     if (tokenOwner() !== ownerKey) throw new Error("La sesión es de otra cuenta.");
-    const page = await listImages({ limit: 100, before, signal });
+    const page = await Promise.race([listImages({ limit: 100, before }), expired]);
     for (const image of page.items) missing.delete(image.id);
     before = page.next_cursor || undefined;
   } while (before && missing.size);

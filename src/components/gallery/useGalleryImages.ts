@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { tokenOwner } from "@/hooks/useAuth";
 import { fetchRatingsMap, listImages } from "@/lib/api";
 import type { GalleryImage } from "./types";
 import type { Ratings } from "./imageMeta";
@@ -13,7 +14,7 @@ const merge = (prev: GalleryImage[], next: GalleryImage[]) => {
  * Carga paginada de la galería. Cada cambio de vista abre una generación nueva:
  * una respuesta vieja (o privada, tras bloquear) nunca entra en la vista actual.
  */
-export function useGalleryImages(view: GalleryView) {
+export function useGalleryImages(view: GalleryView, ownerKey: string) {
   const [state, setState] = useState<{
     view: GalleryView;
     items: GalleryImage[];
@@ -42,6 +43,14 @@ export function useGalleryImages(view: GalleryView) {
       stillPresent(owner, from, list, since),
     [owner],
   );
+  /** Otra pestaña cambió de cuenta y falta recargar: esta Galería no pide con ese token. */
+  const list = useCallback(
+    async (opts: Parameters<typeof listImages>[0]) => {
+      if (tokenOwner() !== ownerKey) throw new Error("La sesión es de otra cuenta.");
+      return listImages(opts);
+    },
+    [ownerKey],
+  );
   const [ratingsError, setRatingsError] = useState(false);
   const [ratingsAttempt, setRatingsAttempt] = useState(0);
 
@@ -60,7 +69,7 @@ export function useGalleryImages(view: GalleryView) {
       let ok = false;
       const since = loadMark();
       try {
-        const page = await listImages({ limit, before, hidden: view === "private" });
+        const page = await list({ limit, before, hidden: view === "private" });
         if (gen !== generation.current) return false;
         cursorRef.current = page.next_cursor || null;
         setState((s) => ({
@@ -78,7 +87,7 @@ export function useGalleryImages(view: GalleryView) {
       busy.current = false;
       return ok;
     },
-    [view, present],
+    [view, present, list],
   );
 
   /** Trae todo lo que falta: buscar y filtrar trabajan sobre lo cargado. */
@@ -115,7 +124,7 @@ export function useGalleryImages(view: GalleryView) {
       setLoadingAll(false);
       setState({ view, items, cursor, loading: false, loadError, pageError: false });
     };
-    listImages({ limit: 24, hidden: view === "private" }).then(
+    list({ limit: 24, hidden: view === "private" }).then(
       (page) => settle(page.items, page.next_cursor || null, false),
       (err) => {
         console.warn("[Gallery] load failed", err);
@@ -125,7 +134,7 @@ export function useGalleryImages(view: GalleryView) {
     return () => {
       token.current++;
     };
-  }, [view, attempt, present]);
+  }, [view, attempt, present, list]);
 
   useEffect(() => {
     fetchRatingsMap().then(
@@ -147,7 +156,7 @@ export function useGalleryImages(view: GalleryView) {
         const gen = generation.current;
         const since = loadMark();
         try {
-          const page = await listImages({ limit: 24 });
+          const page = await list({ limit: 24 });
           if (gen !== generation.current) return;
           const items = present("all", page.items, since);
           refreshed.current = { gen, since, items, cursor: page.next_cursor || null };
@@ -170,7 +179,7 @@ export function useGalleryImages(view: GalleryView) {
       window.removeEventListener("noa:image-generated", handler);
       window.clearTimeout(timer);
     };
-  }, [view, present]);
+  }, [view, present, list]);
 
   // Confirmado por esta Galería o por una anterior que ya se desmontó
   useEffect(

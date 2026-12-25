@@ -85,7 +85,7 @@ export function GalleryPage({
   const view: GalleryView = isUnlocked ? chosenView : "all";
   if (chosenView !== view) setView(view);
 
-  const gallery = useGalleryImages(view);
+  const gallery = useGalleryImages(view, ownerKey);
   const { ratings, hasMore, loading, loadMore } = gallery;
   // La marca de privada viaja con la pieza: el lienzo nunca puede tomarla como general,
   // ni siquiera si la sesión se bloquea entre el toque y la apertura.
@@ -248,19 +248,17 @@ export function GalleryPage({
   }, [pending]);
 
   /** Saca de los lienzos lo que el servidor ya confirmó. Un fallo se avisa y queda para reintentar. */
-  const cleanStudio = async (owner: string, ids: string[], expected: AffectedProject[]) => {
+  const cleanStudio = async (owner: string, ids: string[], expected: AffectedProject[] | null) => {
     try {
       const cleaned = await cleanRetiredPieces(ownerKey);
       if (cleaned.length && currentOwner() === owner) toast.info(`Lienzos actualizados: ${quoted(cleaned)}`);
     } catch (err) {
       console.warn("[Gallery] studio cleanup failed", err);
       // Lo que sigue en el disco ahora, con las copias que se hayan guardado durante el pedido
-      const left = await findAffectedProjects(ownerKey, ids).catch(() =>
-        expected.filter((p) => p.pieces.some((id) => ids.includes(id))),
-      );
+      const left = await findAffectedProjects(ownerKey, ids).catch(() => expected);
       // Los nombres son de quien lo pidió: no se muestran si ya entró otra cuenta
-      if (!left.length || currentOwner() !== owner) return;
-      toast.error(`Falta retirar imágenes de: ${quoted(left)}`, {
+      if (left?.length === 0 || currentOwner() !== owner) return;
+      toast.error(left ? `Falta retirar imágenes de: ${quoted(left)}` : "Falta retirar imágenes de tus lienzos", {
         duration: 15_000,
         description: "No se van a mostrar ahí. La limpieza se reintenta al abrir Creación de imágenes.",
       });
@@ -272,7 +270,6 @@ export function GalleryPage({
     owner: string,
     from: GalleryView,
     ids: string[],
-    expected: AffectedProject[],
     answered: RetiredPieces,
   ) => {
     let gone: string[];
@@ -285,10 +282,11 @@ export function GalleryPage({
     if (!gone.length) return;
     // También lo que quedó en duda en un intento anterior
     confirmRemoval(owner, "all", gone);
+    const affected = await findAffectedProjects(ownerKey, gone).catch(() => null);
     // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
     const mine = gone.filter((id) => ids.includes(id));
     if (from === "all" && mine.length) toast.info(`El cambio sí se había hecho: ${imagesLabel(mine.length)}`);
-    await cleanStudio(owner, gone, expected);
+    await cleanStudio(owner, gone, affected);
   };
 
   const finish = (action: PendingAction, from: GalleryView, done: string[]) => {
@@ -416,9 +414,13 @@ export function GalleryPage({
       toast.error("No se pudo completar la acción");
     }
     stop();
-    if (retired.length) await cleanStudio(owner, retired, expected);
+    if (retired.length) await cleanStudio(
+        owner,
+        retired,
+        expected.filter((p) => p.pieces.some((id) => retired.includes(id))),
+      );
     const doubtful = leaves ? ids.filter((id) => !retired.includes(id)) : [];
-    if (doubtful.length) await settleDoubts(owner, from, doubtful, expected, answered);
+    if (doubtful.length) await settleDoubts(owner, from, doubtful, answered);
   };
 
   const cancelPending = () => {

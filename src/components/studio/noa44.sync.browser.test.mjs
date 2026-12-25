@@ -688,6 +688,54 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
+  test("al resolver una duda con la base caída avisa igual, aunque no pueda nombrar los proyectos", async () => {
+    const { ctx, page, api } = await start(["barco", "nube"]);
+    await openInStudio(page, "barco");
+    await typed(page, "barco", "texto");
+    await page.reload();
+    await gallery(page);
+    let answer;
+    api.wait.set("g-nube", new Promise((resolve) => (answer = resolve)));
+    api.fail.add("g-nube");
+    await tile(page, "nube").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    const sent = page.waitForRequest((r) => r.method() === "DELETE");
+    await accept(page, "Eliminar");
+    await sent;
+    api.images = api.images.filter((i) => i.id !== "g-barco");
+    await page.evaluate((key) => {
+      localStorage.setItem(key, "?");
+      IDBDatabase.prototype.transaction = () => {
+        throw new DOMException("simulado", "InvalidStateError");
+      };
+    }, `noa44-retired:${USER.id}:g-barco:duda`);
+    answer();
+    await page.getByText("Falta retirar imágenes de tus lienzos").waitFor();
+    await tile(page, "barco").waitFor({ state: "detached" });
+    await ctx.close();
+  });
+
+  test("con el token ya cambiado, la Galería no pide imágenes de la otra cuenta mientras llega la recarga", async () => {
+    const { ctx, page, api } = await start(["torre", "puente"]);
+    await tile(page, "torre").waitFor();
+    let asked = 0;
+    page.on("request", (r) => (asked += r.method() === "GET" && r.url().includes("/api/chat/images?") ? 1 : 0));
+    api.images.unshift({ ...api.images[0], id: "g-ajena", prompt: "ajena" });
+    const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("noa:image-generated")));
+    await page.evaluate(({ id }) => {
+      window.__token = localStorage.getItem("noa.token");
+      localStorage.setItem("noa.token", `x.${btoa(JSON.stringify({ sub: id }))}.${id}`);
+    }, OTHER);
+    await refresh();
+    await page.waitForTimeout(3000); // el refresco espera 2,5 s
+    assert.equal(asked, 0);
+    await page.evaluate(() => localStorage.setItem("noa.token", window.__token));
+    await refresh();
+    await tile(page, "ajena").waitFor();
+    await ctx.close();
+  });
+
   test("un 401 con la sesión vigente sí la cierra, y con ella los avisos", async () => {
     const { ctx, page, api } = await start(["llavero"]);
     await openInStudio(page, "llavero");

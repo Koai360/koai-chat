@@ -172,9 +172,9 @@ export function useAuth(): UseAuthReturn {
 
   // Otra pestaña cambió de cuenta o cerró sesión: esta ya usaría el token nuevo con el estado
   // (chat, galería, proyectos del lienzo) de la cuenta anterior. Se recarga para no mezclarlos.
+  // También desde la pantalla de ingreso, si la sesión se abrió en otra.
   const userId = state.user?.id;
   useEffect(() => {
-    if (!userId) return;
     const onStorage = (event: StorageEvent) => {
       // `null`: se vació todo. Renovar el token de la misma cuenta no recarga.
       if (event.key !== null && event.key !== USER_KEY && event.key !== TOKEN_KEY) return;

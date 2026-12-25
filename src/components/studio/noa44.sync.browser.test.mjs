@@ -102,7 +102,8 @@ async function start(names) {
   });
   await ctx.addInitScript((user) => {
     if (location.origin === "null") return; // about:blank
-    if (!localStorage.getItem("noa.user")) {
+    if (!localStorage.getItem("prueba.sembrada")) {
+      localStorage.setItem("prueba.sembrada", "1");
       localStorage.setItem("noa.user", JSON.stringify(user));
       localStorage.setItem("noa.token", `x.${btoa(JSON.stringify({ sub: user.id }))}.${user.id}`);
     }
@@ -711,7 +712,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
       };
     }, `noa44-retired:${USER.id}:g-barco:duda`);
     answer();
-    await page.getByText("Falta retirar imágenes de tus lienzos").waitFor();
+    await page.getByText("Puede faltar retirar imágenes de tus lienzos").waitFor();
     await tile(page, "barco").waitFor({ state: "detached" });
     await ctx.close();
   });
@@ -775,6 +776,53 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await page.getByRole("button", { name: "Eliminar imagen" }).click();
     await accept(page, "Eliminar");
     await page.getByText("Falta retirar imágenes de: «puerta»").waitFor();
+    await ctx.close();
+  });
+
+  test("con la base caída, un borrado sin lienzos no calla lo pendiente de una retirada anterior", async () => {
+    const { ctx, page, api } = await start(["muelle", "libre"]);
+    await openInStudio(page, "muelle");
+    await typed(page, "muelle", "texto");
+    await gallery(page);
+    let answer;
+    api.wait.set("g-libre", new Promise((resolve) => (answer = resolve)));
+    await tile(page, "libre").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    const sent = page.waitForRequest((r) => r.method() === "DELETE");
+    await accept(page, "Eliminar");
+    await sent;
+    await page.evaluate((key) => {
+      localStorage.setItem(key, "1");
+      IDBDatabase.prototype.transaction = () => {
+        throw new DOMException("simulado", "InvalidStateError");
+      };
+    }, `noa44-retired:${USER.id}:g-muelle:previa`);
+    answer();
+    await page.getByText("Puede faltar retirar imágenes de tus lienzos").waitFor();
+    await ctx.close();
+  });
+
+  test("salir y entrar con otra cuenta en otra pestaña: esta pasa por el ingreso y termina en la nueva", async () => {
+    const { ctx, page } = await start(["muro"]);
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/galeria`);
+    await tile(page, "muro").waitFor();
+    let reloaded = page.waitForEvent("load");
+    await B.evaluate(() => {
+      localStorage.removeItem("noa.token");
+      localStorage.removeItem("noa.user");
+    });
+    await reloaded;
+    await page.waitForTimeout(300);
+    assert.equal(await tile(page, "muro").count(), 0);
+    reloaded = page.waitForEvent("load");
+    await B.evaluate((user) => {
+      localStorage.setItem("noa.token", `x.${btoa(JSON.stringify({ sub: user.id }))}.${user.id}`);
+      localStorage.setItem("noa.user", JSON.stringify(user));
+    }, OTHER);
+    await reloaded;
+    await page.getByText("Sin imágenes aún").waitFor();
     await ctx.close();
   });
 
@@ -1066,7 +1114,12 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
 
     await go(page, "#/config/privacidad");
     await page.getByRole("button", { name: "Desbloquear" }).click();
-    for (const [i, digit] of [...PIN].entries()) await page.locator("input[maxlength='1']").nth(i).fill(digit);
+    for (const [i, digit] of [...PIN].entries()) {
+      await page.locator("input[maxlength='1']").nth(i).fill(digit);
+      // Cada dígito parte de lo ya pintado: sin esperar, el anterior se puede perder.
+      if (i < 3) await page.waitForFunction(([n, d]) => document.querySelectorAll("input[maxlength='1']")[n].value === d && !document.querySelectorAll("input[maxlength='1']")[n + 1].value, [i, digit]);
+      await page.waitForTimeout(50);
+    }
     await page.getByText("Desbloqueada", { exact: true }).first().waitFor();
     await gallery(page);
     await page.getByRole("button", { name: "Privada", exact: true }).click();

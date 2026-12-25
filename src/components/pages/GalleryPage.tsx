@@ -256,10 +256,16 @@ export function GalleryPage({
     } catch (err) {
       console.warn("[Gallery] studio cleanup failed", err);
       // Lo que sigue en el disco ahora, con las copias que se hayan guardado durante el pedido
-      const left = await findUncleanedProjects(ownerKey).catch(() => expected);
+      const left = await findUncleanedProjects(ownerKey).catch(() => null);
       // Los nombres son de quien lo pidió: no se muestran si ya entró otra cuenta
       if (left?.length === 0 || currentOwner() !== owner) return;
-      toast.error(left ? `Falta retirar imágenes de: ${quoted(left)}` : "Falta retirar imágenes de tus lienzos", {
+      // Sin poder leer el disco se nombran los que se conocían: puede haber más, de una retirada anterior
+      const title = left
+        ? `Falta retirar imágenes de: ${quoted(left)}`
+        : expected?.length
+          ? `Falta retirar imágenes de: ${quoted(expected)} y quizá de otros lienzos`
+          : "Puede faltar retirar imágenes de tus lienzos";
+      toast.error(title, {
         duration: 15_000,
         description: "No se van a mostrar ahí. La limpieza se reintenta al abrir Creación de imágenes.",
       });

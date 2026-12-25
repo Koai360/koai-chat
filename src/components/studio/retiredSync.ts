@@ -3,18 +3,20 @@ import { listImages } from "@/lib/api";
 import type { RetiredPieces } from "@/lib/noa44StudioTypes";
 import { exclusive, markRetiredPieces, releasePieces, reservedPieces, retiredTokens } from "./studioStore";
 
-/** Tope del listado completo: se consulta con el turno tomado (ver `TURN_TIMEOUT`). */
-const LIST_TIMEOUT = 15_000;
+/** Se consulta con el turno tomado: ni una página colgada ni una galería enorme lo retienen de más. */
+const PAGE_TIMEOUT = 10_000;
+const LIST_TIMEOUT = 60_000;
 
 /** De estas piezas, las que el servidor ya no tiene en la galería general de la cuenta. */
 async function missingFromGeneral(ownerKey: string, sourceIds: Iterable<string>): Promise<Set<string>> {
   const missing = new Set(sourceIds);
-  const signal = AbortSignal.timeout(LIST_TIMEOUT);
+  const total = AbortSignal.timeout(LIST_TIMEOUT);
   let before: string | undefined;
   do {
+    total.throwIfAborted();
     // `listImages` lee el token en el acto: el listado es de la cuenta que se acaba de comprobar.
     if (tokenOwner() !== ownerKey) throw new Error("La sesión es de otra cuenta.");
-    const page = await listImages({ limit: 100, before, signal });
+    const page = await listImages({ limit: 100, before, signal: AbortSignal.timeout(PAGE_TIMEOUT) });
     for (const image of page.items) missing.delete(image.id);
     before = page.next_cursor || undefined;
   } while (before && missing.size);

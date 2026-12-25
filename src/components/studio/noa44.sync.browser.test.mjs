@@ -54,6 +54,8 @@ async function start(names) {
     listWait: null,
     /** El listado se pide con una sesión ya vencida. */
     expired: false,
+    /** Cambios pedidos con el token de otra cuenta. */
+    foreign: 0,
     /** Páginas siguientes pedidas. */
     nextPages: 0,
     /** El pedido espera esta promesa antes de aplicarse. */
@@ -70,6 +72,7 @@ async function start(names) {
     if (req.method() === "OPTIONS") return json({});
     const one = /^\/api\/chat\/images\/(g-[^/]+)(\/hide)?$/.exec(url.pathname);
     if (one && ["PATCH", "DELETE"].includes(req.method())) {
+      if ((await req.allHeaders()).authorization?.includes("u2")) api.foreign++;
       await api.wait.get(one[1]);
       if (api.fail.has(one[1])) return json({ detail: "falla simulada" }, 500);
       if (api.lost.get(one[1]) === "late") return route.abort();
@@ -663,6 +666,43 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await saved(page, "perla", (p) => p.assets.length === 0);
     await page.waitForTimeout(300);
     assert.equal(await page.getByText("«perla»").locator("visible=true").count(), 0);
+    await ctx.close();
+  });
+
+  test("si entra otra cuenta con el lote a medias, lo que falta no se pide", async () => {
+    const names = ["l1", "l2", "l3", "l4", "l5", "l6", "l7"]; // las tandas son de seis
+    const { ctx, page, api } = await start(names);
+    let answer;
+    api.wait.set("g-l1", new Promise((resolve) => (answer = resolve)));
+    await page.getByRole("button", { name: "Seleccionar" }).click();
+    for (const name of names) await tile(page, name).click();
+    await page.getByRole("button", { name: "Eliminar (7)" }).click();
+    const sent = page.waitForRequest((r) => r.method() === "DELETE");
+    await accept(page, "Eliminar");
+    await sent;
+    await page.evaluate(({ id }) => localStorage.setItem("noa.token", `x.${btoa(JSON.stringify({ sub: id }))}.${id}`), OTHER);
+    answer();
+    await page.getByText("No se pudo eliminar: 1 imagen").waitFor();
+    assert.deepEqual(api.images.map((i) => i.id), ["g-l7"]);
+    assert.equal(api.foreign, 0);
+    await ctx.close();
+  });
+
+  test("un 401 con la sesión vigente sí la cierra, y con ella los avisos", async () => {
+    const { ctx, page, api } = await start(["llavero"]);
+    await openInStudio(page, "llavero");
+    await typed(page, "llavero", "texto");
+    await gallery(page);
+    await tile(page, "llavero").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    await accept(page, "Eliminar");
+    await page.getByText("Lienzos actualizados: «llavero»").waitFor();
+    api.expired = true;
+    await page.evaluate((key) => localStorage.setItem(key, "?"), `noa44-retired:${USER.id}:g-llavero:duda`);
+    await go(page, "#/creacion-imagenes");
+    await page.waitForFunction(() => !localStorage.getItem("noa.token") && !localStorage.getItem("noa.user"));
+    await page.getByText("Lienzos actualizados").waitFor({ state: "detached" });
     await ctx.close();
   });
 

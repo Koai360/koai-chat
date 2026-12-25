@@ -6,6 +6,7 @@ import { StudioWorkspace, type SubmitPlan } from "@/components/studio/StudioWork
 import { importPiece, reconcileRetired } from "@/components/studio/retiredSync";
 import { measureImage } from "@/components/studio/studioFiles";
 import { inTime, useStudioData } from "@/components/studio/studioStore";
+import { tokenOwner } from "@/hooks/useAuth";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
 import {
   activeThread,
@@ -95,8 +96,10 @@ function Studio({
   // Si otra pestaña cambió el proyecto abierto, se sigue editando la copia con lo nuestro.
   const onConflict = useCallback((originalId: string, copy: StudioProject) => {
     setOpenId((current) => (current === originalId ? copy.id : current));
-    toast.warning(`Este proyecto cambió en otra pestaña. Tus cambios quedaron en «${copy.name}».`);
-  }, []);
+    // Puede llegar al cerrar sesión: el nombre no se muestra a quien entre después.
+    if (tokenOwner() === ownerKey)
+      toast.warning(`Este proyecto cambió en otra pestaña. Tus cambios quedaron en «${copy.name}».`);
+  }, [ownerKey]);
   const {
     projects,
     ledger,

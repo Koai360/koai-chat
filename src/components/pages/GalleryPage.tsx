@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EyeOff, Image as ImageIcon, Lock, Search } from "lucide-react";
 import { toast } from "sonner";
+import { tokenOwner } from "@/hooks/useAuth";
 import { ApiError, deleteImage, hideImage, verifyPrivatePin } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -253,7 +254,10 @@ export function GalleryPage({
       if (cleaned.length && currentOwner() === owner) toast.info(`Lienzos actualizados: ${quoted(cleaned)}`);
     } catch (err) {
       console.warn("[Gallery] studio cleanup failed", err);
-      const left = expected.filter((p) => p.pieces.some((id) => ids.includes(id)));
+      // Lo que sigue en el disco ahora, con las copias que se hayan guardado durante el pedido
+      const left = await findAffectedProjects(ownerKey, ids).catch(() =>
+        expected.filter((p) => p.pieces.some((id) => ids.includes(id))),
+      );
       // Los nombres son de quien lo pidió: no se muestran si ya entró otra cuenta
       if (!left.length || currentOwner() !== owner) return;
       toast.error(`Falta retirar imágenes de: ${quoted(left)}`, {
@@ -284,7 +288,7 @@ export function GalleryPage({
     // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
     const mine = gone.filter((id) => ids.includes(id));
     if (from === "all" && mine.length) toast.info(`El cambio sí se había hecho: ${imagesLabel(mine.length)}`);
-    await cleanStudio(owner, gone, await findAffectedProjects(ownerKey, gone).catch(() => expected));
+    await cleanStudio(owner, gone, expected);
   };
 
   const finish = (action: PendingAction, from: GalleryView, done: string[]) => {
@@ -322,6 +326,8 @@ export function GalleryPage({
     };
     // Cada pieza se confirma apenas responde: puede haber ya otra Galería en pantalla
     const confirmed = (op: (id: string) => Promise<void>) => async (id: string) => {
+      // Entró otra cuenta con el lote a medias: lo que falta no sale con sus credenciales
+      if (tokenOwner() !== ownerKey) throw new Error("La sesión es de otra cuenta.");
       try {
         await op(id);
       } catch (err) {

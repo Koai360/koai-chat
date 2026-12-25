@@ -826,6 +826,39 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
+  test("sin almacenamiento, una retirada hecha con el estudio cerrado no reaparece al volver", async () => {
+    const { ctx, page } = await start(["cofre"]);
+    await page.evaluate(() => localStorage.setItem("prueba.falla", "bloqueada"));
+    await page.reload();
+    await openInStudio(page, "cofre");
+    await gallery(page);
+    // Otra pestaña la retiró, limpió su disco y soltó la marca.
+    await retireEvent(page, "g-cofre");
+    await page.evaluate((key) => localStorage.removeItem(key), `noa44-retired:${USER.id}:g-cofre:prueba`);
+    await studio(page);
+    await page.getByTitle("cofre").waitFor();
+    assert.equal(await page.getByTitle("cofre").locator("img").count(), 0);
+    await ctx.close();
+  });
+
+  test("una sesión abierta en otra pestaña durante el arranque se adopta, no se borra", async () => {
+    const { ctx, page } = await start(["roca"]);
+    await tile(page, "roca").waitFor();
+    // El primer render ve el almacenamiento vacío; la otra pestaña escribe antes del efecto.
+    await ctx.addInitScript(() => {
+      if (location.origin === "null") return;
+      const get = Storage.prototype.getItem;
+      let hidden = 1;
+      Storage.prototype.getItem = function (key) {
+        return (key === "noa.token" || key === "noa.user") && hidden-- > 0 ? null : get.call(this, key);
+      };
+    });
+    await page.reload();
+    await tile(page, "roca").waitFor();
+    assert.ok(await page.evaluate(() => localStorage.getItem("noa.token") && localStorage.getItem("noa.user")));
+    await ctx.close();
+  });
+
   test("un 401 con la sesión vigente sí la cierra, y con ella los avisos", async () => {
     const { ctx, page, api } = await start(["llavero"]);
     await openInStudio(page, "llavero");

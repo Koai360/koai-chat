@@ -97,6 +97,9 @@ function storedUser(): AuthUser | null {
   }
 }
 
+/** Sesión guardada con la que se puede arrancar. */
+const validUser = () => (isJwtExpired(getAuthToken()) ? null : storedUser());
+
 let gisScriptPromise: Promise<void> | null = null;
 
 function loadGisScript(): Promise<void> {
@@ -134,10 +137,10 @@ async function fetchClientId(): Promise<string> {
 
 export function useAuth(): UseAuthReturn {
   const [state, setState] = useState<AuthState>(() => {
-    const user = storedUser();
+    const user = validUser();
     // Solo confiar en la sesión guardada si el token NO está expirado.
     // Un token vencido dejaba la app "logueada" pero muerta (todo 401).
-    if (user && !isJwtExpired(getAuthToken())) return { user, loading: false, error: null };
+    if (user) return { user, loading: false, error: null };
     return { user: null, loading: true, error: null };
   });
 
@@ -145,6 +148,9 @@ export function useAuth(): UseAuthReturn {
   useEffect(() => {
     setState((prev) => {
       if (prev.user) return prev;
+      // Otra pestaña pudo iniciar sesión desde el primer render: se usa, no se borra.
+      const user = validUser();
+      if (user) return { user, loading: false, error: null };
       // Limpiar token huérfano o expirado si existe
       if (getAuthToken()) {
         setAuthToken(null);

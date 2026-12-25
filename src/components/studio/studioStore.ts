@@ -208,22 +208,26 @@ function memoryBackend(ownerKey: string): Backend {
   const projects = new Map<string, StudioProject>();
   let retired: RetiredPieces = new Map();
   let ledger: ChargeEvent[] = [];
+  const retire = (pieces: RetiredPieces): AffectedProject[] => {
+    retired = mergeRetired(retired, pieces);
+    const changed: AffectedProject[] = [];
+    for (const p of projects.values()) {
+      const clean = retireGalleryPieces(p, retired);
+      if (clean === p) continue;
+      projects.set(p.id, clean);
+      changed.push(affected(p, clean));
+    }
+    return changed;
+  };
+  // Las marcas de otra pestaña se borran al aplicarse en SU disco: aquí hay que oírlas aunque el
+  // estudio esté cerrado. Dura lo que la pestaña, como estos proyectos.
+  retireChannel(ownerKey).onmessage = (e: MessageEvent<RetiredPieces>) => retire(e.data);
   return {
     persistent: false,
     loadProjects: async () => ({ projects: [...projects.values()], retired, uncleaned: [] }),
     findProjects: async (sourceIds) => withPieces([...projects.values()], sourceIds),
     loadRetired: async () => mergeRetired(retired, pendingRetired(ownerKey)),
-    retire: async (pieces) => {
-      retired = mergeRetired(retired, pieces);
-      const changed: AffectedProject[] = [];
-      for (const p of projects.values()) {
-        const clean = retireGalleryPieces(p, retired);
-        if (clean === p) continue;
-        projects.set(p.id, clean);
-        changed.push(affected(p, clean));
-      }
-      return changed;
-    },
+    retire: async (pieces) => retire(pieces),
     saveProject: async (p) => {
       projects.set(p.id, retireGalleryPieces(p, mergeRetired(retired, pendingRetired(ownerKey))));
       return null;

@@ -102,7 +102,8 @@ test("camino completo: proyecto, subida, plan, orden con la llave del plan y ren
 
 test("galería por su id y lo ya subido no se vuelven a subir; si cambiaron los píxeles, sí", async () => {
   const known = { serverAssetId: RESULT, serverAssetKey: await studioAssetKey(PNG) };
-  await send(order([piece("a", { sourceId: GALLERY }), piece("b", known)]));
+  const other = "data:image/png;base64,iVBORw0KGg0=";
+  await send(order([piece("a", { sourceId: GALLERY, src: other }), piece("b", known)]));
   assert.ok(!paths().includes("assets/upload"));
   assert.deepEqual(calls.find((c) => c.path.endsWith("plans")).body.refs.map((r) => r.id), [GALLERY, RESULT]);
   calls = [];
@@ -110,14 +111,21 @@ test("galería por su id y lo ya subido no se vuelven a subir; si cambiaron los 
   assert.ok(paths().includes("assets/upload"));
 });
 
-test("una copia de la misma pieza se sube aparte: el plan no admite referencias repetidas", async () => {
-  const known = { serverAssetId: RESULT, serverAssetKey: await studioAssetKey(PNG) };
-  await send(order([piece("a", known), piece("b", known)]));
-  assert.deepEqual(calls.find((c) => c.path.endsWith("plans")).body.refs.map((r) => r.id), [RESULT, UPLOADED]);
+test("la misma imagen dos veces se frena sin gastar: el servidor la nombra por contenido", async () => {
+  const twice = await send(order([piece("a"), piece("b")]));
+  assert.match(twice.text, /son la misma imagen/);
+  assert.equal(calls.length, 0);
+  // Distinto `src`, pero el servidor responde el mismo id.
+  const same = await send(order([piece("a"), piece("b", { src: "data:image/png;base64,iVBORw0KGg0=" })]));
+  assert.equal(same.sent, false);
+  assert.match(same.text, /son la misma imagen/);
+  assert.ok(!paths().includes("plans"));
 });
 
-test("privado, zonas marcadas o formato imposible: no sale ni una llamada", async () => {
+test("privado, zonas marcadas, motor sin conectar o formato imposible: no sale ni una llamada", async () => {
   for (const request of [
+    order([], { draft: "un catálogo de gorras" }),
+    order([piece("a")], { draft: "vectoriza @Imagen 1" }),
     order([piece("a")], { zone: "private" }),
     order([piece("a")], { points: true }),
     order([], { draft: "@grok un afiche" }),
@@ -169,6 +177,39 @@ for (const [name, answer] of [
   });
 }
 
+for (const [name, status, detail, sent, text] of [
+  ["sesión vieja en la ruta sensible", 403, "Volvé a iniciar sesión", false, /iniciar sesión.*ni hubo cargos/],
+  ["orden que sigue reservada", 503, { message: "No se pudo verificar.", status: "reserved" }, false, /ni hubo cargos/],
+  ["orden cerrada como fallida", 422, { message: "Proveedor no conectado", status: "failed" }, false, /revisa Consumo por si hubo cargo/],
+  ["orden en curso", 409, { message: "Ya se despachó", status: "dispatched" }, true, /pendiente de verificar/],
+  ["orden incierta", 502, { message: "Corte", status: "uncertain" }, true, /pendiente de verificar.*o-1/],
+]) {
+  test(`render rechazado: ${name}`, async () => {
+    answers["/api/noa44/orders/o-1/render"] = () => reply({ detail }, status);
+    const out = await send(order());
+    assert.equal(out.sent, sent);
+    assert.match(out.text, text);
+    assert.equal(paths().filter((p) => p.endsWith("render")).length, 1);
+  });
+}
+
+test("con una imagen del proyecto en curso no se crea otra orden; vieja o de otro proyecto no frena", async () => {
+  const open = (extra) => () =>
+    reply({ items: [], open_orders: [{ status: "dispatched", project_id: PROJECT, dispatched_at: new Date().toISOString(), ...extra }] });
+  const ctx = context();
+  ctx.project.serverProjectId = PROJECT;
+  answers["/api/noa44/charges"] = open();
+  const out = await send(order(), ctx);
+  assert.equal(out.sent, false);
+  assert.match(out.text, /generándose/);
+  assert.deepEqual(paths(), ["charges"]);
+  for (const extra of [{ dispatched_at: "2026-01-01T00:00:00Z" }, { project_id: GALLERY }, { status: "uncertain" }]) {
+    calls = [];
+    answers["/api/noa44/charges"] = open(extra);
+    assert.ok((await send(order(), ctx)).image, JSON.stringify(extra));
+  }
+});
+
 test("una orden ya despachada no se renderiza otra vez; una ya lograda entrega su imagen", async () => {
   answers["/api/noa44/orders"] = () => reply({ order_id: "o-1", status: "uncertain", result: null });
   assert.match((await send(order())).text, /pendiente de verificar/);
@@ -203,8 +244,9 @@ test("proyecto del servidor que ya no existe: se crea otro; si existe, se pone a
   answers["/api/noa44/projects"] = () => reply({ id: PROJECT });
   ctx.project.serverProjectId = PROJECT;
   await send(order(), ctx);
-  assert.equal(calls[0].body.id, PROJECT);
-  assert.ok(!("private" in calls[0].body));
+  const saved = calls.find((c) => c.path.endsWith("projects")).body;
+  assert.equal(saved.id, PROJECT);
+  assert.ok(!("private" in saved));
 });
 
 test("consumo: pagina `items`, convierte importes y ata ids a los locales sin duplicar", async () => {
@@ -222,6 +264,10 @@ test("consumo: pagina `items`, convierte importes y ata ids a los locales sin du
   const again = localCharges(rows, ledger, []);
   assert.equal(again[0].asset_id, "otra");
   assert.equal(mergeCharges(ledger, again).length, 2);
+  // Pendiente que se confirma con otra solicitud, modelo y hora: actualiza el costo en vez de quedar pendiente.
+  const waiting = [{ ...ledger[0], status: "pending", cost_usd: null, request_id: "provisional", model: "otro" }];
+  const [settled] = mergeCharges(waiting, localCharges([EVENT], waiting, []));
+  assert.deepEqual([settled.status, settled.cost_usd], ["confirmed", 0.07]);
   // Uno que contradice lo anotado se salta sin frenar el resto.
   assert.deepEqual(localCharges(rows, [{ ...ledger[0], cost_usd: 9 }], []).map((e) => e.event_id), ["e-2"]);
 });

@@ -83,7 +83,10 @@ export interface PlanInput extends StudioSubmitInput {
 }
 
 /** Lo que el lienzo sabe del envío; la página añade de quién es la sesión y cómo medir. */
-export type CanvasSubmitContext = Omit<StudioSubmitContext, "isOwner" | "measure">;
+export type CanvasSubmitContext = Omit<StudioSubmitContext, "isOwner" | "measure"> & {
+  /** Imágenes de galería de las que salen las referencias, con las retiradas que ya se conocían. */
+  origins: { origin: string; cleared?: string[] }[];
+};
 
 export type SubmitPlan = (
   plan: StudioPlan,
@@ -120,6 +123,8 @@ export function StudioWorkspace({
   saveNow,
   onSettle,
   onSubmitted,
+  onPlace,
+  onOpenConsumption,
   notice,
   onClose,
 }: {
@@ -136,6 +141,9 @@ export function StudioWorkspace({
   onSettle: (requestId: string, change: (t: StudioThread) => StudioThread) => void;
   /** Terminó un envío: guardar ya y traer el consumo. */
   onSubmitted?: () => void;
+  /** Cambia el proyecto que espera esta solicitud (también si en el camino nació una copia). */
+  onPlace: (requestId: string, change: (p: StudioProject) => StudioProject) => void;
+  onOpenConsumption?: () => void;
   /** Aviso de almacenamiento (sin persistencia, privado…). */
   notice: string | null;
   onClose: () => void;
@@ -446,7 +454,7 @@ export function StudioWorkspace({
     if (!image) return;
     const assetId = newId("a");
     const serverAssetKey = await studioAssetKey(image.url);
-    update((p) => {
+    onPlace(request.requestId!, (p) => {
       const pageId = activePage(p).id;
       const piece: StudioAsset = {
         id: assetId,
@@ -505,6 +513,11 @@ export function StudioWorkspace({
     });
     const origin = request.refs.map((r) => assets.get(r.id)!).find((a) => galleryOrigin(a));
     const context: CanvasSubmitContext = {
+      origins: request.refs.flatMap((r) => {
+        const asset = assets.get(r.id)!;
+        const from = galleryOrigin(asset);
+        return from ? [{ origin: from, cleared: asset.cleared }] : [];
+      }),
       project: { name: project.name, client: project.client, brand: project.brand, serverProjectId: project.serverProjectId },
       isPresent: (id) => current.current.assets.some((a) => a.id === id),
       // Se anotan en el acto: un fallo posterior no crea otro proyecto ni vuelve a subir lo mismo.
@@ -618,7 +631,13 @@ export function StudioWorkspace({
           <DropdownItem icon={<Palette className="size-4" />} onClick={() => setPanel("brand")}>
             Identidad de marca
           </DropdownItem>
-          <DropdownItem icon={<BarChart3 className="size-4" />} onClick={() => setPanel("consumption")}>
+          <DropdownItem
+            icon={<BarChart3 className="size-4" />}
+            onClick={() => {
+              setPanel("consumption");
+              onOpenConsumption?.();
+            }}
+          >
             Consumo
           </DropdownItem>
           <DropdownSeparator />

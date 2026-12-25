@@ -625,7 +625,7 @@ export interface SubmitPlanResult {
   /** Mensaje para el hilo. */
   text: string;
   /**
-   * `false`: consta que no se pidió generar nada, así que borrador y puntos se conservan.
+   * `false`: no quedó nada pendiente en el servidor, así que borrador y puntos se conservan.
    * `true`: hubo resultado o pudo haberlo (no se reintenta solo).
    */
   sent: boolean;

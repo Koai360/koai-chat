@@ -192,6 +192,8 @@ export function useChat(options: UseChatOptions): UseChatReturn {
     // pintado en la nueva. Si se vuelve a la conv en stream, el próximo onDelta
     // (con guard isCurrent) lo repinta.
     setStreamingText("");
+    // También al abrir «Nuevo chat»: el error era de la conversación que se dejó.
+    setLoadError(false);
     if (!activeId) {
       setMessages([]);
       return;
@@ -200,7 +202,6 @@ export function useChat(options: UseChatOptions): UseChatReturn {
       skipNextLoadRef.current = null;
       return; // sendMessage ya seteó messages con el optimistic user msg
     }
-    setLoadError(false);
     // review Codex S158-b: al cambiar a OTRA conversación, no dejar visibles
     // los mensajes de la anterior mientras carga (y un loadError encima de
     // mensajes ajenos era confuso). Solo limpia si lo visible es de otra conv.

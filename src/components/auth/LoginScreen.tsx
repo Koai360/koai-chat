@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import { AlertCircle, Lock } from "lucide-react";
 import { AppBackground } from "@/components/layout/AppBackground";
+import { NoaAnimatedLogo } from "@/components/brand/NoaAnimatedLogo";
 import { NoaWordmark } from "@/components/brand/NoaWordmark";
 
 interface LoginScreenProps {
@@ -24,13 +25,18 @@ export function LoginScreen({ mountGoogleButton, error, loading }: LoginScreenPr
       {/* 4.4: dos paneles — la marca a un lado (arriba en móvil) y el acceso al otro. */}
       <main className="relative z-10 h-full overflow-y-auto bg-[var(--color-bg)] flex flex-col md:flex-row">
         <div
-          className="relative shrink-0 flex items-center justify-center h-[34dvh] min-h-[190px] md:h-full md:w-[53%] md:border-r md:border-[var(--color-border)]"
+          className="relative shrink-0 flex items-center justify-center overflow-hidden h-[34dvh] min-h-[190px] md:h-full md:w-[53%] md:border-r md:border-[var(--color-border)]"
           style={{ background: "radial-gradient(ellipse 60% 45% at 50% 50%, rgba(20, 50, 130, 0.22), transparent 70%), #000" }}
         >
-          <NoaWordmark
-            height={22}
-            className="h-auto! w-[46%]! max-w-[420px] drop-shadow-[0_0_28px_rgba(47,107,252,0.55)]"
-          />
+          <NoaWordmark height={37} decorative className="hidden md:block absolute left-10 top-9 z-10" />
+          {/* El lienzo desborda el panel: las ondas entran cortadas por los bordes. */}
+          <div className="relative w-full h-[min(46vw,24dvh)] md:h-[min(26vw,42dvh)] overflow-hidden">
+            <NoaAnimatedLogo
+              variant="hero"
+              glow
+              className="absolute top-0 left-1/2 h-full w-[180%] md:w-[150%] max-w-none -translate-x-1/2"
+            />
+          </div>
           <p className="hidden md:block absolute bottom-[7%] inset-x-0 text-center text-[18px] tracking-[-0.02em] text-[var(--color-text-body)]">
             La IA interna de KOAI.
           </p>

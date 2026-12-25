@@ -89,7 +89,7 @@ export function ProjectsList({
     <div
       ref={scroller}
       onScroll={(e) => keepView(viewKey, { scroll: e.currentTarget.scrollTop })}
-      className="h-full overflow-y-auto overscroll-contain bg-black"
+      className="h-full overflow-y-auto overscroll-contain"
     >
       <div className="mx-auto w-full max-w-[1180px] px-3 sm:px-6 py-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
         <div className="flex items-center gap-2">
@@ -116,27 +116,29 @@ export function ProjectsList({
               className={cn(FIELD, "pl-9")}
             />
           </label>
-          <Button
-            variant="primary"
-            size="md"
-            type="button"
-            aria-expanded={creating}
-            data-new-project
-            leadingIcon={<Plus className="size-4" />}
-            onClick={() => setCreating((v) => !v)}
-            disabled={!ready}
-          >
-            Nuevo proyecto
-          </Button>
-          <Button
-            type="button"
-            leadingIcon={<FileUp className="size-4" />}
-            loading={importing}
-            disabled={!ready}
-            onClick={() => fileInput.current?.click()}
-          >
-            Importar copia
-          </Button>
+          <div className="grid grid-cols-2 gap-2 sm:flex">
+            <Button
+              variant="primary"
+              size="md"
+              type="button"
+              aria-expanded={creating}
+              data-new-project
+              leadingIcon={<Plus className="size-4" />}
+              onClick={() => setCreating((v) => !v)}
+              disabled={!ready}
+            >
+              Nuevo proyecto
+            </Button>
+            <Button
+              type="button"
+              leadingIcon={<FileUp className="size-4" />}
+              loading={importing}
+              disabled={!ready}
+              onClick={() => fileInput.current?.click()}
+            >
+              Importar copia
+            </Button>
+          </div>
           <input
             ref={fileInput}
             type="file"

@@ -87,12 +87,12 @@ function DialogShell({
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md max-h-[85vh] overflow-y-auto rounded-2xl border border-white/10 bg-[var(--color-bg-overlay)] p-5 text-white"
+        className="w-full max-w-md max-h-[85vh] overflow-y-auto rounded-2xl border border-[var(--color-border-hi)] bg-[var(--color-bg-overlay)] p-5 text-white"
       >
         <h2 className="text-[17px] font-semibold mb-3">{title}</h2>
         <ul className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto mb-3">
           {images.map((image) => (
-            <li key={image.id} className="size-16 rounded-lg overflow-hidden bg-black/40">
+            <li key={image.id} className="size-16 rounded-lg overflow-hidden bg-[var(--color-rail)]">
               <img
                 src={cfImageVariant(image.url || "", 160)}
                 alt={image.prompt?.slice(0, 80) || "Imagen elegida"}
@@ -109,7 +109,7 @@ function DialogShell({
             onClick={close}
             disabled={busy}
             autoFocus
-            className="h-11 px-4 rounded-full text-[14px] font-medium text-white/80 hover:bg-white/[0.08] disabled:opacity-50"
+            className="h-11 px-4 rounded-full text-[14px] font-medium text-white/80 hover:bg-[var(--color-hi)] disabled:opacity-50"
           >
             Cancelar
           </button>
@@ -119,7 +119,7 @@ function DialogShell({
             disabled={busy || confirmDisabled}
             className={cn(
               "h-11 px-5 rounded-full text-[14px] font-semibold disabled:opacity-50",
-              danger ? "bg-red-500 text-white" : "bg-white text-black",
+              danger ? "bg-[var(--color-danger)] text-black" : "bg-[var(--color-noa)] text-black",
             )}
           >
             {busy ? busyLabel : confirmLabel}

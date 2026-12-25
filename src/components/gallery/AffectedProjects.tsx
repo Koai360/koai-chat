@@ -20,14 +20,14 @@ export function AffectedProjects({
   if (lookup === null) return <p role="status">Comprobando si algún lienzo usa estas imágenes…</p>;
   if (lookup === "unknown")
     return (
-      <div role="alert" className="space-y-2 text-amber-300">
+      <div role="alert" className="space-y-2 text-[var(--color-warning)]">
         <p>
           No se pudo comprobar qué lienzos usan estas imágenes. Cerrá otras pestañas de NOA o recargá si sigue pasando.
         </p>
         <button
           type="button"
           onClick={onRetry}
-          className="h-11 px-4 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-white text-[14px] font-medium"
+          className="h-11 px-4 rounded-full bg-[var(--color-hi)] hover:bg-[var(--color-border-strong)] text-white text-[14px] font-medium"
         >
           Reintentar
         </button>
@@ -37,13 +37,13 @@ export function AffectedProjects({
   return (
     <>
       {changed && (
-        <p role="alert" className="text-amber-300">
+        <p role="alert" className="text-[var(--color-warning)]">
           La lista de proyectos cambió mientras confirmabas. Revisala y volvé a confirmar.
         </p>
       )}
       {names.length > 0 && (
         <>
-          <p className="text-amber-300">Proyectos afectados: {names.map((name) => `«${name}»`).join(", ")}.</p>
+          <p className="text-[var(--color-warning)]">Proyectos afectados: {names.map((name) => `«${name}»`).join(", ")}.</p>
           <p>
             Se retiran de esos lienzos junto con sus puntos y referencias. Los proyectos conservan su nombre, las demás
             imágenes y los mensajes de los hilos.

@@ -132,6 +132,8 @@ export function StudioCanvas({
     additive: false,
   });
   const lastTap = useRef({ at: 0, x: 0, y: 0, asset: "", picks: { picked: [], selection: [] } as Picks });
+  /** Punto que se empezó a tocar. */
+  const pressedPoint = useRef("");
   /** Barra espaciadora: desplazar mientras se mantiene. */
   const space = useRef(false);
   /** Mientras el usuario no mueva la cámara, se reencuadra al cambiar el tamaño o las piezas. */
@@ -156,7 +158,7 @@ export function StudioCanvas({
     const bounds = boundsOf(list.map(boxOf));
     // Aire para las barras flotantes, sin comerse un lienzo bajo.
     const [w, h] = [el.clientWidth, el.clientHeight];
-    const above = Math.min(112, h * 0.27);
+    const above = Math.min(touchRef.current ? 138 : 112, h * 0.33);
     const below = Math.min(touchRef.current ? 116 : 72, h * 0.27);
     const side = 28;
     const k = clampK(Math.min((w - side * 2) / bounds.w, (h - above - below) / bounds.h));
@@ -486,7 +488,9 @@ export function StudioCanvas({
                       key={p.id}
                       type="button"
                       data-nocanvas
-                      onClick={() => onEditPoint(p.n)}
+                      onPointerDown={() => (pressedPoint.current = p.id)}
+                      // El toque que crea el punto termina en un clic sobre él: ese no lo abre.
+                      onClick={(e) => (e.detail === 0 || pressedPoint.current === p.id) && onEditPoint(p.n)}
                       aria-label={`Punto ${p.n}${p.note ? `: ${p.note}` : ""}. Editar`}
                       className="absolute flex size-7 items-center justify-center rounded-full bg-[var(--color-noa)] text-[12px] font-bold text-black shadow-[0_0_0_2px_#111,0_2px_9px_rgba(0,0,0,0.6)] hover:bg-white"
                       style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%`, transform: `translate(-50%, -50%) scale(${1 / view.k})` }}

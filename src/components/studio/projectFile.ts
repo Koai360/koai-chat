@@ -1,0 +1,259 @@
+/**
+ * Lectura de una copia JSON editable (`projectToJson`). El archivo viene de fuera: se arma un proyecto
+ * NUEVO solo con los campos conocidos y comprobados. Todos los ids se cambian (proyecto, hilos, piezas,
+ * mensajes y puntos), así la copia no hereda cargos ni comparte imágenes guardadas con el original.
+ */
+import {
+  MAX_POINTS,
+  MAX_REFS,
+  ROLES,
+  emptyBrand,
+  isEngineId,
+  newId,
+  type BrandIdentity,
+  type EngineId,
+  type OutputSpec,
+  type RefRole,
+  type StudioAsset,
+  type StudioMessage,
+  type StudioPage,
+  type StudioPlan,
+  type StudioPoint,
+  type StudioProject,
+  type StudioTask,
+  type StudioThread,
+} from "../../lib/noa44StudioTypes.ts";
+import { NOTE_MAX } from "./board.ts";
+
+export const MAX_PROJECT_BYTES = 100 * 1024 * 1024;
+const MAX_ASSETS = 500;
+const MAX_THREADS = 200;
+const MAX_MESSAGES = 2000;
+
+class ProjectFileError extends Error {}
+const fail = (why: string): never => {
+  throw new ProjectFileError(why);
+};
+
+type Raw = Record<string, unknown>;
+const object = (v: unknown, what: string): Raw => (v && typeof v === "object" && !Array.isArray(v) ? (v as Raw) : fail(`${what} no es válido.`));
+const list = (v: unknown, max: number, what: string): unknown[] =>
+  Array.isArray(v) && v.length <= max ? v : fail(`${what}: lista no válida o demasiado larga.`);
+const text = (v: unknown, max: number): string => (typeof v === "string" ? v.slice(0, max) : "");
+const finite = (v: unknown, min: number, max: number, what: string): number =>
+  typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? v : fail(`${what} fuera de rango.`);
+const id = (v: unknown, what: string): string => (typeof v === "string" && v && v.length <= 120 ? v : fail(`${what} sin identificador.`));
+const color = (v: unknown, fallback: string): string => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : fallback);
+const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T): T => (options.includes(v as T) ? (v as T) : fallback);
+
+const DATA_IMAGE = /^data:image\/(?:png|jpeg|webp|avif|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+function imageSrc(v: unknown): string {
+  if (typeof v !== "string") return fail("Una pieza no tiene imagen.");
+  if (DATA_IMAGE.test(v)) return v;
+  try {
+    if (new URL(v).protocol === "https:" && v.length <= 4000) return v;
+  } catch {
+    // Cae al error común.
+  }
+  return fail("Una pieza tiene una imagen que no se puede usar.");
+}
+
+const parseBrand = (v: unknown): BrandIdentity => {
+  const raw = v && typeof v === "object" ? (v as Raw) : {};
+  const base = emptyBrand();
+  return { name: text(raw.name, 48), ink: color(raw.ink, base.ink), accent: color(raw.accent, base.accent), paper: color(raw.paper, base.paper) };
+};
+
+const parseOutput = (v: unknown): OutputSpec => {
+  const raw = object(v, "El formato de salida");
+  return {
+    format: oneOf(raw.format, ["png", "jpg", "svg"], "png"),
+    width: Math.round(finite(raw.width, 1, 20_000, "Ancho de salida")),
+    height: Math.round(finite(raw.height, 1, 20_000, "Alto de salida")),
+    count: Math.round(finite(raw.count, 1, 20, "Cantidad")),
+  };
+};
+
+const TASKS: readonly StudioTask[] = ["crear", "editar", "combinar", "zonas", "vectorizar", "ampliar"];
+
+/** Copia un proyecto exportado. Lanza un error legible si la estructura no es la de NOA. */
+export function parseProject(fileText: string, bytes: number, now: number): StudioProject {
+  if (bytes > MAX_PROJECT_BYTES) return fail("La copia supera los 100 MB.");
+  let data: unknown;
+  try {
+    data = JSON.parse(fileText.replace(/^\ufeff/, ""));
+  } catch {
+    return fail("El archivo no es un JSON válido.");
+  }
+  const file = object(data, "El archivo");
+  if (file.format !== "noa-studio-project" || file.version !== 1) return fail("El archivo no es una copia editable de un proyecto de NOA.");
+  const raw = object(file.project, "El proyecto");
+  if (raw.zone !== "general") return fail("Solo se pueden importar proyectos generales.");
+
+  /** Un id nuevo por cada uno del archivo, el mismo siempre que se repita. */
+  const fresh = (prefix: string) => {
+    const known = new Map<string, string>();
+    return (old: string) => {
+      const next = known.get(old) ?? newId(prefix);
+      known.set(old, next);
+      return next;
+    };
+  };
+  const projectId = newId("p");
+  const pageId = fresh("pag");
+  const assetId = fresh("a");
+  const threadId = fresh("h");
+
+  const pages: StudioPage[] = (raw.pages === undefined ? [] : list(raw.pages, 100, "Páginas")).map((v) => {
+    const page = object(v, "Una página");
+    return { id: pageId(id(page.id, "Una página")), name: text(page.name, 60) || "Página" };
+  });
+
+  const known = new Set<string>();
+  const assets = list(raw.assets, MAX_ASSETS, "Piezas").map((v): StudioAsset => {
+    const a = object(v, "Una pieza");
+    const old = id(a.id, "Una pieza");
+    if (known.has(old)) return fail("Hay dos piezas con el mismo identificador.");
+    known.add(old);
+    const note = a.note === undefined ? undefined : object(a.note, "Una nota");
+    const sized = a.w !== undefined || a.h !== undefined;
+    return {
+      id: assetId(old),
+      name: text(a.name, 160) || "Imagen",
+      src: note ? "" : imageSrc(a.src),
+      width: finite(a.width, 1, 60_000, "Ancho de una pieza"),
+      height: finite(a.height, 1, 60_000, "Alto de una pieza"),
+      x: finite(a.x, -1e7, 1e7, "Posición"),
+      y: finite(a.y, -1e7, 1e7, "Posición"),
+      ...(sized && { w: finite(a.w, 1, 20_000, "Tamaño"), h: finite(a.h, 1, 20_000, "Tamaño") }),
+      ...(typeof a.page === "string" && { page: pageId(a.page) }),
+      ...(a.hidden === true && { hidden: true }),
+      ...(note && { note: { kind: oneOf(note.kind, ["note", "text"], "note"), text: text(note.text, NOTE_MAX), color: color(note.color, "#effab5") } }),
+      // Con ellos la copia obedece las retiradas de la Galería. Las marcas conocidas las pone quien importa.
+      ...(a.sourceId !== undefined && { sourceId: id(a.sourceId, "Una pieza de la galería") }),
+      ...(a.derivedFrom !== undefined && { derivedFrom: id(a.derivedFrom, "Una pieza de la galería") }),
+      ...(typeof a.root === "string" && { root: assetId(a.root) }),
+      ...(a.version !== undefined && { version: Math.round(finite(a.version, 1, 1e6, "Versión")) }),
+      ...(typeof a.operation === "string" && { operation: text(a.operation, 80) }),
+    };
+  });
+  const imageIds = new Set(assets.filter((a) => !a.note).map((a) => a.id));
+  const image = (v: unknown): string | null => {
+    const mapped = typeof v === "string" && known.has(v) ? assetId(v) : null;
+    return mapped && imageIds.has(mapped) ? mapped : null;
+  };
+
+  /** Un plan ya enviado, sin su llave: repetirla sería repetir una solicitud del original. */
+  const parsePlan = (v: unknown, thread: string): StudioPlan => {
+    const plan = object(v, "Un plan");
+    const engine = plan.engine;
+    if (!isEngineId(engine) || engine === "auto") return fail("Un plan usa un motor desconocido.");
+    return {
+      version: 1,
+      projectId,
+      threadId: thread,
+      client: text(plan.client, 100),
+      scope: "general",
+      task: oneOf(plan.task, TASKS, "crear"),
+      engine,
+      model: text(plan.model, 120),
+      selection: oneOf(plan.selection, ["auto", "explicit"], "auto"),
+      source: text(plan.source, 8000),
+      refs: list(plan.refs, 50, "Referencias").flatMap((r) => {
+        const ref = object(r, "Una referencia");
+        const target = image(ref.id);
+        return target ? [{ id: target, tag: text(ref.tag, 40), name: text(ref.name, 160), role: oneOf<RefRole>(ref.role, ROLES, "Referencia") }] : [];
+      }),
+      points: list(plan.points, 50, "Puntos").flatMap((r) => {
+        const point = object(r, "Un punto");
+        const target = image(point.id);
+        return target
+          ? [{
+              id: target,
+              n: finite(point.n, 1, MAX_POINTS, "Punto"),
+              x: finite(point.x, 0, 1, "Punto"),
+              y: finite(point.y, 0, 1, "Punto"),
+              note: text(point.note, 200),
+              tolerance: finite(point.tolerance, 0, 255, "Tolerancia"),
+            }]
+          : [];
+      }),
+      brand: parseBrand(plan.brand),
+      keep: text(plan.keep, 4000),
+      copy: text(plan.copy, 4000),
+      output: parseOutput(plan.output),
+      qa: list(plan.qa, 20, "Revisión").map((x) => text(x, 400)),
+      errors: [],
+      warnings: list(plan.warnings, 20, "Avisos").map((x) => text(x, 400)),
+      instructions: text(plan.instructions, 40_000),
+      execution: "preview",
+    };
+  };
+
+  const threads = list(raw.threads, MAX_THREADS, "Hilos").map((v): StudioThread => {
+    const t = object(v, "Un hilo");
+    const thread = threadId(id(t.id, "Un hilo"));
+    const direction = object(t.direction, "La dirección de arte");
+    const roles: Record<string, RefRole> = {};
+    for (const [key, role] of Object.entries(object(direction.roles ?? {}, "Los roles"))) {
+      const target = image(key);
+      if (target && ROLES.includes(role as RefRole)) roles[target] = role as RefRole;
+    }
+    const numbers = new Set<number>();
+    const points = list(t.points, MAX_POINTS, "Puntos").flatMap((r): StudioPoint[] => {
+      const point = object(r, "Un punto");
+      const target = image(point.assetId);
+      const n = finite(point.n, 1, MAX_POINTS, "Punto");
+      if (!target || !Number.isInteger(n) || numbers.has(n)) return [];
+      numbers.add(n);
+      return [{
+        id: newId("m"),
+        assetId: target,
+        n,
+        x: finite(point.x, 0, 1, "Punto"),
+        y: finite(point.y, 0, 1, "Punto"),
+        note: text(point.note, 200),
+        tol: finite(point.tol, 10, 180, "Tolerancia"),
+      }];
+    });
+    const selection = list(t.selection, MAX_REFS, "Referencias").map(image).filter((x) => x !== null);
+    return {
+      id: thread,
+      name: text(t.name, 80) || "Hilo",
+      // `pending` no se copia: esa solicitud es del original.
+      messages: list(t.messages, MAX_MESSAGES, "Mensajes").map((r): StudioMessage => {
+        const m = object(r, "Un mensaje");
+        return {
+          id: newId("msg"),
+          from: m.from === "user" ? "user" : "noa",
+          text: text(m.text, 40_000),
+          at: finite(m.at, 0, 8.64e15, "Fecha"),
+          ...(m.plan !== undefined && { plan: parsePlan(m.plan, thread) }),
+        };
+      }),
+      draft: text(t.draft, 4000),
+      selection: [...new Set([...selection, ...points.map((x) => x.assetId)])].slice(0, MAX_REFS),
+      points,
+      engine: isEngineId(t.engine) ? (t.engine as EngineId) : "auto",
+      direction: { roles, keep: text(direction.keep, 4000), copy: text(direction.copy, 4000), output: parseOutput(direction.output) },
+    };
+  });
+  if (!threads.length) return fail("El proyecto no tiene hilos.");
+
+  const active = typeof raw.activeThreadId === "string" ? threadId(raw.activeThreadId) : "";
+  return {
+    id: projectId,
+    name: `${text(raw.name, 70).trim() || "Proyecto"} (copia)`,
+    client: text(raw.client, 100),
+    zone: "general",
+    pinned: false,
+    createdAt: now,
+    updatedAt: now,
+    brand: parseBrand(raw.brand),
+    assets,
+    threads,
+    activeThreadId: threads.some((t) => t.id === active) ? active : threads[0].id,
+    ...(pages.length && { pages, activePageId: typeof raw.activePageId === "string" ? pageId(raw.activePageId) : pages[0].id }),
+  };
+}

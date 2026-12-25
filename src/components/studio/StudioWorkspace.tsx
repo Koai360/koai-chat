@@ -1,38 +1,71 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, BarChart3, ChevronDown, Download, Images, MessagesSquare, Palette, Pencil, User } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { toast } from "sonner";
 import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
 import { IconButton } from "@/components/ui/IconButton";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import {
   MAX_POINTS,
   MAX_REFS,
+  activePage,
   activeThread,
   addPoint,
   buildPlan,
   fileSlug,
+  isRetired,
   newId,
   newThread,
   nextSlot,
+  pageAssets,
+  pageOf,
+  pagesOf,
   projectToJson,
   removeAsset,
   removeReference,
   toggleSelection,
   updateThread,
   type ChargeEvent,
+  type RetiredPieces,
   type StudioAsset,
   type StudioMessage,
+  type StudioNote,
   type StudioPlan,
   type StudioProject,
   type StudioThread,
 } from "@/lib/noa44StudioTypes";
 import { ArtDirectionPanel } from "./ArtDirectionPanel";
+import {
+  addNote,
+  addPage,
+  addVersion,
+  alignRow,
+  arrangeGrid,
+  duplicatePieces,
+  editNote,
+  editPiece,
+  moveBy,
+  pieceSrc,
+  placeBoxes,
+  referencesFor,
+  removePage,
+  renamePage,
+  shiftLayer,
+  stackPieces,
+} from "./board";
+import { EMPTY_HISTORY, applyStep, boardStep, forgetPieces, pushStep, redoStep, undoStep, type BoardStep } from "./boardHistory";
+import { ActionBar, HistoryBar, LayersPopover, TopBar, type CanvasTool, type PieceAction } from "./CanvasBars";
 import { ConsumptionPanel } from "./ConsumptionPanel";
+import { ImageToolDialog, type ImageTask } from "./ImageToolDialog";
+import { NoteDialog, PieceSheet } from "./PieceDialogs";
+import { montagePng, piecePng, turnPiece } from "./pixels";
 import { BrandDialog, ImagesDialog, PointDialog, TextFieldDialog, ThreadsDialog } from "./ProjectDialogs";
 import { StudioCanvas } from "./StudioCanvas";
 import { StudioChat } from "./StudioChat";
 import { StudioChatSplit } from "./StudioChatSplit";
-import { IMAGE_ACCEPT, downloadText, readImageFile } from "./studioFiles";
+import { shortcutBlocked } from "./shortcuts";
+import { IMAGE_ACCEPT, downloadFile, downloadText, readImageFile } from "./studioFiles";
+import type { SaveOutcome } from "./studioStore";
 import { useBackLayer } from "./useBackLayer";
 
 const inFlight = new Set<string>();
@@ -49,7 +82,20 @@ export interface PlanInput {
 
 export type SubmitPlan = (plan: StudioPlan, inputs: PlanInput[]) => Promise<string | void>;
 
-type Panel = "images" | "threads" | "client" | "rename" | "brand" | "consumption" | "direction" | { point: number } | null;
+type Panel =
+  | "images"
+  | "threads"
+  | "client"
+  | "rename"
+  | "brand"
+  | "consumption"
+  | "direction"
+  | "page"
+  | { point: number }
+  | { newNote: StudioNote["kind"]; at: { x: number; y: number } }
+  /** Sobre una pieza: se cierra solo si la pieza desaparece. */
+  | { piece: string; task: ImageTask | "sheet" | "name" | "note" }
+  | null;
 
 export type ProjectUpdater = (change: (p: StudioProject) => StudioProject, options?: { touch?: boolean }) => void;
 
@@ -58,6 +104,7 @@ export function StudioWorkspace({
   project,
   projects,
   ledger,
+  retired,
   update,
   onImportEvents,
   onSubmitPlan,
@@ -69,22 +116,46 @@ export function StudioWorkspace({
   project: StudioProject;
   projects: StudioProject[];
   ledger: ChargeEvent[];
+  /** Piezas que salieron de la galería general: deshacer no las devuelve. */
+  retired: RetiredPieces;
   update: ProjectUpdater;
   onImportEvents: (text: string, bytes: number) => Promise<ChargeEvent[]>;
   onSubmitPlan?: SubmitPlan;
   /** Guardado inmediato; ausente si no hay almacenamiento persistente. */
-  saveNow?: () => Promise<"saved" | "conflict" | "failed">;
+  saveNow?: () => Promise<SaveOutcome>;
   onSettle: (requestId: string, change: (t: StudioThread) => StudioThread) => void;
   /** Aviso de almacenamiento (sin persistencia, privado…). */
   notice: string | null;
   onClose: () => void;
 }) {
   const [panel, setPanel] = useState<Panel>(null);
-  const [markMode, setMarkMode] = useState(false);
+  const [tool, setTool] = useState<CanvasTool>("select");
+  const [multi, setMulti] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [history, setHistory] = useState(EMPTY_HISTORY);
+  const [working, setWorking] = useState(false);
+  const prompt = useRef<HTMLTextAreaElement>(null);
+  const wide = useMediaQuery("(min-width: 768px)");
   const sending = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const close = useBackLayer(onClose);
   const thread = activeThread(project);
+  const page = activePage(project);
+  const layers = useMemo(() => pageAssets(project, page.id), [project, page.id]);
+  const shown = useMemo(() => layers.filter((a) => !a.hidden), [layers]);
+  /** Lo elegido en el tablero, que no es lo mismo que las referencias del hilo. */
+  const [picks, setPicks] = useState({ thread: thread.id, page: page.id, ids: thread.selection });
+  if (picks.thread !== thread.id || picks.page !== page.id)
+    setPicks({ thread: thread.id, page: page.id, ids: picks.thread !== thread.id ? thread.selection : [] });
+  const picked = picks.ids.filter((id) => shown.some((a) => a.id === id));
+  const setPicked = (ids: string[]) => setPicks((now) => ({ ...now, ids }));
+  // Una pieza retirada en la Galería sale también de deshacer y rehacer.
+  const [purged, setPurged] = useState(retired);
+  if (purged !== retired) {
+    setPurged(retired);
+    if (project.zone !== "private") setHistory((h) => forgetPieces(h, (a) => isRetired(retired, a)));
+  }
+  const markMode = tool === "mark";
   const plan = buildPlan(project, thread);
   const busy = Boolean(thread.pending);
   /** En vuelo desde ESTE montaje o desde uno anterior de la misma sesión. */
@@ -94,41 +165,232 @@ export function StudioWorkspace({
     update((p) => updateThread(p, threadId, change), { touch });
 
   /** Sobre lo vigente: si la pieza se retiró a mitad del gesto, no vuelve como referencia. */
-  const editPiece = (assetId: string, change: (t: StudioThread) => StudioThread, touch = false) =>
-    update((p) => (p.assets.some((a) => a.id === assetId) ? updateThread(p, thread.id, change) : p), { touch });
+  const editReference = (assetId: string, change: (t: StudioThread) => StudioThread) =>
+    update((p) => (p.assets.some((a) => a.id === assetId) ? updateThread(p, thread.id, change) : p), { touch: false });
+
+  /** Cambia el tablero dejando un paso para deshacer. */
+  const track = (change: (p: StudioProject) => StudioProject) => {
+    const steps: (BoardStep | null)[] = [];
+    update((p) => {
+      const next = change(p);
+      steps.push(boardStep(p, next));
+      return next;
+    });
+    const step = steps.at(-1);
+    if (step) setHistory((h) => pushStep(h, step));
+  };
+  /** Añade piezas y las deja elegidas. */
+  const trackAdd = (change: (p: StudioProject) => { project: StudioProject; ids: string[] } | null) => {
+    let ids: string[] = [];
+    track((p) => {
+      const added = change(p);
+      if (!added) return p;
+      ids = added.ids;
+      return added.project;
+    });
+    if (ids.length) choose(ids);
+  };
+  const undo = () => {
+    const step = history.undo.at(-1);
+    if (!step) return;
+    update((p) => applyStep(p, step, "before"));
+    setHistory(undoStep);
+  };
+  const redo = () => {
+    const step = history.redo.at(-1);
+    if (!step) return;
+    update((p) => applyStep(p, step, "after"));
+    setHistory(redoStep);
+  };
+
+  /** Elige piezas; las imágenes elegidas pasan a ser las referencias de esta página. */
+  const choose = (ids: string[]) => {
+    setPicked(ids);
+    if (referencesFor(project, thread, ids).full) toast.warning(`Máximo ${MAX_REFS} referencias: las demás solo quedan elegidas.`);
+    update((p) => updateThread(p, thread.id, (t) => ({ ...t, selection: referencesFor(p, t, ids).selection })), { touch: false });
+  };
+  const tap = (assetId: string | null, additive: boolean) => {
+    if (!assetId) {
+      if (!additive) choose([]);
+      return;
+    }
+    const drop = additive ? picked.includes(assetId) : picked.length === 1 && picked[0] === assetId;
+    if (drop && thread.points.some((p) => p.assetId === assetId)) toast.info("Tiene puntos: quita la referencia desde el chat.");
+    if (additive) choose(drop ? picked.filter((id) => id !== assetId) : [...picked, assetId]);
+    else choose(drop ? [] : [assetId]);
+  };
+  const removePieces = (ids: string[]) => {
+    if (!ids.length) return;
+    track((p) => ids.reduce(removeAsset, p));
+    toast(ids.length === 1 ? "Pieza quitada. Puedes deshacerlo." : `${ids.length} piezas quitadas. Puedes deshacerlo.`);
+  };
+  const duplicate = () => trackAdd((p) => duplicatePieces(p, picked));
+
+  const openChat = () => {
+    setCollapsed(false);
+    if (markMode && !wide) setTool("select");
+  };
+  /** Tras el cierre del diálogo o menú, que devuelve el foco a su botón. */
+  const focusPrompt = () => {
+    openChat();
+    setTimeout(() => {
+      const el = prompt.current;
+      el?.focus();
+      el?.setSelectionRange(el.value.length, el.value.length);
+    }, 80);
+  };
+  /** Deja una instrucción escrita en el chat, sin pisar el borrador ni enviar nada. */
+  const ask = (assetId: string, instruction: (tag: string) => string) => {
+    setPanel(null);
+    const ready = thread.selection.includes(assetId) ? thread : toggleSelection(thread, assetId).thread;
+    if (!ready.selection.includes(assetId)) {
+      toast.warning(`Máximo ${MAX_REFS} referencias. Quita una para usar esta.`);
+      return;
+    }
+    editReference(assetId, (t) => {
+      const next = t.selection.includes(assetId) ? t : toggleSelection(t, assetId).thread;
+      const n = next.selection.indexOf(assetId) + 1;
+      if (!n) return t;
+      const line = instruction(`@Imagen ${n}`);
+      return { ...next, draft: t.draft.trim() ? `${t.draft.trimEnd()}\n${line}` : line };
+    });
+    focusPrompt();
+  };
+
+  /** Abre la página de una pieza, la muestra y la deja elegida. */
+  const locate = (piece: StudioAsset) => {
+    const pageId = pageOf(project, piece);
+    update(
+      (p) => ({ ...(piece.hidden ? editPiece(p, piece.id, { hidden: false }) : p), pages: pagesOf(p), activePageId: pageId }),
+      { touch: false },
+    );
+    setPicks({ thread: thread.id, page: pageId, ids: [piece.id] });
+  };
+
+  /** Trabajo local con píxeles: uno a la vez y con el motivo si falla. */
+  const work = async (run: () => Promise<void>) => {
+    setWorking(true);
+    try {
+      await run();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "No se pudo preparar la imagen.");
+    } finally {
+      setWorking(false);
+    }
+  };
+  const exportPng = (name: string, make: () => Promise<Blob>) => {
+    if (project.zone === "private") {
+      toast.info("Un proyecto privado no se exporta: quedaría sin cifrar en el dispositivo.");
+      return;
+    }
+    void work(async () => downloadFile(new File([await make()], `${fileSlug(name)}.png`, { type: "image/png" })));
+  };
+
+  const act = (action: PieceAction) => {
+    const chosen = shown.filter((a) => picked.includes(a.id));
+    const [first] = chosen;
+    if (!first) return;
+    const ids = chosen.map((a) => a.id);
+    switch (action) {
+      case "adjust":
+      case "scale":
+      case "cut":
+      case "crop":
+      case "sheet":
+      case "note":
+        return setPanel({ piece: first.id, task: action });
+      case "rename":
+        return setPanel({ piece: first.id, task: "name" });
+      case "remix":
+        return ask(first.id, (tag) => `Crea una variación de ${tag}: `);
+      case "vector":
+        return ask(first.id, (tag) => `Vectoriza ${tag} en SVG sin rediseñarla.`);
+      case "rotate":
+      case "flip":
+        return void work(async () => {
+          const image = await turnPiece(first, action);
+          trackAdd((p) => {
+            const added = addVersion(p, first.id, action === "rotate" ? "Giro de 90°" : "Volteada", image);
+            return added && { project: added.project, ids: [added.id] };
+          });
+        });
+      case "front":
+      case "back":
+        return track((p) => stackPieces(p, ids, action));
+      case "hide":
+        return track((p) => editPiece(p, first.id, { hidden: true }));
+      case "download":
+        return exportPng(first.name, () => piecePng(first));
+      case "export":
+        return exportPng(`${project.name} seleccion`, () => montagePng(chosen));
+      case "reference":
+        // Lo elegido ya entra como referencia; aquí se confirma y se pasa a escribir.
+        choose(ids);
+        return focusPrompt();
+      case "align":
+        return track((p) => alignRow(p, ids));
+      case "arrange":
+        return track((p) => arrangeGrid(p, ids));
+      case "duplicate":
+        return duplicate();
+      case "remove":
+        return removePieces(ids);
+    }
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-      const el = e.target as HTMLElement;
-      if (el.closest("input, textarea, select, [contenteditable], [role=dialog]:not([data-studio-workspace])")) return;
-      if (e.key.toLowerCase() === "m") setMarkMode((v) => !v);
+      if (shortcutBlocked(e)) return;
+      const key = e.key.toLowerCase();
+      if (e.ctrlKey || e.metaKey) {
+        if (key === "z") (e.shiftKey ? redo : undo)();
+        else if (key === "y") redo();
+        else if (key === "d" && picked.length) duplicate();
+        else if (key === "a") choose(shown.map((a) => a.id));
+        else return;
+      } else if (key === "m") setTool(markMode ? "select" : "mark");
+      else if (key === "v") setTool("select");
+      else if (key === "h") setTool("hand");
+      else if (!picked.length) return;
+      else if (key === "delete" || key === "backspace") removePieces(picked);
+      else if (key.startsWith("arrow")) {
+        const by = e.shiftKey ? 32 : 8;
+        const [dx, dy] = key === "arrowleft" ? [-by, 0] : key === "arrowright" ? [by, 0] : key === "arrowup" ? [0, -by] : [0, by];
+        track((p) => moveBy(p, picked, dx, dy));
+      } else return;
+      e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  });
 
+  /** Desde «Imágenes»: solo cambia la referencia, esté en la página que esté. */
   const toggle = (assetId: string) => {
-    if (toggleSelection(thread, assetId).reason === "full") toast.warning(`Máximo ${MAX_REFS} referencias.`);
-    else if (toggleSelection(thread, assetId).reason === "has-points")
-      toast.info("Tiene puntos: quita la referencia desde el chat.");
-    editPiece(assetId, (t) => toggleSelection(t, assetId).thread);
+    const result = toggleSelection(thread, assetId);
+    if (result.reason === "full") toast.warning(`Máximo ${MAX_REFS} referencias.`);
+    else if (result.reason === "has-points") toast.info("Tiene puntos: quita la referencia desde el chat.");
+    else setPicked(result.thread.selection);
+    editReference(assetId, (t) => toggleSelection(t, assetId).thread);
   };
 
   const mark = (assetId: string, x: number, y: number) => {
+    if (project.assets.some((a) => a.id === assetId && a.note)) {
+      toast.info("Las notas no se marcan: elige una imagen.");
+      return;
+    }
     const result = addPoint(thread, assetId, x, y);
     if (!result.point) {
       toast.warning(result.reason === "points-full" ? `Máximo ${MAX_POINTS} puntos.` : `Máximo ${MAX_REFS} referencias.`);
       return;
     }
     // Sobre el hilo vigente: una respuesta que llegue a la vez no se pierde.
-    editPiece(assetId, (t) => addPoint(t, assetId, x, y).thread, true);
+    track((p) => (p.assets.some((a) => a.id === assetId) ? updateThread(p, thread.id, (t) => addPoint(t, assetId, x, y).thread) : p));
   };
 
-  const addImages = async (files: FileList | null) => {
-    if (!files?.length) return;
+  const addImages = async (files: readonly File[]) => {
+    if (!files.length) return;
     const added: Omit<StudioAsset, "x" | "y">[] = [];
-    for (const file of Array.from(files)) {
+    for (const file of files) {
       try {
         added.push({ id: newId("a"), ...(await readImageFile(file)) });
       } catch (err) {
@@ -136,9 +398,10 @@ export function StudioWorkspace({
       }
     }
     if (!added.length) return;
-    update((p) => {
+    track((p) => {
+      const pageId = activePage(p).id;
       const assets = [...p.assets];
-      for (const a of added) assets.push({ ...a, ...nextSlot(assets) });
+      for (const a of added) assets.push({ ...a, page: pageId, ...nextSlot(pageAssets({ ...p, assets }, pageId)) });
       return { ...p, assets };
     });
   };
@@ -203,9 +466,12 @@ export function StudioWorkspace({
     }
   };
 
-  const point = typeof panel === "object" && panel ? thread.points.find((p) => p.n === panel.point) : undefined;
+  const target = typeof panel === "object" ? panel : null;
+  const point = target && "point" in target ? thread.points.find((p) => p.n === target.point) : undefined;
+  const piece = target && "piece" in target ? project.assets.find((a) => a.id === target.piece) : undefined;
+  const task = target && "piece" in target ? target.task : null;
   // Se retiró su imagen: si no, el próximo punto con ese número lo abriría solo.
-  if (typeof panel === "object" && panel && !point) setPanel(null);
+  if (target && (("point" in target && !point) || ("piece" in target && !piece))) setPanel(null);
   /** Si una pieza se retira con un panel abierto, este se rehace: su copia tenía los @Imagen viejos. */
   const refs = thread.selection.join(" ");
   const closePanel = () => setPanel(null);
@@ -228,7 +494,9 @@ export function StudioWorkspace({
           }}
           onEscapeKeyDown={(e) => {
             e.preventDefault();
-            setMarkMode(false);
+            if (tool !== "select") setTool("select");
+            else if (multi) setMulti(false);
+            else setPicked([]);
           }}
           className="fixed inset-x-0 top-0 z-40 flex flex-col bg-[var(--color-bg)] text-white outline-none"
           style={{ height: "var(--vvh, 100dvh)", transform: "translateY(var(--vv-shift, 0px))" }}
@@ -290,28 +558,76 @@ export function StudioWorkspace({
 
       <StudioChatSplit
         markMode={markMode}
+        collapsed={collapsed}
+        onCollapsed={setCollapsed}
         canvas={
           <StudioCanvas
-            assets={project.assets}
+            key={page.id}
+            assets={shown}
+            empty={!layers.length}
+            picked={picked}
             selection={thread.selection}
             points={thread.points}
-            markMode={markMode}
-            onToggle={toggle}
+            tool={tool}
+            multi={multi}
+            top={(compact) => (
+              <TopBar
+                compact={compact}
+                chatOpen={!collapsed && !(markMode && !wide)}
+                onToggleChat={() => (collapsed || (markMode && !wide) ? openChat() : setCollapsed(true))}
+                pages={pagesOf(project)}
+                activeId={page.id}
+                counts={new Map(pagesOf(project).map((x) => [x.id, pageAssets(project, x.id).length]))}
+                onPage={(id) => update((p) => ({ ...p, pages: pagesOf(p), activePageId: id }), { touch: false })}
+                onNewPage={() => track(addPage)}
+                onRenamePage={() => setPanel("page")}
+                onRemovePage={() => track((p) => removePage(p, page.id))}
+                canArrange={shown.length > 1}
+                onArrange={() => track((p) => arrangeGrid(p, shown.map((a) => a.id)))}
+                layers={
+                  <LayersPopover
+                    layers={layers}
+                    picked={picked}
+                    onPick={(id) => tap(id, multi)}
+                    onToggleHidden={(id) => track((p) => editPiece(p, id, { hidden: !p.assets.find((a) => a.id === id)?.hidden }))}
+                    onShift={(id, by) => track((p) => shiftLayer(p, id, by))}
+                  />
+                }
+              />
+            )}
+            history={<HistoryBar canUndo={history.undo.length > 0} canRedo={history.redo.length > 0} onUndo={undo} onRedo={redo} />}
+            action={(compact) => (
+              <ActionBar picked={shown.filter((a) => picked.includes(a.id))} compact={compact} busy={working} onAction={act} />
+            )}
+            onTool={setTool}
+            onMulti={() => setMulti((v) => !v)}
+            onTap={tap}
+            onPick={(ids, additive) => choose(additive ? [...new Set([...picked, ...ids])] : ids)}
             // Una pieza retirada entre los dos toques no vuelve como referencia.
-            onRestoreSelection={(selection) =>
+            onRestore={(picks) => {
+              setPicked(picks.picked);
               update(
                 (p) =>
                   updateThread(p, thread.id, (t) => ({
                     ...t,
-                    selection: selection.filter((id) => p.assets.some((a) => a.id === id)),
+                    selection: picks.selection.filter((id) => p.assets.some((a) => a.id === id)),
                   })),
                 { touch: false },
-              )
-            }
+              );
+            }}
             onAddPoint={mark}
             onEditPoint={(n) => setPanel({ point: n })}
-            onToggleMarkMode={() => setMarkMode((v) => !v)}
+            onMove={(ids, dx, dy) => {
+              track((p) => moveBy(p, ids, dx, dy));
+              if (!ids.every((id) => picked.includes(id))) choose(ids);
+            }}
+            onResize={(id, box) => track((p) => placeBoxes(p, new Map([[id, box]])))}
+            onOpenSheet={(id) => setPanel({ piece: id, task: "sheet" })}
+            onNote={(kind, at) => setPanel({ newNote: kind, at })}
+            onEditNote={(id) => setPanel({ piece: id, task: "note" })}
             onAddImages={pickFiles}
+            onDropFiles={(files) => void addImages(Array.from(files))}
+            onChat={focusPrompt}
           />
         }
         chat={
@@ -324,10 +640,11 @@ export function StudioWorkspace({
             onDismissPending={() => editThread((t) => ({ ...t, pending: undefined }))}
             onDraft={(draft) => editThread((t) => ({ ...t, draft }))}
             onSend={() => void send()}
-            onRemoveRef={(id) => editThread((t) => removeReference(t, id))}
+            onRemoveRef={(id) => track((p) => updateThread(p, thread.id, (t) => removeReference(t, id)))}
             onEditPoint={(n) => setPanel({ point: n })}
             onEngine={(engine) => editThread((t) => ({ ...t, engine }))}
             onDirection={() => setPanel("direction")}
+            prompt={prompt}
           />
         }
       />
@@ -339,7 +656,7 @@ export function StudioWorkspace({
         multiple
         hidden
         onChange={(e) => {
-          void addImages(e.target.files);
+          void addImages(Array.from(e.target.files ?? []));
           e.target.value = "";
         }}
       />
@@ -349,7 +666,7 @@ export function StudioWorkspace({
           project={project}
           selection={thread.selection}
           onToggle={toggle}
-          onRemove={(id) => update((p) => removeAsset(p, id))}
+          onRemove={(id) => track((p) => removeAsset(p, id))}
           onAdd={pickFiles}
           onClose={closePanel}
         />
@@ -390,6 +707,83 @@ export function StudioWorkspace({
           onClose={closePanel}
         />
       )}
+      {panel === "page" && (
+        <TextFieldDialog
+          title="Renombrar página"
+          label="Nombre de la página"
+          initial={page.name}
+          maxLength={60}
+          required
+          onSave={(name) => track((p) => renamePage(p, page.id, name))}
+          onClose={closePanel}
+        />
+      )}
+      {target && "newNote" in target && (
+        <NoteDialog
+          kind={target.newNote}
+          onSave={(note) =>
+            trackAdd((p) => {
+              const added = addNote(p, note, target.at);
+              return { project: added.project, ids: [added.id] };
+            })
+          }
+          onClose={closePanel}
+        />
+      )}
+      {piece?.note && task === "note" && (
+        <NoteDialog
+          key={piece.id}
+          kind={piece.note.kind}
+          initial={piece.note}
+          onSave={(note) => track((p) => editNote(p, piece.id, note))}
+          onClose={closePanel}
+        />
+      )}
+      {piece && task === "name" && (
+        <TextFieldDialog
+          key={piece.id}
+          title="Renombrar pieza"
+          label="Nombre de la pieza"
+          initial={piece.name}
+          maxLength={80}
+          required
+          onSave={(name) => track((p) => editPiece(p, piece.id, { name }))}
+          onClose={closePanel}
+        />
+      )}
+      {piece && task === "sheet" && (
+        <PieceSheet
+          key={piece.id}
+          project={project}
+          asset={piece}
+          ledger={ledger}
+          onOpen={(id) => setPanel({ piece: id, task: "sheet" })}
+          onRename={() => setPanel({ piece: piece.id, task: "name" })}
+          onLocate={() => {
+            closePanel();
+            locate(piece);
+          }}
+          onRemix={() => ask(piece.id, (tag) => `Crea una variación de ${tag}: `)}
+          onClose={closePanel}
+        />
+      )}
+      {piece && (task === "adjust" || task === "scale" || task === "cut" || task === "crop") && (
+        <ImageToolDialog
+          key={`${piece.id} ${task}`}
+          asset={piece}
+          task={task}
+          onSave={(image, operation) => {
+            closePanel();
+            trackAdd((p) => {
+              const added = addVersion(p, piece.id, operation, image);
+              return added && { project: added.project, ids: [added.id] };
+            });
+            toast.success("Versión nueva junto a la original");
+          }}
+          onAsk={(instruction) => ask(piece.id, instruction)}
+          onClose={closePanel}
+        />
+      )}
       {panel === "brand" && (
         <BrandDialog brand={project.brand} onSave={(brand) => update((p) => ({ ...p, brand }))} onClose={closePanel} />
       )}
@@ -423,12 +817,14 @@ export function StudioWorkspace({
         <PointDialog
           key={`${point.id} ${refs}`}
           point={point}
-          src={project.assets.find((a) => a.id === point.assetId)?.src ?? ""}
+          src={pieceSrc(project.assets.find((a) => a.id === point.assetId)!)}
           onClose={closePanel}
           onSave={(note, tol) =>
-            editThread((t) => ({ ...t, points: t.points.map((p) => (p.id === point.id ? { ...p, note, tol } : p)) }), true)
+            track((p) =>
+              updateThread(p, thread.id, (t) => ({ ...t, points: t.points.map((x) => (x.id === point.id ? { ...x, note, tol } : x)) })),
+            )
           }
-          onRemove={() => editThread((t) => ({ ...t, points: t.points.filter((p) => p.id !== point.id) }), true)}
+          onRemove={() => track((p) => updateThread(p, thread.id, (t) => ({ ...t, points: t.points.filter((x) => x.id !== point.id) })))}
         />
       )}
         </Dialog.Content>

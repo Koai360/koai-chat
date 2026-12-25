@@ -5,6 +5,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import { InlineConfirm, InlineRename } from "@/components/ui/InlineConfirm";
 import { cn } from "@/lib/cn";
 import type { BrandIdentity, StudioPoint, StudioProject, StudioThread } from "@/lib/noa44StudioTypes";
+import { pieceSrc } from "./board";
 import { FIELD, LABEL } from "./fieldStyles";
 import { StudioDialog } from "./StudioDialog";
 
@@ -222,13 +223,15 @@ export function ImagesDialog({
               <button
                 type="button"
                 onClick={() => onToggle(a.id)}
+                // Las notas no viajan como referencia.
+                disabled={Boolean(a.note)}
                 aria-pressed={order >= 0}
                 className={cn(
                   "block aspect-square w-full overflow-hidden rounded-[10px] border-2 bg-[var(--color-bg)]",
                   order >= 0 ? "border-[var(--color-noa)]" : "border-transparent",
                 )}
               >
-                <img src={a.src} alt={a.name} loading="lazy" className="size-full object-contain" />
+                <img src={pieceSrc(a)} alt={a.name} loading="lazy" className="size-full object-contain" />
               </button>
               {order >= 0 && (
                 <span className="pointer-events-none absolute left-1 top-1 rounded-md bg-[var(--color-noa)] px-1.5 text-[11px] font-semibold text-black">

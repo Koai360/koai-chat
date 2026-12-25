@@ -76,6 +76,36 @@ export interface StudioAsset {
   sourceId?: string;
   /** Retiradas anteriores a la última vez que se comprobó que estaba en la galería general. */
   cleared?: string[];
+  /**
+   * Id en la galería de la imagen de la que salió esta copia (recorte, ajuste…). Sus píxeles son
+   * los de aquella: si se retira de la galería, la copia se va con ella.
+   */
+  derivedFrom?: string;
+  /** Página del tablero. Sin ella, o si ya no existe, está en la primera. */
+  page?: string;
+  /** Tamaño en el tablero si se cambió a mano; van juntos. */
+  w?: number;
+  h?: number;
+  /** Oculta en el tablero (Capas). */
+  hidden?: boolean;
+  /** Texto o nota del tablero: se dibuja, no tiene `src` y nunca viaja como referencia. */
+  note?: StudioNote;
+  /** Primera versión de la familia, y número de esta dentro de ella. */
+  root?: string;
+  version?: number;
+  /** Qué se hizo para obtener esta versión. */
+  operation?: string;
+}
+
+export interface StudioNote {
+  kind: "note" | "text";
+  text: string;
+  color: string;
+}
+
+export interface StudioPage {
+  id: string;
+  name: string;
 }
 
 export interface StudioPoint {
@@ -144,9 +174,13 @@ export interface StudioProject {
   createdAt: number;
   updatedAt: number;
   brand: BrandIdentity;
+  /** Piezas de TODAS las páginas, de la capa del fondo a la del frente. */
   assets: StudioAsset[];
   threads: StudioThread[];
   activeThreadId: string;
+  /** Ausentes en los proyectos de una sola página. */
+  pages?: StudioPage[];
+  activePageId?: string;
 }
 
 export interface InitialAsset {
@@ -213,8 +247,9 @@ export const updateThread = (
 const BOARD_GAP = 40;
 export const BOARD_CARD = 320;
 
-/** Tamaño con el que una pieza se dibuja en el tablero (lado mayor = BOARD_CARD). */
-export function boardSize(a: Pick<StudioAsset, "width" | "height">): { w: number; h: number } {
+/** Tamaño con el que una pieza se dibuja en el tablero (sin cambios a mano, lado mayor = BOARD_CARD). */
+export function boardSize(a: Pick<StudioAsset, "width" | "height" | "w" | "h">): { w: number; h: number } {
+  if (a.w && a.h) return { w: a.w, h: a.h };
   const w = a.width > 0 ? a.width : 1;
   const h = a.height > 0 ? a.height : 1;
   const scale = BOARD_CARD / Math.max(w, h);
@@ -224,13 +259,35 @@ export function boardSize(a: Pick<StudioAsset, "width" | "height">): { w: number
 /** Celda libre siguiente en una cuadrícula de 3 columnas. */
 export function nextSlot(assets: readonly StudioAsset[]): { x: number; y: number } {
   const step = BOARD_CARD + BOARD_GAP;
-  const used = new Set(assets.map((a) => `${Math.round(a.x / step)}:${Math.round(a.y / step)}`));
+  const taken = assets.map((a) => ({ ...boardSize(a), x: a.x, y: a.y }));
   for (let i = 0; ; i++) {
-    const col = i % 3;
-    const row = Math.floor(i / 3);
-    if (!used.has(`${col}:${row}`)) return { x: col * step, y: row * step };
+    const x = (i % 3) * step;
+    const y = Math.floor(i / 3) * step;
+    if (!taken.some((b) => b.x < x + BOARD_CARD && b.x + b.w > x && b.y < y + BOARD_CARD && b.y + b.h > y)) return { x, y };
   }
 }
+
+const FIRST_PAGE: StudioPage = { id: "pag-1", name: "Página 1" };
+
+/** Siempre hay al menos una: los proyectos anteriores a las páginas tienen la primera implícita. */
+export const pagesOf = (p: Pick<StudioProject, "pages">): StudioPage[] => (p.pages?.length ? p.pages : [FIRST_PAGE]);
+
+export const activePage = (p: Pick<StudioProject, "pages" | "activePageId">): StudioPage => {
+  const pages = pagesOf(p);
+  return pages.find((x) => x.id === p.activePageId) ?? pages[0];
+};
+
+/** Página en la que está una pieza. */
+export const pageOf = (p: Pick<StudioProject, "pages">, a: Pick<StudioAsset, "page">): string => {
+  const pages = pagesOf(p);
+  return (pages.find((x) => x.id === a.page) ?? pages[0]).id;
+};
+
+export const pageAssets = (p: StudioProject, pageId: string): StudioAsset[] =>
+  p.assets.filter((a) => pageOf(p, a) === pageId);
+
+/** Portada: la imagen más al frente (una nota no lo es). */
+export const coverOf = (p: Pick<StudioProject, "assets">): StudioAsset | undefined => p.assets.filter((a) => !a.note).at(-1);
 
 /* ------------------------------------------------------------ referencias */
 
@@ -322,8 +379,13 @@ export function removeAsset(p: StudioProject, assetId: string): StudioProject {
  */
 export type RetiredPieces = ReadonlyMap<string, readonly string[]>;
 
-const isRetired = (retired: RetiredPieces, a: StudioAsset): boolean =>
-  a.sourceId !== undefined && (retired.get(a.sourceId) ?? []).some((token) => !a.cleared?.includes(token));
+/** Imagen de la galería de la que salen los píxeles de la pieza. */
+export const galleryOrigin = (a: Pick<StudioAsset, "sourceId" | "derivedFrom">): string | undefined => a.sourceId ?? a.derivedFrom;
+
+export const isRetired = (retired: RetiredPieces, a: StudioAsset): boolean => {
+  const origin = galleryOrigin(a);
+  return origin !== undefined && (retired.get(origin) ?? []).some((token) => !a.cleared?.includes(token));
+};
 
 /** Al quitar referencias cambian los números: lo aún sin enviar sigue nombrando a las mismas imágenes. */
 function renumberMentions(t: StudioThread, before: string[], gone: ReadonlySet<string>): StudioThread {

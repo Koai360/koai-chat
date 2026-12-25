@@ -1,6 +1,4 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { MessageSquare } from "lucide-react";
-import { Button } from "@/components/ui/Button";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/cn";
 
@@ -12,22 +10,33 @@ const clamp = (n: number) => Math.min(MAX, Math.max(MIN, n));
 
 /**
  * Conversación y lienzo con tirador. Escritorio: lado a lado. Móvil: lienzo arriba,
- * conversación abajo; se puede dejar solo el lienzo. `hideChat` (modo Marcar en móvil)
+ * conversación abajo; se puede dejar solo el lienzo (`collapsed`). El modo Marcar en móvil
  * aparta la conversación sin perder el tamaño elegido.
  */
-export function StudioChatSplit({ chat, canvas, markMode }: { chat: ReactNode; canvas: ReactNode; markMode: boolean }) {
+export function StudioChatSplit({
+  chat,
+  canvas,
+  markMode,
+  collapsed,
+  onCollapsed,
+}: {
+  chat: ReactNode;
+  canvas: ReactNode;
+  markMode: boolean;
+  collapsed: boolean;
+  onCollapsed: (collapsed: boolean) => void;
+}) {
   const wide = useMediaQuery("(min-width: 768px)");
   const box = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
   const [ratio, setRatio] = useState({ wide: 0.34, narrow: 0.45 });
-  const [collapsed, setCollapsed] = useState(false);
   const key = wide ? "wide" : "narrow";
   const hidden = collapsed || (markMode && !wide);
 
   const resize = (value: number) => {
-    if (value < COLLAPSE_AT) setCollapsed(true);
+    if (value < COLLAPSE_AT) onCollapsed(true);
     else {
-      setCollapsed(false);
+      onCollapsed(false);
       setRatio((r) => ({ ...r, [key]: clamp(value) }));
     }
   };
@@ -50,17 +59,6 @@ export function StudioChatSplit({ chat, canvas, markMode }: { chat: ReactNode; c
     <div ref={box} className="relative flex min-h-0 flex-1 flex-col md:flex-row">
       <div className="relative order-1 min-h-0 min-w-0 flex-1 md:order-3">
         {canvas}
-        {collapsed && !markMode && (
-          <Button
-            type="button"
-            size="sm"
-            className="absolute right-2 top-2"
-            leadingIcon={<MessageSquare className="size-4" />}
-            onClick={() => setCollapsed(false)}
-          >
-            Chat
-          </Button>
-        )}
       </div>
       <div
         role="separator"

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { ArrowUp, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
@@ -11,7 +11,7 @@ import {
   type StudioProject,
   type StudioThread,
 } from "@/lib/noa44StudioTypes";
-import { TEXTAREA } from "./fieldStyles";
+import { pieceSrc } from "./board";
 import { StudioEnginePicker } from "./StudioEnginePicker";
 
 /** Conversación del hilo y compositor con las referencias `@Imagen N`. */
@@ -28,6 +28,7 @@ export function StudioChat({
   onEditPoint,
   onEngine,
   onDirection,
+  prompt,
 }: {
   project: StudioProject;
   thread: StudioThread;
@@ -43,6 +44,8 @@ export function StudioChat({
   onEditPoint: (n: number) => void;
   onEngine: (engine: EngineId) => void;
   onDirection: () => void;
+  /** El campo de instrucciones: las acciones del lienzo escriben ahí y le pasan el foco. */
+  prompt: RefObject<HTMLTextAreaElement | null>;
 }) {
   const end = useRef<HTMLDivElement>(null);
   const hasKeyboard = useMediaQuery("(pointer: fine)");
@@ -95,7 +98,7 @@ export function StudioChat({
               const count = thread.points.filter((p) => p.assetId === id).length;
               return (
                 <li key={id} className="flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--color-noa)]/40 py-0.5 pl-0.5 pr-1">
-                  <img src={asset.src} alt="" className="size-7 rounded-md object-cover" />
+                  <img src={pieceSrc(asset)} alt="" className="size-7 rounded-md object-cover" />
                   <span className="text-[11px] text-white/85">
                     @Imagen {i + 1}
                     {count > 0 && ` · ${count} pt`}
@@ -145,43 +148,47 @@ export function StudioChat({
         )}
 
         </div>
-        <textarea
-          value={thread.draft}
-          onChange={(e) => onDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && hasKeyboard && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              onSend();
-            }
-          }}
-          rows={2}
-          maxLength={4000}
-          placeholder="Describe qué crear o cambiar. Ej. Usa el color de @Imagen 2"
-          aria-label="Instrucciones para la imagen"
-          className={`${TEXTAREA} shrink-0`}
-        />
-        {/* Con muy poco alto (teclado abierto) enviar queda pegado abajo. */}
-        <div className="sticky bottom-0 flex shrink-0 items-center gap-2 bg-[var(--color-bg-elevated)]">
-          <StudioEnginePicker value={thread.engine} resolved={plan.engine} onChange={onEngine} />
-          <Button
-            type="button"
-            size="sm"
-            leadingIcon={<SlidersHorizontal className="size-3.5" />}
-            onClick={onDirection}
-            aria-label="Dirección de arte"
-            className="shrink-0"
-          >
-            Dirección
-          </Button>
-          <IconButton
-            type="button"
-            variant="primary"
-            label="Preparar solicitud"
-            className="ml-auto shrink-0"
-            disabled={busy || (!thread.draft.trim() && !thread.points.some((p) => p.note.trim()))}
-            icon={<ArrowUp className="size-5" />}
-            onClick={onSend}
+        {/* El contorno se anima al escribir; con «reducir movimiento» queda quieto. */}
+        <div className="magic-border shrink-0 rounded-[18px] p-2" data-writing={thread.draft.trim() ? "" : undefined}>
+          <textarea
+            ref={prompt}
+            value={thread.draft}
+            onChange={(e) => onDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && hasKeyboard && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                onSend();
+              }
+            }}
+            rows={2}
+            maxLength={4000}
+            placeholder="Describe qué crear o cambiar. Ej. Usa el color de @Imagen 2"
+            aria-label="Instrucciones para la imagen"
+            className="block w-full resize-none bg-transparent px-1.5 py-1 text-base text-white outline-none placeholder:text-white/40 md:text-sm"
           />
+          {/* Con muy poco alto (teclado abierto) enviar queda pegado abajo. */}
+          <div className="sticky bottom-0 flex items-center gap-2 pt-1">
+            <StudioEnginePicker value={thread.engine} resolved={plan.engine} onChange={onEngine} />
+            <Button
+              type="button"
+              size="sm"
+              leadingIcon={<SlidersHorizontal className="size-3.5" />}
+              onClick={onDirection}
+              aria-label="Dirección de arte"
+              className="shrink-0"
+            >
+              Dirección
+            </Button>
+            <IconButton
+              type="button"
+              variant="primary"
+              label="Preparar solicitud"
+              className="ml-auto shrink-0"
+              disabled={busy || (!thread.draft.trim() && !thread.points.some((p) => p.note.trim()))}
+              icon={<ArrowUp className="size-5" />}
+              onClick={onSend}
+            />
+          </div>
         </div>
       </div>
     </section>

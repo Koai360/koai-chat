@@ -64,6 +64,28 @@ export async function reconcileRetired(ownerKey: string, answered: RetiredPieces
 }
 
 /**
+ * Antes de abrir una copia JSON: de sus piezas de la galería, cuáles ya no están en la galería general
+ * (o se están retirando) y qué marcas conocía este navegador de las demás. En el mismo turno que
+ * `importPiece`, y `place` guarda antes de soltarlo. Falla si no se pudo comprobar.
+ */
+export function importCopy(
+  ownerKey: string,
+  sourceIds: string[],
+  place: (missing: ReadonlySet<string>, cleared: ReadonlyMap<string, string[]>) => Promise<unknown>,
+): Promise<void> {
+  return exclusive(ownerKey, async () => {
+    const wanted = new Set(sourceIds);
+    const doubts = (await reservedPieces(ownerKey)).filter((r) => wanted.has(r.id));
+    if (doubts.some((r) => !r.live)) await reconcile(ownerKey, new Map());
+    const cleared = new Map<string, string[]>();
+    for (const id of wanted) cleared.set(id, (await retiredTokens(ownerKey, id)).tokens);
+    const missing = await missingFromGeneral(ownerKey, wanted);
+    for (const r of doubts) if (r.live) missing.add(r.id);
+    await place(missing, cleared);
+  });
+}
+
+/**
  * Trae una pieza de la galería general al lienzo. Va en la misma cola que los traslados y borrados
  * de todas las pestañas, y `place` guarda antes de soltarla: quien la retira después ya ve el
  * proyecto. Devuelve `false` si se está retirando o ya no está en la galería general; falla si no se

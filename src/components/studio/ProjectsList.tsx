@@ -1,11 +1,13 @@
 import { useLayoutEffect, useRef, useState, type SyntheticEvent } from "react";
-import { ArrowLeft, BarChart3, Image as ImageIcon, Images, Plus, Search, Star } from "lucide-react";
+import { ArrowLeft, BarChart3, FileUp, Image as ImageIcon, Images, Plus, Search, Star, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { cn } from "@/lib/cn";
-import { filterProjects, type StudioProject } from "@/lib/noa44StudioTypes";
+import { coverOf, filterProjects, type StudioProject } from "@/lib/noa44StudioTypes";
 import { FIELD, LABEL } from "./fieldStyles";
+import { StudioDialog } from "./StudioDialog";
 
 /** Búsqueda y posición de la visita: se recuperan al volver (solo en memoria de la sesión). */
 const views = new Map<string, { query: string; scroll: number }>();
@@ -25,6 +27,8 @@ export function ProjectsList({
   onOpen,
   onTogglePin,
   onCreate,
+  onImport,
+  onDelete,
   onBack,
   onOpenGallery,
   onOpenConsumption,
@@ -36,6 +40,9 @@ export function ProjectsList({
   onOpen: (id: string) => void;
   onTogglePin: (id: string) => void;
   onCreate: (name: string, client: string) => void;
+  /** Abre una copia JSON como proyecto nuevo. Falla con el motivo. */
+  onImport: (file: File) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
   onBack: () => void;
   onOpenGallery: () => void;
   onOpenConsumption: () => void;
@@ -45,6 +52,11 @@ export function ProjectsList({
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [client, setClient] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  // Si otra pestaña lo borra o se retira con el modal abierto, se cierra solo.
+  const deleting = projects.find((p) => p.id === deletingId);
+  const fileInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const visible = filterProjects(projects, query);
 
@@ -61,11 +73,23 @@ export function ProjectsList({
     setClient("");
   };
 
+  const importFile = async (file: File | undefined) => {
+    if (!file) return;
+    setImporting(true);
+    try {
+      await onImport(file);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "No se pudo importar la copia.");
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <div
       ref={scroller}
       onScroll={(e) => keepView(viewKey, { scroll: e.currentTarget.scrollTop })}
-      className="h-full overflow-y-auto overscroll-contain"
+      className="h-full overflow-y-auto overscroll-contain bg-black"
     >
       <div className="mx-auto w-full max-w-[1180px] px-3 sm:px-6 py-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
         <div className="flex items-center gap-2">
@@ -104,6 +128,25 @@ export function ProjectsList({
           >
             Nuevo proyecto
           </Button>
+          <Button
+            type="button"
+            leadingIcon={<FileUp className="size-4" />}
+            loading={importing}
+            disabled={!ready}
+            onClick={() => fileInput.current?.click()}
+          >
+            Importar copia
+          </Button>
+          <input
+            ref={fileInput}
+            type="file"
+            accept="application/json,.json"
+            hidden
+            onChange={(e) => {
+              void importFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
         </div>
 
         {creating && (
@@ -141,11 +184,11 @@ export function ProjectsList({
         ) : (
           <ul className="mt-4 grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2 sm:gap-4">
             {visible.map((p) => {
-              const cover = p.assets.at(-1);
+              const cover = coverOf(p);
               return (
-                <li key={p.id} className="relative min-w-0">
+                <li key={p.id} className="group/card relative min-w-0">
                   <button type="button" data-project-tile={p.id} onClick={() => onOpen(p.id)} title={p.name} className="group block w-full text-left">
-                    <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-bg-elevated)] group-hover:border-[var(--color-border-strong)] group-focus-visible:border-[var(--color-noa)]">
+                    <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px] border border-[var(--color-border-hi)] bg-[#060607] transition-colors group-hover:border-[var(--color-border-strong)] group-focus-visible:border-[var(--color-noa)]">
                       {cover ? (
                         <img src={cover.src} alt="" loading="lazy" decoding="async" className="size-full object-contain" />
                       ) : (
@@ -164,9 +207,17 @@ export function ProjectsList({
                     onClick={() => onTogglePin(p.id)}
                     aria-pressed={p.pinned}
                     aria-label={`${p.pinned ? "Desfijar" : "Fijar arriba"} · ${p.name}`}
-                    className="absolute right-1 top-1 flex size-8 items-center justify-center rounded-full bg-black/55 backdrop-blur"
+                    className="absolute right-1 top-1 flex size-8 items-center justify-center rounded-full bg-black/55 backdrop-blur max-md:size-10"
                   >
                     <Star className={cn("size-4", p.pinned ? "fill-[var(--color-noa)] text-[var(--color-noa)]" : "text-white/70")} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeletingId(p.id)}
+                    aria-label={`Borrar proyecto · ${p.name}`}
+                    className="absolute left-1 top-1 flex size-8 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur transition-opacity hover:text-[var(--color-danger)] focus-visible:opacity-100 group-hover/card:opacity-100 max-md:size-10 pointer-fine:opacity-0"
+                  >
+                    <Trash2 className="size-4" />
                   </button>
                 </li>
               );
@@ -174,6 +225,68 @@ export function ProjectsList({
           </ul>
         )}
       </div>
+      {deleting && <DeleteDialog key={deleting.id} project={deleting} onDelete={onDelete} onClose={() => setDeletingId(null)} />}
     </div>
+  );
+}
+
+function DeleteDialog({
+  project,
+  onDelete,
+  onClose,
+}: {
+  project: StudioProject;
+  onDelete: (id: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const remove = async () => {
+    setBusy(true);
+    setError(false);
+    try {
+      await onDelete(project.id);
+      toast.success("Proyecto borrado");
+      onClose();
+    } catch (err) {
+      console.warn("[Studio] delete failed", err);
+      setError(true);
+      setBusy(false);
+    }
+  };
+  return (
+    <StudioDialog
+      title="Borrar proyecto"
+      onClose={onClose}
+      footer={
+        <>
+          <Button type="button" autoFocus onClick={onClose} disabled={busy}>
+            Cancelar
+          </Button>
+          <Button type="button" variant="danger" loading={busy} onClick={() => void remove()}>
+            Borrar para siempre
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-2 text-sm text-white/80">
+        <p>
+          Se borra <strong className="text-white">{project.name}</strong> de este navegador, con{" "}
+          {count(project.assets.length, "pieza", "piezas")} y {count(project.threads.length, "hilo", "hilos")}. No se puede deshacer.
+        </p>
+        <p className="text-white/55">Las imágenes de la Galería y el registro de consumo se conservan.</p>
+        {project.threads.some((t) => t.pending) && (
+          <p role="alert" className="text-[var(--color-warning)]">
+            Tiene un envío sin confirmar: revisa el consumo antes de borrarlo.
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="text-[var(--color-danger)]">
+            No se pudo borrar. El proyecto sigue aquí; inténtalo de nuevo.
+          </p>
+        )}
+      </div>
+    </StudioDialog>
   );
 }

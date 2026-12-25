@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EyeOff, Image as ImageIcon, Lock, Search } from "lucide-react";
 import { toast } from "sonner";
-import { deleteImage, hideImage, verifyPrivatePin } from "@/lib/api";
+import { ApiError, deleteImage, hideImage, verifyPrivatePin } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
@@ -15,12 +15,15 @@ import { confirmRemoval, currentOwner, type GalleryView } from "@/components/gal
 import { useGalleryImages } from "@/components/gallery/useGalleryImages";
 import type { ProjectLookup } from "@/components/gallery/AffectedProjects";
 import {
+  CannotReserveError,
+  claimPieces,
   cleanRetiredPieces,
   findAffectedProjects,
   markRetiredPieces,
-  reservePieces,
+  releasePieces,
   type AffectedProject,
 } from "@/components/studio/studioStore";
+import type { RetiredPieces } from "@/lib/noa44StudioTypes";
 import { reconcileRetired } from "@/components/studio/retiredSync";
 import type {
   GalleryFilter,
@@ -217,24 +220,20 @@ export function GalleryPage({
     changed?: boolean;
   } | null>(null);
   const [retry, setRetry] = useState(0);
-  const findProjects = useCallback(
-    (ids: string[]) =>
-      findAffectedProjects(ownerKey, ids).catch((err) => {
-        console.warn("[Gallery] studio lookup failed", err);
-        return null;
-      }),
-    [ownerKey],
-  );
   useEffect(() => {
     if (!leaving) return;
     let alive = true;
-    void findProjects(leaving.ids).then((projects) => {
+    const settle = (projects: AffectedProject[] | null) => {
       if (alive) setChecked({ action: leaving, projects });
+    };
+    findAffectedProjects(ownerKey, leaving.ids).then(settle, (err) => {
+      console.warn("[Gallery] studio lookup failed", err);
+      settle(null);
     });
     return () => {
       alive = false;
     };
-  }, [leaving, findProjects, retry]);
+  }, [leaving, ownerKey, retry]);
   const known = checked && checked.action === pending ? checked : null;
   // Al volver a general nada sale de los lienzos: no hay qué comprobar
   const lookup: ProjectLookup = !leaving ? [] : known ? (known.projects?.map((p) => p.name) ?? "unknown") : null;
@@ -260,9 +259,9 @@ export function GalleryPage({
   };
 
   /** Sin respuesta clara del servidor (o con error), su listado dice si el cambio se hizo. */
-  const settleDoubts = async (owner: string, from: GalleryView, ids: string[]) => {
+  const settleDoubts = async (owner: string, from: GalleryView, ids: string[], answered: Set<string>) => {
     try {
-      const gone = (await reconcileRetired(ownerKey)).filter((id) => ids.includes(id));
+      const gone = (await reconcileRetired(ownerKey, answered)).filter((id) => ids.includes(id));
       // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
       if (from !== "all" || !gone.length) return;
       confirmRemoval(owner, from, gone);
@@ -292,18 +291,26 @@ export function GalleryPage({
     const leaves = action.kind === "delete" || toPrivate;
     const shown = known?.projects ?? [];
     let expected = shown;
+    let claimed: RetiredPieces = new Map();
     const retired: string[] = [];
+    /** Marcas cuyo pedido el servidor contestó con un error: ese pedido ya no puede aplicarse después (un 502–504 sí). */
+    const answered = new Set<string>();
     // Solo lo que el servidor confirmó sale de la galería y de los lienzos
     const settle = (gone: string[]) => {
       if (leaves) {
-        markRetiredPieces(ownerKey, gone);
+        markRetiredPieces(ownerKey, new Map(gone.map((id) => [id, claimed.get(id) ?? []])));
         retired.push(...gone);
       }
       confirmRemoval(owner, from, gone);
     };
     // Cada pieza se confirma apenas responde: puede haber ya otra Galería en pantalla
     const confirmed = (op: (id: string) => Promise<void>) => async (id: string) => {
-      await op(id);
+      try {
+        await op(id);
+      } catch (err) {
+        if (err instanceof ApiError && err.status <= 500) (claimed.get(id) ?? []).forEach((token) => answered.add(token));
+        throw err;
+      }
       settle([id]);
     };
     busyRef.current = true;
@@ -314,15 +321,21 @@ export function GalleryPage({
     };
     if (leaves) {
       // Otra pestaña pudo usar la pieza después de mostrar la lista: no se ejecuta sin avisarlo
-      const now = await findProjects(ids);
-      if (pendingRef.current !== action) return stop();
-      if (!now || now.some((p) => !shown.some((s) => s.id === p.id))) {
-        setChecked({ action, projects: now, changed: !!now });
+      try {
+        const claim = await claimPieces(ownerKey, ids);
+        claimed = claim.claimed;
+        expected = claim.projects;
+      } catch (err) {
+        console.warn("[Gallery] claim failed", err);
+        if (err instanceof CannotReserveError)
+          toast.error("El almacenamiento del navegador está lleno o bloqueado. No se hizo ningún cambio.");
+        else setChecked({ action, projects: null });
         return stop();
       }
-      expected = now;
-      if (!reservePieces(ownerKey, ids)) {
-        toast.error("El almacenamiento del navegador está lleno o bloqueado. No se hizo ningún cambio.");
+      const changed = expected.some((p) => !shown.some((s) => s.id === p.id));
+      if (changed || pendingRef.current !== action) {
+        releasePieces(ownerKey, claimed);
+        if (changed) setChecked({ action, projects: expected, changed });
         return stop();
       }
     }
@@ -377,7 +390,7 @@ export function GalleryPage({
     stop();
     if (retired.length) await cleanStudio(retired, expected);
     const doubtful = leaves ? ids.filter((id) => !retired.includes(id)) : [];
-    if (doubtful.length) await settleDoubts(owner, from, doubtful);
+    if (doubtful.length) await settleDoubts(owner, from, doubtful, answered);
   };
 
   const cancelPending = () => {

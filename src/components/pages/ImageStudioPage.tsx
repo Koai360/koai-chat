@@ -3,9 +3,9 @@ import { toast } from "sonner";
 import { ConsumptionPanel } from "@/components/studio/ConsumptionPanel";
 import { ProjectsList } from "@/components/studio/ProjectsList";
 import { StudioWorkspace, type SubmitPlan } from "@/components/studio/StudioWorkspace";
-import { reconcileRetired } from "@/components/studio/retiredSync";
+import { importPiece, reconcileRetired } from "@/components/studio/retiredSync";
 import { measureImage } from "@/components/studio/studioFiles";
-import { useStudioData } from "@/components/studio/studioStore";
+import { inTime, useStudioData } from "@/components/studio/studioStore";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
 import {
   activeThread,
@@ -41,6 +41,7 @@ function placeAsset(
   input: InitialAsset,
   size: { width: number; height: number },
   now: number,
+  cleared: string[],
 ): StudioProject {
   const name = (input.prompt?.trim() || "Imagen de galería").slice(0, 60);
   const zone: StudioZone = input.hidden ? "private" : "general";
@@ -50,15 +51,15 @@ function placeAsset(
     asset = {
       id: newId("a"),
       sourceId: input.id,
-      sourceAt: input.listedAt,
+      cleared,
       name,
       src: input.url,
       ...size,
       ...nextSlot(project.assets),
     };
     project = { ...project, assets: [...project.assets, asset] };
-  } else if ((input.listedAt ?? 0) > (asset.sourceAt ?? 0)) {
-    const placed = { ...asset, sourceAt: input.listedAt };
+  } else if (cleared.length) {
+    const placed = { ...asset, cleared };
     project = { ...project, assets: project.assets.map((a) => (a.id === placed.id ? placed : a)) };
   }
   const assetId = asset.id;
@@ -104,7 +105,6 @@ function Studio({
     persistent,
     storageError,
     uncleaned,
-    isRetired,
     addProject,
     updateProject,
     saveNow,
@@ -166,33 +166,39 @@ function Studio({
       if (!size.width || !size.height) {
         size = await measureImage(initialAsset.url, controller.signal).catch(() => ({ width: 1024, height: 1024 }));
       }
-      if (controller.signal.aborted) return;
-      // Se salió de la página mientras se medía (la atiende el próximo montaje), llegó otra
-      // imagen o se bloqueó el modo privado.
-      // La clasificación que vale es la de AHORA, no la de antes de medir.
-      const current = latest.current.asset;
-      if (!mounted.current || current?.id !== initialAsset.id) return;
-      if (current.hidden && !latest.current.unlocked) {
-        onInitialAssetHandled?.(current.id);
-        return;
-      }
-      // Otra pestaña la movió a privado o la eliminó después de cargar aquella galería.
-      if (!current.hidden && isRetired(current.id, current.listedAt)) {
-        toast.error("Esta imagen ya no está en la galería general. Vuelve a cargar la galería.");
-        onInitialAssetHandled?.(current.id);
-        return;
-      }
-      const zone: StudioZone = current.hidden ? "private" : "general";
-      const origin = latest.current.projects.find((p) => p.zone === zone && p.assets.some((a) => a.sourceId === current.id));
-      const now = Date.now();
-      if (origin) updateProject(origin.id, (p) => placeAsset(p, current, size, now));
-      const project = origin ?? placeAsset(undefined, current, size, now);
-      if (!origin) addProject(project);
-      setOpenId(project.id);
+      const place = async (cleared: string[]) => {
+        if (controller.signal.aborted) return;
+        // Se salió de la página mientras se esperaba (la atiende el próximo montaje), llegó otra
+        // imagen o se bloqueó el modo privado.
+        // La clasificación que vale es la de AHORA, no la de antes de esperar.
+        const current = latest.current.asset;
+        if (!mounted.current || current?.id !== initialAsset.id || current.hidden !== initialAsset.hidden) return;
+        if (current.hidden && !latest.current.unlocked) {
+          onInitialAssetHandled?.(current.id);
+          return;
+        }
+        const zone: StudioZone = current.hidden ? "private" : "general";
+        const origin = latest.current.projects.find((p) => p.zone === zone && p.assets.some((a) => a.sourceId === current.id));
+        const now = Date.now();
+        if (origin) updateProject(origin.id, (p) => placeAsset(p, current, size, now, cleared));
+        const project = origin ?? placeAsset(undefined, current, size, now, cleared);
+        if (!origin) addProject(project);
+        setOpenId(project.id);
+        onInitialAssetHandled?.(initialAsset.id);
+        // Ya en el disco: quien la retire desde otra pestaña ve este proyecto entre los afectados.
+        if (zone === "general") await inTime(saveNow(project.id)).catch(() => {});
+      };
+      if (initialAsset.hidden) return place([]);
+      const placed = await importPiece(ownerKey, initialAsset.id, place).catch((err) => {
+        console.warn("[Studio] import failed", err);
+        return false;
+      });
+      if (placed || controller.signal.aborted || !mounted.current) return;
+      toast.error("Esta imagen ya no está en la galería general o se está moviendo. Vuelve a cargar la galería.");
       onInitialAssetHandled?.(initialAsset.id);
     };
     void open();
-  }, [initialAsset, ready, isUnlocked, projects, addProject, updateProject, isRetired, onInitialAssetHandled]);
+  }, [initialAsset, ready, isUnlocked, ownerKey, projects, addProject, updateProject, saveNow, onInitialAssetHandled]);
 
   const notice = storageError
     ? "No se pudo guardar en este dispositivo (¿sin espacio?). Exporta una copia JSON antes de salir."

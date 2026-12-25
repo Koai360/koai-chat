@@ -153,7 +153,6 @@ export function AppShell({ user, onLogout }: AppShellProps) {
       width: image.width,
       height: image.height,
       hidden: image.hidden === true,
-      listedAt: image.listedAt,
     });
     navigate({ kind: "creacion-imagenes" });
   }, []);

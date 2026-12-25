@@ -74,8 +74,8 @@ export interface StudioAsset {
   y: number;
   /** Id en la galería cuando la pieza viene de allí. */
   sourceId?: string;
-  /** Marca (`sharedNow`) del listado general que la mostraba (ver `retireGalleryPieces`). */
-  sourceAt?: number;
+  /** Retiradas anteriores a la última vez que se comprobó que estaba en la galería general. */
+  cleared?: string[];
 }
 
 export interface StudioPoint {
@@ -157,8 +157,6 @@ export interface InitialAsset {
   height?: number | null;
   /** Obligatorio: una pieza privada que entre como general acabaría escrita en disco. */
   hidden: boolean;
-  /** Marca (`sharedNow`) del listado de donde salió. */
-  listedAt?: number;
 }
 
 export const newId = (prefix: string): string =>
@@ -287,27 +285,15 @@ export function addPoint(
 
 const REMOVED_REF = "[imagen retirada]";
 
-const refLine = (r: PlanRef) => `${r.tag} · ${r.role} · ${r.name}`;
-const pointLine = (p: StudioPlan["points"][number], refs: PlanRef[]) =>
-  `Punto ${p.n} en ${refs.find((r) => r.id === p.id)?.tag ?? "?"} (${(p.x * 100).toFixed(2)}%, ${(p.y * 100).toFixed(2)}%) · ${p.note || "Seguir la solicitud"}`;
-
-/** Saca del plan ya enviado las referencias, los puntos y el nombre de una pieza retirada. */
+/** Saca de un plan ya enviado una pieza retirada y rehace el texto que se derivó de ella. */
 function scrubPlan(plan: StudioPlan, assetId: string): StudioPlan {
   if (![...plan.refs, ...plan.points].some((x) => x.id === assetId)) return plan;
-  let { instructions } = plan;
-  // Después del texto del usuario, que no se toca aunque diga lo mismo.
-  const swap = (line: string, by: string) => {
-    const at = instructions.indexOf(line, plan.source.length);
-    if (at >= 0) instructions = instructions.slice(0, at) + by + instructions.slice(at + line.length);
-  };
-  for (const p of plan.points) if (p.id === assetId) swap(`\n${pointLine(p, plan.refs)}`, "");
-  for (const r of plan.refs) if (r.id === assetId) swap(refLine(r), refLine({ ...r, name: REMOVED_REF }));
-  return {
+  const next = {
     ...plan,
     refs: plan.refs.filter((r) => r.id !== assetId),
     points: plan.points.filter((p) => p.id !== assetId),
-    instructions,
   };
+  return { ...next, instructions: planInstructions(next) };
 }
 
 /** Quita una pieza del proyecto y limpia referencias, puntos, roles y planes de todos los hilos. */
@@ -329,15 +315,15 @@ export function removeAsset(p: StudioProject, assetId: string): StudioProject {
 
 /* ------------------------------------- piezas que salieron de la galería */
 
-/** Id de galería → marca (`sharedNow`) de cuándo el servidor confirmó que pasó a privada o se eliminó. */
-export type RetiredPieces = ReadonlyMap<string, number>;
-
 /**
- * ¿La retirada alcanza a esta pieza? Una tomada de un listado POSTERIOR (volvió a la galería
- * general) es otra vez legítima; una copia vieja de cualquier pestaña, no.
+ * Id de galería → una marca única por cada vez que el servidor confirmó que pasó a privada o se
+ * eliminó. Una pieza lleva las marcas que ya existían cuando se comprobó que estaba en la galería
+ * general (`cleared`): si hay alguna que no conoce, se retiró después. Sin horas ni orden.
  */
-export const isRetired = (retired: RetiredPieces, sourceId: string | undefined, listedAt = 0): boolean =>
-  sourceId !== undefined && listedAt <= (retired.get(sourceId) ?? -1);
+export type RetiredPieces = ReadonlyMap<string, readonly string[]>;
+
+const isRetired = (retired: RetiredPieces, a: StudioAsset): boolean =>
+  a.sourceId !== undefined && (retired.get(a.sourceId) ?? []).some((token) => !a.cleared?.includes(token));
 
 /** Al quitar referencias cambian los números: lo aún sin enviar sigue nombrando a las mismas imágenes. */
 function renumberMentions(t: StudioThread, before: string[], gone: ReadonlySet<string>): StudioThread {
@@ -366,7 +352,7 @@ function renumberMentions(t: StudioThread, before: string[], gone: ReadonlySet<s
 export function retireGalleryPieces(p: StudioProject, retired: RetiredPieces): StudioProject {
   // Un proyecto privado nunca se escribe y se descarta al salir: puede tener piezas privadas.
   if (p.zone === "private" || !retired.size) return p;
-  const gone = new Set(p.assets.filter((a) => isRetired(retired, a.sourceId, a.sourceAt)).map((a) => a.id));
+  const gone = new Set(p.assets.filter((a) => isRetired(retired, a)).map((a) => a.id));
   if (!gone.size) return p;
   const known = new Set(p.assets.map((a) => a.id));
   const order = new Map(p.threads.map((t) => [t.id, t.selection.filter((id) => known.has(id))]));
@@ -462,6 +448,25 @@ const MODEL_NAMES: Partial<Record<EngineId, string>> = {
   topaz: "Topaz · ampliación",
 };
 
+/** Texto del encargo, derivado SOLO de los campos del plan: se puede rehacer si se retira una pieza. */
+function planInstructions(plan: Omit<StudioPlan, "instructions">): string {
+  const { refs, brand, output } = plan;
+  return [
+    plan.source,
+    ...refs.map((r) => `${r.tag} · ${r.role} · ${r.name}`),
+    ...plan.points.map(
+      (p) =>
+        `Punto ${p.n} en ${refs.find((r) => r.id === p.id)?.tag ?? "?"} (${(p.x * 100).toFixed(2)}%, ${(p.y * 100).toFixed(2)}%) · ${p.note || "Seguir la solicitud"}`,
+    ),
+    plan.keep,
+    plan.copy ? `Texto exacto en capa separada · ${plan.copy}` : "",
+    brand.name ? `Marca · ${brand.name} · ${[brand.ink, brand.accent, brand.paper].filter(Boolean).join(" · ")}` : "",
+    `Salida · ${output.width} × ${output.height} px · ${output.format.toUpperCase()} · ${output.count} variante(s)`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 export function buildPlan(project: StudioProject, thread: StudioThread, text = thread.draft): StudioPlan {
   const source = text.trim();
   const byId = new Map(project.assets.map((a) => [a.id, a]));
@@ -513,19 +518,7 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
   if (copy) qa.push("Verificar letra por letra el texto aprobado y aplicarlo como capa final.");
   if (points.length) qa.push("Comparar las regiones no marcadas con la base y verificar cada cambio solicitado.");
 
-  const instructions = [
-    source,
-    ...refs.map(refLine),
-    ...points.map((p) => pointLine(p, refs)),
-    keep,
-    copy ? `Texto exacto en capa separada · ${copy}` : "",
-    brand.name ? `Marca · ${brand.name} · ${[brand.ink, brand.accent, brand.paper].filter(Boolean).join(" · ")}` : "",
-    `Salida · ${output.width} × ${output.height} px · ${output.format.toUpperCase()} · ${output.count} variante(s)`,
-  ]
-    .filter(Boolean)
-    .join("\n");
-
-  return {
+  const plan: Omit<StudioPlan, "instructions"> = {
     version: 1,
     projectId: project.id,
     threadId: thread.id,
@@ -545,9 +538,9 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
     qa,
     errors,
     warnings,
-    instructions,
     execution: "preview",
   };
+  return { ...plan, instructions: planInstructions(plan) };
 }
 
 /* ------------------------------------------------------------- proyectos */

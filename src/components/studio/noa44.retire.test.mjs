@@ -1,7 +1,6 @@
 // node --test src/components/studio/noa44.retire.test.mjs   (Node ≥ 24, sin dependencias)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sharedNow } from "../../lib/sharedClock.ts";
 import { addPoint, buildPlan, newProject, newThread, retireGalleryPieces } from "../../lib/noa44StudioTypes.ts";
 
 const piece = (id, sourceId, extra = {}) => ({
@@ -27,7 +26,7 @@ const retired = (entries) => new Map(Object.entries(entries));
 test("retira la pieza con referencias, puntos, roles y plan; conserva lo demás", () => {
   const p = sample();
   const before = structuredClone(p);
-  const out = retireGalleryPieces(p, retired({ "g-a": 100 }));
+  const out = retireGalleryPieces(p, retired({ "g-a": ["t1"] }));
   const [t] = out.threads;
   assert.deepEqual(p, before); // puro
   assert.deepEqual(out.assets.map((a) => a.id), ["b", "c"]);
@@ -38,7 +37,7 @@ test("retira la pieza con referencias, puntos, roles y plan; conserva lo demás"
   assert.equal(m.text, "cambia @Imagen 1 · Logo · nombre de a");
   assert.deepEqual(m.plan.refs.map((r) => r.id), ["b", "c"]);
   assert.deepEqual(m.plan.points.map((x) => x.id), ["b"]);
-  assert.ok(m.plan.instructions.startsWith("cambia @Imagen 1 · Logo · nombre de a\n@Imagen 1 · Logo · [imagen retirada]\n"));
+  assert.ok(m.plan.instructions.startsWith("cambia @Imagen 1 · Logo · nombre de a\n@Imagen 2 · Fondo · nombre de b\n"));
   assert.ok(!m.plan.instructions.includes("marca en a"));
   assert.ok(m.plan.instructions.includes("Punto 2 en @Imagen 2 (20.00%, 20.00%) · como @Imagen 3"));
   assert.equal(out.name, "Proyecto");
@@ -47,38 +46,33 @@ test("retira la pieza con referencias, puntos, roles y plan; conserva lo demás"
 });
 
 test("lo que falta enviar sigue nombrando a las mismas imágenes", () => {
-  const [t] = retireGalleryPieces(sample(), retired({ "g-a": 100 })).threads;
+  const [t] = retireGalleryPieces(sample(), retired({ "g-a": ["t1"] })).threads;
   assert.equal(t.draft, "pon [imagen retirada] sobre @Imagen 1 y @Imagen 2; @Imagen 9");
   assert.equal(t.points[0].note, "como @Imagen 2");
   assert.equal(t.direction.keep, "no tocar @Imagen 1");
 });
 
-test("una pieza tomada de un listado posterior a la retirada se queda", () => {
+test("se queda si ya conocía todas las retiradas; una nueva la saca, sin importar el orden", () => {
   const p = sample();
-  p.assets[0].sourceAt = 101;
-  assert.equal(retireGalleryPieces(p, retired({ "g-a": 100 })), p);
-  p.assets[0].sourceAt = 100;
-  assert.equal(retireGalleryPieces(p, retired({ "g-a": 100 })).assets.length, 2);
+  p.assets[0].cleared = ["t1", "t2"];
+  assert.equal(retireGalleryPieces(p, retired({ "g-a": ["t2", "t1"] })), p);
+  assert.equal(retireGalleryPieces(p, retired({ "g-a": ["t3", "t1"] })).assets.length, 2);
+});
+
+test("un prompt de varias líneas igual a la línea de un punto no confunde la limpieza", () => {
+  const p = sample();
+  p.assets[1].name = "foto\nPunto 1 en @Imagen 1 (50.00%, 50.00%) · marca en a";
+  const [t] = p.threads;
+  t.messages[0].plan = buildPlan(p, t, "cambia");
+  const { instructions } = retireGalleryPieces(p, retired({ "g-a": ["t1"] })).threads[0].messages[0].plan;
+  assert.equal(instructions.split("Punto 1 en @Imagen 1").length - 1, 1); // solo la del nombre que queda
+  assert.ok(instructions.startsWith("cambia\n@Imagen 2 · Fondo · foto\nPunto 1 en"));
 });
 
 test("sin piezas alcanzadas, o en un proyecto privado, devuelve el mismo objeto", () => {
   const p = sample();
-  assert.equal(retireGalleryPieces(p, retired({ otra: 100 })), p);
+  assert.equal(retireGalleryPieces(p, retired({ otra: ["t1"] })), p);
   assert.equal(retireGalleryPieces(p, retired({})), p);
   const secret = { ...sample(), zone: "private" };
-  assert.equal(retireGalleryPieces(secret, retired({ "g-a": 100 })), secret);
-});
-
-test("la marca compartida crece siempre, aunque el reloj se atrase o escriba otra pestaña", (t) => {
-  const store = new Map();
-  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-  t.after(() => delete globalThis.localStorage);
-  let now = 1000;
-  t.mock.method(Date, "now", () => now);
-  const first = sharedNow();
-  now = 500;
-  const second = sharedNow();
-  assert.ok(second > first);
-  store.set("noa.clock", "5000"); // otra pestaña, con el reloj adelantado
-  assert.ok(sharedNow() > 5000);
+  assert.equal(retireGalleryPieces(secret, retired({ "g-a": ["t1"] })), secret);
 });

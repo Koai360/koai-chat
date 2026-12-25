@@ -48,6 +48,8 @@ async function start(names) {
     fail: new Set(),
     /** Aplica el cambio pero la respuesta no llega: "abort" se corta, "hang" no contesta nunca. */
     lost: new Map(),
+    /** El pedido espera esta promesa antes de aplicarse. */
+    wait: new Map(),
   };
   await ctx.route((url) => url.hostname !== "127.0.0.1", async (route) => {
     const req = route.request();
@@ -59,6 +61,7 @@ async function start(names) {
     if (req.method() === "OPTIONS") return json({});
     const one = /^\/api\/chat\/images\/(g-[^/]+)(\/hide)?$/.exec(url.pathname);
     if (one && ["PATCH", "DELETE"].includes(req.method())) {
+      await api.wait.get(one[1]);
       if (api.fail.has(one[1])) return json({ detail: "falla simulada" }, 500);
       if (req.method() === "DELETE") api.images = api.images.filter((i) => i.id !== one[1]);
       else api.images.find((i) => i.id === one[1]).hidden = req.postDataJSON().hidden;
@@ -182,11 +185,11 @@ const holdWrites = (page, key) =>
 const retireEvent = (page, id) =>
   page.evaluate(
     (key) => {
-      const newValue = String(Date.now() + 1000);
+      const newValue = "1";
       localStorage.setItem(key, newValue);
       window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
     },
-    `noa44-retired:${USER.id}:${id}`,
+    `noa44-retired:${USER.id}:${id}:prueba`,
   );
 const pieces = (p) => p.assets.map((a) => a.sourceId ?? "local");
 
@@ -353,6 +356,56 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await page.getByText("No se hizo ningún cambio").waitFor();
     assert.equal(api.images.length, 1);
     assert.deepEqual(pieces((await disk(page))[0]), ["g-farol"]);
+    await ctx.close();
+  });
+
+  test("si la confirmación no se puede anotar, la retirada se aplica igual", async () => {
+    const { ctx, page } = await start(["faro"]);
+    await openInStudio(page, "faro");
+    await typed(page, "faro", "texto");
+    await gallery(page);
+    await page.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith("noa44-retired") && value === "1") throw new DOMException("simulado", "QuotaExceededError");
+        return set.call(this, key, value);
+      };
+    });
+    await tile(page, "faro").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    await accept(page, "Eliminar");
+    await page.getByText("Lienzos actualizados: «faro»").waitFor();
+    assert.deepEqual(pieces((await disk(page))[0]), []);
+    await ctx.close();
+  });
+
+  test("mientras se elimina, otra pestaña no puede traerla al lienzo; si el servidor lo rechaza, sí", async () => {
+    const { ctx, page, api } = await start(["cesta"]);
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/galeria`);
+    await tile(B, "cesta").waitFor();
+    let answer;
+    api.wait.set("g-cesta", new Promise((resolve) => (answer = resolve)));
+    api.fail.add("g-cesta");
+    await tile(page, "cesta").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    const sent = page.waitForRequest((r) => r.method() === "DELETE");
+    await accept(page, "Eliminar");
+    await sent;
+    await tile(B, "cesta").click();
+    await info(B);
+    await B.getByRole("button", { name: "Abrir en lienzo" }).click();
+    await B.getByText("o se está moviendo").waitFor();
+    assert.deepEqual(await disk(B), []);
+    answer();
+    await page.getByText("No se pudo eliminar: 1 imagen").waitFor();
+    // La reserva se suelta apenas el listado confirma que sigue ahí.
+    await page.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("noa44-retired")));
+    await gallery(B);
+    await openInStudio(B, "cesta");
+    assert.deepEqual(pieces((await saved(B, "cesta", () => true))), ["g-cesta"]);
     await ctx.close();
   });
 

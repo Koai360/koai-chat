@@ -491,8 +491,8 @@ export function AppShell({ user, onLogout }: AppShellProps) {
           {/* En móvil esta caja no existe (`contents`): el teclado reparte el alto como siempre. */}
           <div
             className={cn(
-              "contents md:flex md:flex-1 md:flex-col md:justify-end md:min-h-0",
-              isHome && "md:justify-center md:pb-12",
+              "contents md:flex md:flex-1 md:flex-col md:min-h-0",
+              isHome ? "md:justify-center md:pb-12" : "md:justify-end",
             )}
           >
           <main className={cn("flex-1 overflow-hidden min-h-0", isHome && "md:flex-initial md:max-h-[60%] md:overflow-y-auto")}>

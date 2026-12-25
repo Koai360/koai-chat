@@ -511,6 +511,10 @@ export function findAffectedProjects(ownerKey: string, sourceIds: string[]): Pro
   );
 }
 
+/** Proyectos que siguen en el disco con piezas ya confirmadas, de esta retirada o de una anterior. */
+export const findUncleanedProjects = (ownerKey: string) =>
+  findAffectedProjects(ownerKey, [...pendingRetired(ownerKey).keys()]);
+
 /** Toma un Web Lock propio y devuelve cómo soltarlo. */
 const hold = (name: string) =>
   new Promise<() => void>((resolve, reject) => {

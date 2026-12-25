@@ -736,6 +736,48 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
+  test("con el visor abierto y un borrado en curso, cambiar de cuenta en otra pestaña recarga igual", async () => {
+    const { ctx, page, api } = await start(["fuente"]);
+    let answer;
+    api.wait.set("g-fuente", new Promise((resolve) => (answer = resolve)));
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/galeria`);
+    await tile(page, "fuente").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    const sent = page.waitForRequest((r) => r.method() === "DELETE");
+    await accept(page, "Eliminar");
+    await sent;
+    const reloaded = page.waitForEvent("load");
+    await B.evaluate((user) => {
+      localStorage.setItem("noa.token", `x.${btoa(JSON.stringify({ sub: user.id }))}.${user.id}`);
+      localStorage.setItem("noa.user", JSON.stringify(user));
+    }, OTHER);
+    answer();
+    await reloaded;
+    await page.getByText("Sin imágenes aún").waitFor();
+    assert.equal(await tile(page, "fuente").count(), 0);
+    await ctx.close();
+  });
+
+  test("una limpieza que falla nombra también lo pendiente de una retirada anterior", async () => {
+    const { ctx, page } = await start(["puerta", "suelta"]);
+    await openInStudio(page, "puerta");
+    await typed(page, "puerta", "texto");
+    await gallery(page);
+    // La pestaña anterior murió entre la confirmación y la limpieza.
+    await page.evaluate((key) => {
+      localStorage.setItem(key, "1");
+      localStorage.setItem("prueba.falla", "cuota");
+    }, `noa44-retired:${USER.id}:g-puerta:previa`);
+    await tile(page, "suelta").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    await accept(page, "Eliminar");
+    await page.getByText("Falta retirar imágenes de: «puerta»").waitFor();
+    await ctx.close();
+  });
+
   test("un 401 con la sesión vigente sí la cierra, y con ella los avisos", async () => {
     const { ctx, page, api } = await start(["llavero"]);
     await openInStudio(page, "llavero");

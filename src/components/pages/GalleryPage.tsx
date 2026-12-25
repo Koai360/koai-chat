@@ -20,6 +20,7 @@ import {
   claimPieces,
   cleanRetiredPieces,
   findAffectedProjects,
+  findUncleanedProjects,
   markRetiredPieces,
   releasePieces,
   type AffectedProject,
@@ -248,14 +249,14 @@ export function GalleryPage({
   }, [pending]);
 
   /** Saca de los lienzos lo que el servidor ya confirmó. Un fallo se avisa y queda para reintentar. */
-  const cleanStudio = async (owner: string, ids: string[], expected: AffectedProject[] | null) => {
+  const cleanStudio = async (owner: string, expected: AffectedProject[] | null) => {
     try {
       const cleaned = await cleanRetiredPieces(ownerKey);
       if (cleaned.length && currentOwner() === owner) toast.info(`Lienzos actualizados: ${quoted(cleaned)}`);
     } catch (err) {
       console.warn("[Gallery] studio cleanup failed", err);
       // Lo que sigue en el disco ahora, con las copias que se hayan guardado durante el pedido
-      const left = await findAffectedProjects(ownerKey, ids).catch(() => expected);
+      const left = await findUncleanedProjects(ownerKey).catch(() => expected);
       // Los nombres son de quien lo pidió: no se muestran si ya entró otra cuenta
       if (left?.length === 0 || currentOwner() !== owner) return;
       toast.error(left ? `Falta retirar imágenes de: ${quoted(left)}` : "Falta retirar imágenes de tus lienzos", {
@@ -286,7 +287,7 @@ export function GalleryPage({
     // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
     const mine = gone.filter((id) => ids.includes(id));
     if (from === "all" && mine.length) toast.info(`El cambio sí se había hecho: ${imagesLabel(mine.length)}`);
-    await cleanStudio(owner, gone, affected);
+    await cleanStudio(owner, affected);
   };
 
   const finish = (action: PendingAction, from: GalleryView, done: string[]) => {
@@ -416,7 +417,6 @@ export function GalleryPage({
     stop();
     if (retired.length) await cleanStudio(
         owner,
-        retired,
         expected.filter((p) => p.pieces.some((id) => retired.includes(id))),
       );
     const doubtful = leaves ? ids.filter((id) => !retired.includes(id)) : [];

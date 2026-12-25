@@ -178,7 +178,13 @@ export function useAuth(): UseAuthReturn {
     const onStorage = (event: StorageEvent) => {
       // `null`: se vació todo. Renovar el token de la misma cuenta no recarga.
       if (event.key !== null && event.key !== USER_KEY && event.key !== TOKEN_KEY) return;
-      if (storedUser()?.id !== userId) window.location.reload();
+      if (storedUser()?.id === userId) return;
+      // Un visor o diálogo que se cierra vuelve atrás en el historial, y eso cancela la recarga.
+      window.addEventListener("popstate", () => window.location.reload());
+      // Desmonta ya lo de la cuenta anterior: el documento nuevo puede tardar.
+      toast.dismiss();
+      setState({ user: null, loading: true, error: null });
+      window.location.reload();
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);

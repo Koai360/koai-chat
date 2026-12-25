@@ -724,15 +724,22 @@ export async function listImages(
   return res.json();
 }
 
+/** Sin respuesta, quien pidió el cambio lo da por dudoso en vez de esperar para siempre. */
+const IMAGE_CHANGE_TIMEOUT = 30_000;
+
 export async function hideImage(messageId: string, hidden: boolean): Promise<void> {
   await apiFetch(`/api/chat/images/${messageId}/hide`, {
     method: "PATCH",
     json: { hidden },
+    signal: AbortSignal.timeout(IMAGE_CHANGE_TIMEOUT),
   });
 }
 
 export async function deleteImage(messageId: string): Promise<void> {
-  await apiFetch(`/api/chat/images/${messageId}`, { method: "DELETE" });
+  await apiFetch(`/api/chat/images/${messageId}`, {
+    method: "DELETE",
+    signal: AbortSignal.timeout(IMAGE_CHANGE_TIMEOUT),
+  });
 }
 
 /** S163: blob de una imagen del CDN vía proxy de la API.

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { getAuthToken, setAuthToken, isJwtExpired } from "@/lib/api";
 import { lockPrivateSession } from "@/hooks/usePrivateMode";
 import type { AuthUser } from "@/types/api";
@@ -156,6 +157,7 @@ export function useAuth(): UseAuthReturn {
   // Sesión invalidada por el backend (401) en cualquier llamada → forzar login.
   useEffect(() => {
     const onUnauthorized = () => {
+      toast.dismiss();
       // S158-b: antes el kick al login era sin explicación — el usuario no
       // sabía si era bug o sesión vencida
       setState({
@@ -261,6 +263,8 @@ export function useAuth(): UseAuthReturn {
   const logout = useCallback(() => {
     // Primero: la sesión privada se cierra antes de que la app se desmonte.
     lockPrivateSession();
+    // Un aviso puede nombrar proyectos de esta cuenta.
+    toast.dismiss();
     setAuthToken(null);
     localStorage.removeItem(USER_KEY);
     window.google?.accounts?.id?.disableAutoSelect?.();

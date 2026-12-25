@@ -209,6 +209,12 @@ const retireEvent = (page, id) =>
     [USER.id, id],
   );
 const marks = (page) => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("noa44-retired")).length);
+/** Los mismos plazos, diez veces más cortos (en las páginas que se carguen después). */
+const shortTimeouts = (ctx) =>
+  ctx.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => timeout(ms / 10);
+  });
 const pieces = (p) => p.assets.map((a) => a.sourceId ?? "local");
 
 describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
@@ -605,11 +611,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
 
   test("un listado que no responde suelta el turno: otra pestaña puede seguir trabajando", async () => {
     const { ctx, page, api } = await start(["boya", "remo"]);
-    // Los mismos plazos, diez veces más cortos.
-    await ctx.addInitScript(() => {
-      const timeout = AbortSignal.timeout.bind(AbortSignal);
-      AbortSignal.timeout = (ms) => timeout(ms / 10);
-    });
+    await shortTimeouts(ctx);
     const B = await ctx.newPage();
     await B.goto(`${base}#/galeria`);
     await tile(B, "remo").waitFor();
@@ -623,6 +625,44 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await openInStudio(B, "remo");
     assert.deepEqual(pieces(await saved(B, "remo", () => true)), ["g-remo"]);
     assert.equal(await marks(B), 1);
+    await ctx.close();
+  });
+
+  test("un pedido que nunca responde vence y lo resuelve el listado, sin cerrar la pestaña", async () => {
+    const { ctx, page, api } = await start(["percha"]);
+    await shortTimeouts(ctx);
+    await page.reload();
+    await openInStudio(page, "percha");
+    await typed(page, "percha", "texto");
+    await gallery(page);
+    api.lost.set("g-percha", "hang");
+    await tile(page, "percha").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    await accept(page, "Eliminar");
+    await page.getByText("El cambio sí se había hecho: 1 imagen").waitFor();
+    await saved(page, "percha", (p) => p.assets.length === 0);
+    await ctx.close();
+  });
+
+  test("si entra otra cuenta antes de la respuesta no se muestran nombres de proyectos ajenos", async () => {
+    const { ctx, page, api } = await start(["perla"]);
+    await openInStudio(page, "perla");
+    await typed(page, "perla", "texto");
+    await gallery(page);
+    let answer;
+    api.wait.set("g-perla", new Promise((resolve) => (answer = resolve)));
+    await tile(page, "perla").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    const sent = page.waitForRequest((r) => r.method() === "DELETE");
+    await accept(page, "Eliminar");
+    await sent;
+    await page.evaluate((user) => localStorage.setItem("noa.user", JSON.stringify(user)), OTHER);
+    answer();
+    await saved(page, "perla", (p) => p.assets.length === 0);
+    await page.waitForTimeout(300);
+    assert.equal(await page.getByText("«perla»").locator("visible=true").count(), 0);
     await ctx.close();
   });
 

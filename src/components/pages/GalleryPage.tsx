@@ -247,14 +247,15 @@ export function GalleryPage({
   }, [pending]);
 
   /** Saca de los lienzos lo que el servidor ya confirmó. Un fallo se avisa y queda para reintentar. */
-  const cleanStudio = async (ids: string[], expected: AffectedProject[]) => {
+  const cleanStudio = async (owner: string, ids: string[], expected: AffectedProject[]) => {
     try {
       const cleaned = await cleanRetiredPieces(ownerKey);
-      if (cleaned.length) toast.info(`Lienzos actualizados: ${quoted(cleaned)}`);
+      if (cleaned.length && currentOwner() === owner) toast.info(`Lienzos actualizados: ${quoted(cleaned)}`);
     } catch (err) {
       console.warn("[Gallery] studio cleanup failed", err);
       const left = expected.filter((p) => p.pieces.some((id) => ids.includes(id)));
-      if (!left.length) return;
+      // Los nombres son de quien lo pidió: no se muestran si ya entró otra cuenta
+      if (!left.length || currentOwner() !== owner) return;
       toast.error(`Falta retirar imágenes de: ${quoted(left)}`, {
         duration: 15_000,
         description: "No se van a mostrar ahí. La limpieza se reintenta al abrir Creación de imágenes.",
@@ -283,7 +284,7 @@ export function GalleryPage({
     // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
     const mine = gone.filter((id) => ids.includes(id));
     if (from === "all" && mine.length) toast.info(`El cambio sí se había hecho: ${imagesLabel(mine.length)}`);
-    await cleanStudio(gone, await findAffectedProjects(ownerKey, gone).catch(() => expected));
+    await cleanStudio(owner, gone, await findAffectedProjects(ownerKey, gone).catch(() => expected));
   };
 
   const finish = (action: PendingAction, from: GalleryView, done: string[]) => {
@@ -409,7 +410,7 @@ export function GalleryPage({
       toast.error("No se pudo completar la acción");
     }
     stop();
-    if (retired.length) await cleanStudio(retired, expected);
+    if (retired.length) await cleanStudio(owner, retired, expected);
     const doubtful = leaves ? ids.filter((id) => !retired.includes(id)) : [];
     if (doubtful.length) await settleDoubts(owner, from, doubtful, expected, answered);
   };

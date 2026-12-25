@@ -34,6 +34,7 @@ import { VoiceLiveBar } from "./VoiceLiveBar";
 import { ImageEnginePicker } from "./ImageEnginePicker";
 import { ComposerModelPicker } from "./ModelPicker";
 import type { ImageEngine } from "@/lib/imageEngine";
+import { ImageLightbox } from "@/components/shared/ImageLightbox";
 import { getChatFileUrl } from "@/lib/api";
 import { navigate } from "@/lib/routing";
 import type { ChatMessage } from "@/types/api";
@@ -216,7 +217,11 @@ export const ChatInput = forwardRef<HTMLTextAreaElement, ChatInputProps>(
 
     /** Deja una instrucción lista para completar. Un borrador empezado no se pierde. */
     const composeText = (text: string) => {
-      setValue((prev) => (prev.trim() && !prev.includes(text.trim()) ? `${prev.trimEnd()}\n${text}` : text));
+      setValue((prev) => {
+        if (!prev.trim()) return text;
+        // Repetir el atajo no borra lo que ya se completó.
+        return prev.includes(text.trim()) ? prev : `${prev.trimEnd()}\n${text}`;
+      });
       requestAnimationFrame(() => {
         const el = textareaRef.current;
         if (!el) return;
@@ -638,11 +643,14 @@ interface ChatFile {
   name: string;
   detail: string;
   image: boolean;
-  open: () => void;
+  /** Sin acción: documento que subió la persona (el chat sólo guarda su nombre). */
+  open?: () => void;
 }
 
+const SENT_FILE_MARK = "📎 ";
+
 /** Archivos e imágenes de la conversación, los últimos primero. */
-function chatFiles(messages: ChatMessage[]): ChatFile[] {
+function chatFiles(messages: ChatMessage[], onViewImage: (url: string) => void): ChatFile[] {
   const files: ChatFile[] = [];
   for (const m of messages) {
     if (m.image) {
@@ -652,7 +660,16 @@ function chatFiles(messages: ChatMessage[]): ChatFile[] {
         name: m.role === "user" ? "Imagen que enviaste" : "Imagen de Noa",
         detail: "Imagen",
         image: true,
-        open: () => void window.open(url, "_blank", "noopener"),
+        // En el visor: la recién enviada es `data:` y el navegador no la abre en una pestaña.
+        open: () => onViewImage(url),
+      });
+    }
+    if (m.role === "user" && m.content.startsWith(SENT_FILE_MARK)) {
+      files.push({
+        key: `${m.id}-doc`,
+        name: m.content.slice(SENT_FILE_MARK.length).split("\n")[0],
+        detail: "Lo enviaste tú",
+        image: false,
       });
     }
     for (const f of m.attachments ?? []) {
@@ -705,6 +722,7 @@ function ResourcesMenu({
   onComplement: (complement: Complement) => void;
 }) {
   const [view, setView] = useState<MenuView>("main");
+  const [viewer, setViewer] = useState<string | null>(null);
   const [anchor, setAnchor] = useState({ width: 320, side: 8, align: 0 });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -732,10 +750,11 @@ function ResourcesMenu({
     onCompose(text);
   };
 
-  const files = view === "files" ? chatFiles(messages) : [];
+  const files = view === "files" ? chatFiles(messages, setViewer) : [];
   const complements = COMPLEMENTS.filter((c) => complementsPack || !c.pack);
 
   return (
+    <>
     <DM.Root onOpenChange={handleOpenChange}>
       <DM.Trigger asChild>
         <IconButton
@@ -835,7 +854,7 @@ function ResourcesMenu({
 
           {view === "files" && files.length === 0 && (
             <>
-              <p className="px-3 py-2 text-[13.5px] text-[var(--color-text-muted)]">Esta conversación todavía no tiene archivos.</p>
+              <p className="px-3 py-2 text-[13.5px] text-[var(--color-text-muted)]">Noa todavía no entregó archivos en este chat.</p>
               <MenuRow icon={Paperclip} title="Subir archivo o foto" hint="Desde este dispositivo" onSelect={() => onPickFiles()} />
             </>
           )}
@@ -845,6 +864,8 @@ function ResourcesMenu({
         </DM.Content>
       </DM.Portal>
     </DM.Root>
+    <AnimatePresence>{viewer && <ImageLightbox url={viewer} onClose={() => setViewer(null)} />}</AnimatePresence>
+    </>
   );
 }
 
@@ -861,12 +882,13 @@ function MenuRow({
   hint: string;
   color?: string;
   more?: boolean;
-  onSelect: (e: Event) => void;
+  onSelect?: (e: Event) => void;
 }) {
   return (
     <DM.Item
       onSelect={onSelect}
-      className="flex items-center gap-3 px-2.5 min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14px] text-[var(--color-text)] cursor-pointer outline-none data-[highlighted]:bg-[var(--color-hi)]"
+      disabled={!onSelect}
+      className="flex items-center gap-3 px-2.5 min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14px] text-[var(--color-text)] cursor-pointer data-[disabled]:cursor-default outline-none data-[highlighted]:bg-[var(--color-hi)]"
     >
       <Icon className="size-[17px] shrink-0 text-[var(--color-text-muted)]" style={{ color }} strokeWidth={1.9} aria-hidden />
       <span className="shrink-0 max-w-[62%] truncate">{title}</span>

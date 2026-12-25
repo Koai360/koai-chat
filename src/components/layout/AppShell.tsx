@@ -54,10 +54,12 @@ function PageFallback() {
 function useInboxCount(): number | null {
   const [count, setCount] = useState<number | null>(null);
   useEffect(() => {
-    let alive = true;
+    // Sólo cuenta la última lectura pedida: una lenta no repone el número anterior.
+    let turn = 0;
     const refresh = () => {
+      const mine = ++turn;
       listInbox()
-        .then((items) => { if (alive) setCount(items.length); })
+        .then((items) => { if (mine === turn) setCount(items.length); })
         .catch(() => { /* silencioso: la insignia no es crítica */ });
     };
     refresh();
@@ -65,7 +67,7 @@ function useInboxCount(): number | null {
     window.addEventListener("noa:navigate", refresh);
     window.addEventListener("noa:inbox-changed", refresh);
     return () => {
-      alive = false;
+      turn = -1;
       clearInterval(t);
       window.removeEventListener("noa:navigate", refresh);
       window.removeEventListener("noa:inbox-changed", refresh);
@@ -84,9 +86,17 @@ function useDay(active: boolean) {
   const [refreshing, setRefreshing] = useState(false);
   /** `force` salta la caché del servidor; un objeto nuevo pide otra lectura. */
   const [request, setRequest] = useState({ force: false });
+  /** La Bandeja cambió fuera del chat: la próxima lectura no puede salir de la caché. */
+  const stale = useRef(false);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      const mark = () => {
+        stale.current = true;
+      };
+      window.addEventListener("noa:inbox-changed", mark);
+      return () => window.removeEventListener("noa:inbox-changed", mark);
+    }
     // Sólo cuenta la última lectura pedida: una lenta no pisa a la que salió después.
     let turn = 0;
     const load = (force: boolean) => {
@@ -102,7 +112,8 @@ function useDay(active: boolean) {
         setRefreshing(false);
       });
     };
-    load(request.force);
+    load(request.force || stale.current);
+    stale.current = false;
     const timer = setInterval(() => load(false), DAY_REFRESH_MS);
     const onInbox = () => load(true);
     window.addEventListener("noa:inbox-changed", onInbox);
@@ -148,6 +159,10 @@ function readImageFormat(): string {
     return "auto";
   }
 }
+
+/** ¿El mensaje ya dice el formato? Entonces manda lo escrito, no el de Configuración. */
+const NAMES_FORMAT =
+  /\b\d{1,4}\s*[:x×]\s*\d{1,4}\b|\b(vertical|horizontal|cuadrad|apaisad|panor[aá]mic|banner|histori|stor(y|ies)|reel|portrait|landscape|square)/i;
 
 /** Escribe en el campo del chat sin enviarlo (lo escucha ChatInput). */
 function compose(text: string) {
@@ -258,7 +273,8 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     return () => window.removeEventListener("popstate", close);
   }, []);
   // Salir del chat cierra la hoja: al volver no debe reaparecer sola.
-  if (daySheet && route.kind !== "chat") setDaySheet(false);
+  // Al ensanchar pasa a mandar el panel acoplado: tampoco queda pendiente para cuando se achique.
+  if (daySheet && (wide || route.kind !== "chat")) setDaySheet(false);
   const dayOpen = wide ? dayDocked : daySheet;
 
   // Lo que pasa en el campo de escritura mueve el logotipo del inicio.
@@ -350,6 +366,15 @@ export function AppShell({ user, onLogout }: AppShellProps) {
   }, [route.kind]);
   useHotkeys({ onPalette: openPalette, onNewChat: handleNewChat, onFocusInput: focusInput });
 
+  // La respuesta detenida se guarda como un mensaje cualquiera: se recuerda a qué pregunta
+  // contestaba para mostrarla en gris y no como terminada.
+  const [stoppedAfter, setStoppedAfter] = useState<string[]>([]);
+  const handleStop = () => {
+    const asked = messages.filter((m) => m.role === "user").at(-1);
+    if (asked) setStoppedAfter((ids) => [...ids, asked.id]);
+    stopGeneration();
+  };
+
   const handleSend = async (
     text: string,
     attachments?: import("@/components/chat/ChatInput").AttachedFile[],
@@ -365,7 +390,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     // @imagen va también el formato por defecto de Configuración.
     const opts: Record<string, unknown> = {};
     if (complement) opts.complement = complement;
-    if (complement === "image" && imageFormat !== "auto") opts.image_options = { aspect_ratio: imageFormat };
+    if (complement === "image" && imageFormat !== "auto" && !NAMES_FORMAT.test(text)) opts.image_options = { aspect_ratio: imageFormat };
     if (!attachments || attachments.length === 0) {
       return sendMessage(text, opts as never);
     }
@@ -484,6 +509,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                 day={day.data}
                 inboxCount={inboxCount}
                 onOpenDay={() => showDay(true)}
+                stoppedAfter={stoppedAfter}
               />
             )}
             {route.kind === "galeria" && (
@@ -531,7 +557,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
             <ChatInput
               ref={chatInputRef}
               onSend={handleSend}
-              onStop={stopGeneration}
+              onStop={handleStop}
               loading={loading}
               queuedCount={queuedCount}
               imageEngine={imageEngine}

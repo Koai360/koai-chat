@@ -34,7 +34,7 @@ export function LoginScreen({ mountGoogleButton, error, loading }: LoginScreenPr
             <NoaAnimatedLogo
               variant="hero"
               glow
-              className="absolute top-0 left-1/2 h-full w-[180%] md:w-[150%] max-w-none -translate-x-1/2"
+              className="absolute top-0 left-1/2 h-full w-[180%]! md:w-[150%]! max-w-none -translate-x-1/2"
             />
           </div>
           <p className="hidden md:block absolute bottom-[7%] inset-x-0 text-center text-[18px] tracking-[-0.02em] text-[var(--color-text-body)]">

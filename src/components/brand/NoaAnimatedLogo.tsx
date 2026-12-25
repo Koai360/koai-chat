@@ -697,8 +697,8 @@ export function NoaAnimatedLogo({
     const seen =
       typeof IntersectionObserver === "undefined"
         ? null
-        : new IntersectionObserver(([entry]) => {
-            visible = entry.isIntersecting;
+        : new IntersectionObserver((entries) => {
+            visible = entries[entries.length - 1].isIntersecting; // la última: pueden llegar juntas
             if (visible) refresh();
           });
     seen?.observe(canvas);

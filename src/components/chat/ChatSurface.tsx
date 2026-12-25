@@ -19,6 +19,8 @@ interface ChatSurfaceProps {
   day?: PanelData | null;
   inboxCount?: number | null;
   onOpenDay?: () => void;
+  /** Mensajes de la persona cuya respuesta se detuvo a mano (sólo esta sesión). */
+  stoppedAfter?: string[];
 }
 
 /** Mensajes visibles inicialmente — conversaciones largas se renderizaban
@@ -48,6 +50,7 @@ export function ChatSurface({
   day,
   inboxCount,
   onOpenDay,
+  stoppedAfter = [],
 }: ChatSurfaceProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -197,7 +200,11 @@ export function ChatSurface({
           const showAvatar = !prev || prev.role !== msg.role;
           return (
             <div key={msg.id} className="msg-cv">
-              <MessageBubble message={msg} showAvatar={showAvatar} />
+              <MessageBubble
+                message={msg}
+                showAvatar={showAvatar}
+                stopped={prev?.role === "user" && stoppedAfter.includes(prev.id)}
+              />
             </div>
           );
         })}

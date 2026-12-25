@@ -14,11 +14,14 @@ import type { ChatMessage } from "@/types/api";
 interface MessageBubbleProps {
   message: ChatMessage;
   showAvatar: boolean;
+  /** La persona detuvo esta respuesta: queda en gris, no como terminada. */
+  stopped?: boolean;
 }
 
 export const MessageBubble = memo(function MessageBubble({
   message,
   showAvatar,
+  stopped = false,
 }: MessageBubbleProps) {
   const isUser = message.role === "user";
   // S163: tap en imagen → lightbox con botón Descargar (share sheet iOS)
@@ -99,7 +102,7 @@ export const MessageBubble = memo(function MessageBubble({
   // del contenedor; la única concesión es una sangría de 12px bajo el logo.
   return (
     <div className="flex flex-col gap-1.5 px-4 md:px-6 py-2">
-      {showAvatar && <NoaInkMark state={message.notice === "interrupted" ? "error" : "done"} />}
+      {showAvatar && <NoaInkMark state={message.notice === "interrupted" ? "error" : stopped ? "stopped" : "done"} />}
       <div className="min-w-0 space-y-3 pl-3">
         {segments.map((seg, i) =>
           seg.kind === "text" ? (

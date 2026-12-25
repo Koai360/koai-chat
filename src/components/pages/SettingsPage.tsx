@@ -405,7 +405,7 @@ function ImagesTab({ imageEngine, onImageEngineChange, imageFormat, onImageForma
           />
           <SelectField
             label="Formato por defecto"
-            hint="Se aplica al usar @imagen desde el botón + del chat. En los demás pedidos manda lo que escribas."
+            hint="Se aplica al usar @imagen desde el botón + del chat. Si tu mensaje dice otro formato, manda el mensaje."
             value={format}
             options={IMAGE_FORMATS}
             onChange={onImageFormatChange}

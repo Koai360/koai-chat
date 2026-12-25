@@ -18,8 +18,10 @@ import {
   cleanRetiredPieces,
   findAffectedProjects,
   markRetiredPieces,
+  reservePieces,
   type AffectedProject,
 } from "@/components/studio/studioStore";
+import { reconcileRetired } from "@/components/studio/retiredSync";
 import type {
   GalleryFilter,
   GalleryImage,
@@ -209,44 +211,64 @@ export function GalleryPage({
 
   // Antes de confirmar: qué lienzos de esta cuenta pierden las piezas elegidas
   const leaving = pending && (pending.kind === "delete" || toPrivate) ? pending : null;
-  const [checked, setChecked] = useState<{ action: PendingAction; projects: AffectedProject[] | null } | null>(null);
+  const [checked, setChecked] = useState<{
+    action: PendingAction;
+    projects: AffectedProject[] | null;
+    changed?: boolean;
+  } | null>(null);
+  const [retry, setRetry] = useState(0);
+  const findProjects = useCallback(
+    (ids: string[]) =>
+      findAffectedProjects(ownerKey, ids).catch((err) => {
+        console.warn("[Gallery] studio lookup failed", err);
+        return null;
+      }),
+    [ownerKey],
+  );
   useEffect(() => {
     if (!leaving) return;
     let alive = true;
-    const settle = (projects: AffectedProject[] | null) => {
+    void findProjects(leaving.ids).then((projects) => {
       if (alive) setChecked({ action: leaving, projects });
-    };
-    findAffectedProjects(ownerKey, leaving.ids).then(settle, (err) => {
-      console.warn("[Gallery] studio lookup failed", err);
-      settle(null);
     });
     return () => {
       alive = false;
     };
-  }, [leaving, ownerKey]);
+  }, [leaving, findProjects, retry]);
   const known = checked && checked.action === pending ? checked : null;
   // Al volver a general nada sale de los lienzos: no hay qué comprobar
   const lookup: ProjectLookup = !leaving ? [] : known ? (known.projects?.map((p) => p.name) ?? "unknown") : null;
+  const pendingRef = useRef(pending);
+  useEffect(() => {
+    pendingRef.current = pending;
+  }, [pending]);
 
   /** Saca de los lienzos lo que el servidor ya confirmó. Un fallo se avisa y queda para reintentar. */
-  const cleanStudio = async (ids: string[], expected: AffectedProject[] | null, durable: boolean) => {
+  const cleanStudio = async (ids: string[], expected: AffectedProject[]) => {
     try {
       const cleaned = await cleanRetiredPieces(ownerKey);
       if (cleaned.length) toast.info(`Lienzos actualizados: ${quoted(cleaned)}`);
     } catch (err) {
       console.warn("[Gallery] studio cleanup failed", err);
-      const left = expected?.filter((p) => p.pieces.some((id) => ids.includes(id)));
-      // Ningún lienzo las usaba al preguntar, y la marca queda por si eso cambió
-      if (left && !left.length && durable) return;
-      toast.error(
-        left?.length ? `Falta retirar imágenes de: ${quoted(left)}` : "No se pudo comprobar si algún lienzo usaba las imágenes",
-        {
-          duration: 15_000,
-          description: durable
-            ? "No se van a mostrar ahí. La limpieza se reintenta al abrir Creación de imágenes."
-            : "Abrí Creación de imágenes antes de cerrar NOA para reintentar la limpieza.",
-        },
-      );
+      const left = expected.filter((p) => p.pieces.some((id) => ids.includes(id)));
+      if (!left.length) return;
+      toast.error(`Falta retirar imágenes de: ${quoted(left)}`, {
+        duration: 15_000,
+        description: "No se van a mostrar ahí. La limpieza se reintenta al abrir Creación de imágenes.",
+      });
+    }
+  };
+
+  /** Sin respuesta clara del servidor (o con error), su listado dice si el cambio se hizo. */
+  const settleDoubts = async (owner: string, from: GalleryView, ids: string[]) => {
+    try {
+      const gone = (await reconcileRetired(ownerKey)).filter((id) => ids.includes(id));
+      // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
+      if (from !== "all" || !gone.length) return;
+      confirmRemoval(owner, from, gone);
+      toast.info(`El cambio sí se había hecho: ${imagesLabel(gone.length)}`);
+    } catch (err) {
+      console.warn("[Gallery] reconcile failed", err);
     }
   };
 
@@ -268,17 +290,13 @@ export function GalleryPage({
     const owner = currentOwner();
     const ids = pendingImages.map((i) => i.id);
     const leaves = action.kind === "delete" || toPrivate;
-    const expected = known?.projects ?? null;
-    const listedAt = new Map(pendingImages.map((i) => [i.id, i.listedAt ?? 0]));
+    const shown = known?.projects ?? [];
+    let expected = shown;
     const retired: string[] = [];
-    let durable = true;
     // Solo lo que el servidor confirmó sale de la galería y de los lienzos
     const settle = (gone: string[]) => {
       if (leaves) {
-        // Nunca anterior a los listados de donde salió, aunque el reloj se haya atrasado
-        const placedAt = (expected ?? []).map((p) => p.listedAt);
-        const pieces = new Map(gone.map((id) => [id, Math.max(Date.now(), listedAt.get(id) ?? 0, ...placedAt)]));
-        durable = markRetiredPieces(ownerKey, pieces) && durable;
+        markRetiredPieces(ownerKey, gone);
         retired.push(...gone);
       }
       confirmRemoval(owner, from, gone);
@@ -290,6 +308,24 @@ export function GalleryPage({
     };
     busyRef.current = true;
     setInFlight(pendingImages);
+    const stop = () => {
+      busyRef.current = false;
+      setInFlight(null);
+    };
+    if (leaves) {
+      // Otra pestaña pudo usar la pieza después de mostrar la lista: no se ejecuta sin avisarlo
+      const now = await findProjects(ids);
+      if (pendingRef.current !== action) return stop();
+      if (!now || now.some((p) => !shown.some((s) => s.id === p.id))) {
+        setChecked({ action, projects: now, changed: !!now });
+        return stop();
+      }
+      expected = now;
+      if (!reservePieces(ownerKey, ids)) {
+        toast.error("El almacenamiento del navegador está lleno o bloqueado. No se hizo ningún cambio.");
+        return stop();
+      }
+    }
     try {
       if (action.kind === "delete") {
         const done = await runInBatches(ids, confirmed(deleteImage));
@@ -338,9 +374,10 @@ export function GalleryPage({
       console.warn("[Gallery] action failed", err);
       toast.error("No se pudo completar la acción");
     }
-    busyRef.current = false;
-    setInFlight(null);
-    if (retired.length) await cleanStudio(retired, expected, durable);
+    stop();
+    if (retired.length) await cleanStudio(retired, expected);
+    const doubtful = leaves ? ids.filter((id) => !retired.includes(id)) : [];
+    if (doubtful.length) await settleDoubts(owner, from, doubtful);
   };
 
   const cancelPending = () => {
@@ -350,6 +387,11 @@ export function GalleryPage({
   const dialogProps = {
     images: pendingImages,
     projects: lookup,
+    projectsChanged: !!known?.changed,
+    onRetryProjects: () => {
+      setChecked(null);
+      setRetry((n) => n + 1);
+    },
     busy: !!inFlight,
     overViewer: !!pending?.fromViewer,
     onConfirm: () => void runPending(),

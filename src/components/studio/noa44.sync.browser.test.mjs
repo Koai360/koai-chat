@@ -46,6 +46,8 @@ async function start(names) {
       created_at: new Date(1.76e12 - i * 1000).toISOString(), hidden: false,
     })),
     fail: new Set(),
+    /** Aplica el cambio pero la respuesta no llega: "abort" se corta, "hang" no contesta nunca. */
+    lost: new Map(),
   };
   await ctx.route((url) => url.hostname !== "127.0.0.1", async (route) => {
     const req = route.request();
@@ -60,6 +62,8 @@ async function start(names) {
       if (api.fail.has(one[1])) return json({ detail: "falla simulada" }, 500);
       if (req.method() === "DELETE") api.images = api.images.filter((i) => i.id !== one[1]);
       else api.images.find((i) => i.id === one[1]).hidden = req.postDataJSON().hidden;
+      if (api.lost.get(one[1]) === "abort") return route.abort();
+      if (api.lost.get(one[1]) === "hang") return;
       return json({ ok: true });
     }
     if (url.pathname === "/api/chat/images") {
@@ -153,6 +157,37 @@ async function saved(page, name, check) {
   }
   assert.fail(`«${name}» no llegó al disco como se esperaba`);
 }
+/** Una transacción de escritura que no termina hasta `__holds[key]()`: deja en espera lo posterior. */
+const holdWrites = (page, key) =>
+  page.evaluate(
+    ([db, key]) =>
+      new Promise((resolve) => {
+        const req = indexedDB.open(db);
+        req.onsuccess = () => {
+          const tx = req.result.transaction(["projects", "images", "meta"], "readwrite");
+          let held = true;
+          (window.__holds ??= {})[key] = () => (held = false);
+          const spin = () => {
+            const r = tx.objectStore("meta").get("x");
+            r.onsuccess = () => held && spin();
+          };
+          tx.oncomplete = () => req.result.close();
+          spin();
+          resolve();
+        };
+      }),
+    [`noa44-studio:${USER.id}`, key],
+  );
+/** El aviso de otra pestaña, en el momento exacto que la prueba necesita. */
+const retireEvent = (page, id) =>
+  page.evaluate(
+    (key) => {
+      const newValue = String(Date.now() + 1000);
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+    },
+    `noa44-retired:${USER.id}:${id}`,
+  );
 const pieces = (p) => p.assets.map((a) => a.sourceId ?? "local");
 
 describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
@@ -278,23 +313,140 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
-  test("con la base bloqueada lo dice antes de confirmar y no da la limpieza por hecha", async () => {
-    const { ctx, page } = await start(["sofa"]);
+  test("con la base bloqueada no deja confirmar a ciegas; al recuperarse, «Reintentar» dice qué proyectos", async () => {
+    const { ctx, page, api } = await start(["sofa"]);
     await openInStudio(page, "sofa");
     await typed(page, "sofa", "texto");
     await page.evaluate(() => localStorage.setItem("prueba.falla", "bloqueada"));
-    await gallery(page);
+    await page.goto(`${base}#/galeria`);
     await page.reload();
     await tile(page, "sofa").click();
     await info(page);
     await page.getByRole("button", { name: "Eliminar imagen" }).click();
     await confirm(page).getByText("No se pudo comprobar qué lienzos").waitFor();
-    await accept(page, "Eliminar");
-    await page.getByText("No se pudo comprobar si algún lienzo usaba las imágenes").waitFor();
+    assert.ok(await confirm(page).getByRole("button", { name: "Eliminar", exact: true }).isDisabled());
     await page.evaluate(() => localStorage.removeItem("prueba.falla"));
-    await page.reload();
-    await studio(page);
+    await confirm(page).getByRole("button", { name: "Reintentar" }).click();
+    await confirm(page).getByText("Proyectos afectados: «sofa»").waitFor();
+    await accept(page, "Eliminar");
     await saved(page, "sofa", (p) => p.assets.length === 0);
+    assert.equal(api.images.length, 0);
+    await ctx.close();
+  });
+
+  test("sin dónde anotar la retirada no se le pide nada al servidor", async () => {
+    const { ctx, page, api } = await start(["farol"]);
+    await openInStudio(page, "farol");
+    await typed(page, "farol", "texto");
+    await gallery(page);
+    await page.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith("noa44-")) throw new DOMException("simulado", "QuotaExceededError");
+        return set.call(this, key, value);
+      };
+    });
+    await tile(page, "farol").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    await accept(page, "Eliminar");
+    await page.getByText("No se hizo ningún cambio").waitFor();
+    assert.equal(api.images.length, 1);
+    assert.deepEqual(pieces((await disk(page))[0]), ["g-farol"]);
+    await ctx.close();
+  });
+
+  test("se cierra la pestaña o se corta la respuesta: el listado del servidor decide", async () => {
+    const { ctx, page, api } = await start(["jarra", "copa"]);
+    for (const name of ["jarra", "copa"]) {
+      await openInStudio(page, name);
+      await typed(page, name, name);
+      await gallery(page);
+    }
+    // El servidor aplica el cambio pero la respuesta se corta.
+    api.lost.set("g-jarra", "abort");
+    const remove = async (tab, name) => {
+      await tile(tab, name).click();
+      await info(tab);
+      await tab.getByRole("button", { name: "Eliminar imagen" }).click();
+      await accept(tab, "Eliminar");
+    };
+    await remove(page, "jarra");
+    await page.getByText("El cambio sí se había hecho: 1 imagen").waitFor();
+    await tile(page, "jarra").waitFor({ state: "detached" });
+    await saved(page, "jarra", (p) => p.assets.length === 0);
+    // La pestaña muere con el pedido en curso.
+    api.lost.set("g-copa", "hang");
+    await remove(page, "copa");
+    while (api.images.length) await page.waitForTimeout(50);
+    assert.deepEqual(pieces((await disk(page)).find((p) => p.name === "copa")), ["g-copa"]);
+    await page.close();
+    const again = await ctx.newPage();
+    await again.goto(`${base}#/creacion-imagenes`);
+    await again.getByTitle("copa").waitFor();
+    await saved(again, "copa", (p) => p.assets.length === 0);
+    await again.getByTitle("copa").locator("img").waitFor({ state: "detached" });
+    await ctx.close();
+  });
+
+  test("si otra pestaña usa la pieza con el diálogo abierto, vuelve a pedir confirmación", async () => {
+    const { ctx, page, api } = await start(["tetera"]);
+    await tile(page, "tetera").click();
+    await info(page);
+    await page.getByRole("button", { name: "Eliminar imagen" }).click();
+    await confirm(page).getByRole("button", { name: "Eliminar", exact: true, disabled: false }).waitFor();
+    assert.equal(await confirm(page).getByText("Proyectos afectados").count(), 0);
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/galeria`);
+    await openInStudio(B, "tetera");
+    await typed(B, "tetera", "en B");
+    await accept(page, "Eliminar");
+    await confirm(page).getByText("La lista de proyectos cambió").waitFor();
+    await confirm(page).getByText("Proyectos afectados: «tetera»").waitFor();
+    assert.equal(api.images.length, 1);
+    await accept(page, "Eliminar");
+    await saved(page, "tetera", (p) => p.assets.length === 0);
+    await ctx.close();
+  });
+
+  test("un gesto a medias no repone la referencia de una pieza retirada", async () => {
+    const { ctx, page } = await start(["globo"]);
+    await openInStudio(page, "globo");
+    await typed(page, "globo", "texto");
+    const box = await canvas(page, "globo").getByRole("button", { name: "globo, @Imagen 1" }).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await retireEvent(page, "g-globo");
+    await canvas(page, "globo").getByRole("button", { name: "globo, @Imagen 1" }).waitFor({ state: "detached" });
+    await page.mouse.up();
+    await typed(page, "globo", "después");
+    assert.deepEqual((await disk(page))[0].threads[0].selection, []);
+    await ctx.close();
+  });
+
+  test("un choque leído antes de la retirada no repone la pieza en pantalla", async () => {
+    const { ctx, page: A } = await start(["piano"]);
+    await openInStudio(A, "piano");
+    // Con una imagen local, resolver el choque necesita una segunda lectura.
+    await canvas(A, "piano").locator("input[type=file]").setInputFiles({ name: "local.png", mimeType: "image/png", buffer: PIXEL });
+    await typed(A, "piano", "base");
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/creacion-imagenes`);
+    await B.getByTitle("piano").click();
+    await typed(B, "piano", "de B");
+    await holdWrites(A, "antes");
+    await draft(A).fill("de A");
+    await A.waitForTimeout(700);
+    await holdWrites(A, "despues");
+    await A.evaluate(() => window.__holds.antes());
+    await A.waitForTimeout(400);
+    await retireEvent(A, "g-piano");
+    await A.evaluate(() => window.__holds.despues());
+    await canvas(A, "piano (copia)").waitFor();
+    await canvas(A, "piano (copia)").getByRole("button", { name: "Volver" }).click();
+    await A.getByTitle("piano", { exact: true }).click();
+    await canvas(A, "piano").getByRole("button", { name: "local" }).waitFor();
+    assert.equal(await A.locator('img[src*="piano"]').count(), 0);
     await ctx.close();
   });
 
@@ -302,32 +454,14 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     const { ctx, page } = await start(["lampara"]);
     await openInStudio(page, "lampara");
     await typed(page, "lampara", "primero");
-    await page.evaluate(
-      (db) =>
-        new Promise((resolve) => {
-          const req = indexedDB.open(db);
-          req.onsuccess = () => {
-            const tx = req.result.transaction(["projects", "images", "meta"], "readwrite");
-            let held = true;
-            window.__release = () => (held = false);
-            const spin = () => {
-              const r = tx.objectStore("meta").get("x");
-              r.onsuccess = () => held && spin();
-            };
-            tx.oncomplete = () => req.result.close();
-            spin();
-            resolve();
-          };
-        }),
-      `noa44-studio:${USER.id}`,
-    );
+    await holdWrites(page, "a");
     await draft(page).fill("último texto");
     await gallery(page); // sale con el guardado en cola
     await tile(page, "lampara").click();
     await info(page);
     await page.getByRole("button", { name: "Eliminar imagen" }).click();
     await page.waitForTimeout(300);
-    await page.evaluate(() => window.__release());
+    await page.evaluate(() => window.__holds.a());
     await accept(page, "Eliminar");
     await page.getByText("Lienzos actualizados: «lampara»").waitFor();
     const p = await saved(page, "lampara", (x) => x.threads[0].draft === "último texto");

@@ -5,14 +5,40 @@ import type { GalleryImage } from "./types";
 export type ProjectLookup = string[] | "unknown" | null;
 
 /** Aviso previo: qué proyectos del lienzo pierden estas imágenes y qué se conserva. */
-export function AffectedProjects({ images, lookup }: { images: GalleryImage[]; lookup: ProjectLookup }) {
+export function AffectedProjects({
+  images,
+  lookup,
+  changed,
+  onRetry,
+}: {
+  images: GalleryImage[];
+  lookup: ProjectLookup;
+  /** La lista cambió después de mostrarla: hay que volver a confirmar. */
+  changed: boolean;
+  onRetry: () => void;
+}) {
   if (lookup === null) return <p role="status">Comprobando si algún lienzo usa estas imágenes…</p>;
-  const names = [...new Set([...images.flatMap(projectNames), ...(lookup === "unknown" ? [] : lookup)])];
+  if (lookup === "unknown")
+    return (
+      <div role="alert" className="space-y-2 text-amber-300">
+        <p>
+          No se pudo comprobar qué lienzos usan estas imágenes. Cerrá otras pestañas de NOA o recargá si sigue pasando.
+        </p>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="h-11 px-4 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-white text-[14px] font-medium"
+        >
+          Reintentar
+        </button>
+      </div>
+    );
+  const names = [...new Set([...images.flatMap(projectNames), ...lookup])];
   return (
     <>
-      {lookup === "unknown" && (
+      {changed && (
         <p role="alert" className="text-amber-300">
-          No se pudo comprobar qué lienzos usan estas imágenes. Si alguno las tiene, también se retiran de ahí.
+          La lista de proyectos cambió mientras confirmabas. Revisala y volvé a confirmar.
         </p>
       )}
       {names.length > 0 && (

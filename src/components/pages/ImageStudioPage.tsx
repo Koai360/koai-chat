@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { ConsumptionPanel } from "@/components/studio/ConsumptionPanel";
 import { ProjectsList } from "@/components/studio/ProjectsList";
 import { StudioWorkspace, type SubmitPlan } from "@/components/studio/StudioWorkspace";
+import { reconcileRetired } from "@/components/studio/retiredSync";
 import { measureImage } from "@/components/studio/studioFiles";
 import { useStudioData } from "@/components/studio/studioStore";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
@@ -123,6 +124,11 @@ function Studio({
       mounted.current = false;
     };
   }, []);
+
+  // Traslados o borrados de la Galería que quedaron sin respuesta: decide el servidor.
+  useEffect(() => {
+    if (ready) reconcileRetired(ownerKey).catch((err) => console.warn("[Studio] reconcile failed", err));
+  }, [ready, ownerKey]);
 
   /** Lo vigente AHORA, para revalidar después de esperar. */
   const latest = useRef({ asset: initialAsset, unlocked: isUnlocked, projects });

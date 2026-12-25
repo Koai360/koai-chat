@@ -74,7 +74,7 @@ export interface StudioAsset {
   y: number;
   /** Id en la galería cuando la pieza viene de allí. */
   sourceId?: string;
-  /** Cuándo se pidió el listado general que la mostraba (ver `retireGalleryPieces`). */
+  /** Marca (`sharedNow`) del listado general que la mostraba (ver `retireGalleryPieces`). */
   sourceAt?: number;
 }
 
@@ -157,7 +157,7 @@ export interface InitialAsset {
   height?: number | null;
   /** Obligatorio: una pieza privada que entre como general acabaría escrita en disco. */
   hidden: boolean;
-  /** Cuándo se pidió el listado de donde salió. */
+  /** Marca (`sharedNow`) del listado de donde salió. */
   listedAt?: number;
 }
 
@@ -287,18 +287,21 @@ export function addPoint(
 
 const REMOVED_REF = "[imagen retirada]";
 
+const refLine = (r: PlanRef) => `${r.tag} · ${r.role} · ${r.name}`;
+const pointLine = (p: StudioPlan["points"][number], refs: PlanRef[]) =>
+  `Punto ${p.n} en ${refs.find((r) => r.id === p.id)?.tag ?? "?"} (${(p.x * 100).toFixed(2)}%, ${(p.y * 100).toFixed(2)}%) · ${p.note || "Seguir la solicitud"}`;
+
 /** Saca del plan ya enviado las referencias, los puntos y el nombre de una pieza retirada. */
 function scrubPlan(plan: StudioPlan, assetId: string): StudioPlan {
   if (![...plan.refs, ...plan.points].some((x) => x.id === assetId)) return plan;
   let { instructions } = plan;
-  for (const r of plan.refs) {
-    if (r.id !== assetId) continue;
-    const label = `${r.tag} · ${r.role} · `;
-    // Después del texto del usuario, que no se toca aunque diga lo mismo.
-    const at = instructions.indexOf(label + r.name, plan.source.length);
-    if (at >= 0)
-      instructions = instructions.slice(0, at) + label + REMOVED_REF + instructions.slice(at + label.length + r.name.length);
-  }
+  // Después del texto del usuario, que no se toca aunque diga lo mismo.
+  const swap = (line: string, by: string) => {
+    const at = instructions.indexOf(line, plan.source.length);
+    if (at >= 0) instructions = instructions.slice(0, at) + by + instructions.slice(at + line.length);
+  };
+  for (const p of plan.points) if (p.id === assetId) swap(`\n${pointLine(p, plan.refs)}`, "");
+  for (const r of plan.refs) if (r.id === assetId) swap(refLine(r), refLine({ ...r, name: REMOVED_REF }));
   return {
     ...plan,
     refs: plan.refs.filter((r) => r.id !== assetId),
@@ -326,7 +329,7 @@ export function removeAsset(p: StudioProject, assetId: string): StudioProject {
 
 /* ------------------------------------- piezas que salieron de la galería */
 
-/** Id de galería → momento en que el servidor confirmó que pasó a privada o se eliminó. */
+/** Id de galería → marca (`sharedNow`) de cuándo el servidor confirmó que pasó a privada o se eliminó. */
 export type RetiredPieces = ReadonlyMap<string, number>;
 
 /**
@@ -512,11 +515,8 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
 
   const instructions = [
     source,
-    ...refs.map((r) => `${r.tag} · ${r.role} · ${r.name}`),
-    ...points.map(
-      (p) =>
-        `Punto ${p.n} en ${refs.find((r) => r.id === p.id)?.tag ?? "?"} (${(p.x * 100).toFixed(2)}%, ${(p.y * 100).toFixed(2)}%) · ${p.note || "Seguir la solicitud"}`,
-    ),
+    ...refs.map(refLine),
+    ...points.map((p) => pointLine(p, refs)),
     keep,
     copy ? `Texto exacto en capa separada · ${copy}` : "",
     brand.name ? `Marca · ${brand.name} · ${[brand.ink, brand.accent, brand.paper].filter(Boolean).join(" · ")}` : "",

@@ -6,13 +6,15 @@ import type { GalleryImage } from "./types";
 interface DeleteConfirmModalProps {
   images: GalleryImage[];
   projects: ProjectLookup;
+  projectsChanged: boolean;
+  onRetryProjects: () => void;
   busy: boolean;
   overViewer: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
-export function DeleteConfirmModal({ images, projects, ...props }: DeleteConfirmModalProps) {
+export function DeleteConfirmModal({ images, projects, projectsChanged, onRetryProjects, ...props }: DeleteConfirmModalProps) {
   return (
     <ConfirmDialog
       {...props}
@@ -21,10 +23,10 @@ export function DeleteConfirmModal({ images, projects, ...props }: DeleteConfirm
       confirmLabel="Eliminar"
       busyLabel="Eliminando…"
       danger
-      confirmDisabled={projects === null}
+      confirmDisabled={!Array.isArray(projects)}
     >
       <p>El borrado es definitivo.</p>
-      <AffectedProjects images={images} lookup={projects} />
+      <AffectedProjects images={images} lookup={projects} changed={projectsChanged} onRetry={onRetryProjects} />
     </ConfirmDialog>
   );
 }

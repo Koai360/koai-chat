@@ -9,7 +9,7 @@ export type GalleryImage = ChatImage & {
   cost_usd?: number | null;
   size_bytes?: number | null;
   projects?: Array<string | { name?: string }> | null;
-  /** Cuándo se pidió el listado que la trajo: decide si una retirada del lienzo la alcanza. */
+  /** Marca (`sharedNow`) de cuándo se pidió el listado que la trajo: decide si una retirada del lienzo la alcanza. */
   listedAt?: number;
 };
 

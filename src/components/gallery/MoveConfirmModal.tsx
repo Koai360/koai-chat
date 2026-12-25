@@ -8,6 +8,8 @@ import type { GalleryImage } from "./types";
 interface MoveConfirmModalProps {
   images: GalleryImage[];
   projects: ProjectLookup;
+  projectsChanged: boolean;
+  onRetryProjects: () => void;
   toPrivate: boolean;
   /** Falta configurar el PIN: no se puede mover a privado */
   needsSetup: boolean;
@@ -25,6 +27,8 @@ interface MoveConfirmModalProps {
 export function MoveConfirmModal({
   images,
   projects,
+  projectsChanged,
+  onRetryProjects,
   toPrivate,
   needsSetup,
   verify,
@@ -67,7 +71,7 @@ export function MoveConfirmModal({
       confirmLabel={askPin ? "Verificar PIN" : "Mover"}
       busyLabel={checking ? "Verificando…" : "Moviendo…"}
       busy={busy || checking}
-      confirmDisabled={needsSetup || (askPin ? !pin : projects === null)}
+      confirmDisabled={needsSetup || (askPin ? !pin : !Array.isArray(projects))}
       onConfirm={confirm}
     >
       {needsSetup ? (
@@ -75,7 +79,7 @@ export function MoveConfirmModal({
       ) : (
         <>
           {!toPrivate && <p>En la galería general se ven sin PIN.</p>}
-          {toPrivate && <AffectedProjects images={images} lookup={projects} />}
+          {toPrivate && <AffectedProjects images={images} lookup={projects} changed={projectsChanged} onRetry={onRetryProjects} />}
         </>
       )}
       {!needsSetup && askPin && (

@@ -9,6 +9,7 @@ import {
   type StudioProject,
   type StudioThread,
 } from "@/lib/noa44StudioTypes";
+import { sharedNow } from "@/lib/sharedClock";
 
 /**
  * Persistencia local DEFENSIVA del estudio (IndexedDB, con memoria de sesión de respaldo).
@@ -61,19 +62,11 @@ export interface AffectedProject {
   name: string;
   /** Ids de galería de las piezas que salen de él. */
   pieces: string[];
-  /** El listado más nuevo de donde salió alguna. */
-  listedAt: number;
 }
 
 const affected = (before: StudioProject, clean: StudioProject): AffectedProject => {
   const kept = new Set(clean.assets.map((a) => a.id));
-  const gone = before.assets.filter((a) => !kept.has(a.id));
-  return {
-    id: before.id,
-    name: before.name,
-    pieces: gone.flatMap((a) => a.sourceId ?? []),
-    listedAt: Math.max(0, ...gone.map((a) => a.sourceAt ?? 0)),
-  };
+  return { id: before.id, name: before.name, pieces: before.assets.flatMap((a) => (kept.has(a.id) ? [] : (a.sourceId ?? []))) };
 };
 
 /** Proyectos generales con alguna de las piezas, tomadas del listado que sea. */
@@ -111,58 +104,84 @@ const mergeRetired = (...lists: RetiredPieces[]): Map<string, number> => {
 /* ------------------------------------------------ retiradas por aplicar
  * Fuera de IndexedDB a propósito: si la base está bloqueada o sin espacio, la marca sobrevive y
  * se reintenta al abrir el lienzo. Una clave por pieza, para que dos pestañas no se pisen. De
- * paso, el evento `storage` avisa a las otras pestañas. */
+ * paso, el evento `storage` avisa a las otras pestañas.
+ *
+ * Antes de pedirle el cambio al servidor se RESERVA la marca. Así la confirmación siempre tiene
+ * dónde anotarse, y si la pestaña muere en el medio queda la duda por resolver (`retiredSync`). */
 
 const retiredPrefix = (ownerKey: string) => `noa44-retired:${encodeURIComponent(ownerKey)}:`;
-/** Respaldo si tampoco se puede escribir en localStorage (dura lo que la pestaña). */
-const unsaved = new Map<string, Map<string, number>>();
+const reservedPrefix = (ownerKey: string) => `noa44-retiring:${encodeURIComponent(ownerKey)}:`;
 const retireListeners = new Set<(ownerKey: string, pieces: RetiredPieces) => void>();
 
-function pendingRetired(ownerKey: string): RetiredPieces {
-  const pending = new Map(unsaved.get(ownerKey));
+function readMarks(prefix: string): Map<string, number> {
+  const marks = new Map<string, number>();
   try {
-    const prefix = retiredPrefix(ownerKey);
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith(prefix))
-        pending.set(decodeURIComponent(key.slice(prefix.length)), Number(localStorage.getItem(key)) || 0);
+        marks.set(decodeURIComponent(key.slice(prefix.length)), Number(localStorage.getItem(key)) || 0);
     }
   } catch {
-    // Sin localStorage queda el respaldo en memoria.
+    // Sin localStorage no se pudo reservar, así que tampoco hay marcas.
   }
-  return pending;
+  return marks;
 }
 
+const pendingRetired = (ownerKey: string): RetiredPieces => readMarks(retiredPrefix(ownerKey));
+
 function settleRetired(ownerKey: string, applied: RetiredPieces) {
-  const memory = unsaved.get(ownerKey);
   for (const [id, at] of applied) {
-    if (memory?.get(id) === at) memory.delete(id);
-    try {
-      const key = retiredPrefix(ownerKey) + encodeURIComponent(id);
-      if (localStorage.getItem(key) === String(at)) localStorage.removeItem(key);
-    } catch {
-      // Repetir una retirada ya aplicada no cambia nada.
+    const key = retiredPrefix(ownerKey) + encodeURIComponent(id);
+    if (localStorage.getItem(key) === String(at)) localStorage.removeItem(key);
+  }
+}
+
+/** Traslados o borrados pedidos cuyo resultado no se conoce, con la hora del pedido. */
+export const reservedPieces = (ownerKey: string): RetiredPieces => readMarks(reservedPrefix(ownerKey));
+
+/** Suelta reservas: el servidor dijo que las piezas siguen en la galería general. */
+export function releasePieces(ownerKey: string, sourceIds: string[]) {
+  for (const id of sourceIds) localStorage.removeItem(reservedPrefix(ownerKey) + encodeURIComponent(id));
+}
+
+/** Antes de pedir el traslado o borrado. Si devuelve `false` no se debe pedir: no habría dónde anotarlo. */
+export function reservePieces(ownerKey: string, sourceIds: string[]): boolean {
+  const at = String(Date.now());
+  const added: string[] = [];
+  try {
+    for (const id of sourceIds) {
+      localStorage.setItem(reservedPrefix(ownerKey) + encodeURIComponent(id), at);
+      added.push(id);
     }
+    return true;
+  } catch {
+    try {
+      releasePieces(ownerKey, added);
+    } catch {
+      // Sin localStorage no quedó nada escrito.
+    }
+    return false;
   }
 }
 
 /**
  * El servidor confirmó que estas piezas pasaron a privadas o se eliminaron. Sincrónico: desde aquí
  * ningún lienzo de esta cuenta las muestra ni las vuelve a guardar. Falta `cleanRetiredPieces`.
- * Devuelve `false` si la marca no sobrevivirá a cerrar la pestaña.
  */
-export function markRetiredPieces(ownerKey: string, pieces: RetiredPieces): boolean {
-  let durable = true;
-  for (const [id, at] of pieces) {
+export function markRetiredPieces(ownerKey: string, sourceIds: string[]) {
+  const at = sharedNow();
+  for (const id of sourceIds) {
+    const reserved = reservedPrefix(ownerKey) + encodeURIComponent(id);
     try {
+      // Primero se libera la reserva, que ocupa más: la marca entra aunque no quede espacio.
+      localStorage.removeItem(reserved);
       localStorage.setItem(retiredPrefix(ownerKey) + encodeURIComponent(id), String(at));
-    } catch {
-      durable = false;
-      const memory = unsaved.get(ownerKey) ?? new Map<string, number>();
-      unsaved.set(ownerKey, memory.set(id, at));
+    } catch (err) {
+      console.warn("[Studio] retired mark failed", err);
+      reservePieces(ownerKey, [id]);
     }
   }
+  const pieces: RetiredPieces = new Map(sourceIds.map((id) => [id, at]));
   retireListeners.forEach((listener) => listener(ownerKey, pieces));
-  return durable;
 }
 
 /** Sin IndexedDB: vive lo que viva la pestaña (se conserva al cambiar de página). */
@@ -370,8 +389,11 @@ function openBackend(ownerKey: string): Promise<Backend> {
       else resolve(memoryBackend(ownerKey));
     };
     try {
-      const open = indexedDB.open(`noa44-studio:${ownerKey}`, 1);
-      open.onupgradeneeded = () => {
+      // v2: mismas tablas. El cambio de número deja fuera a una pestaña con el código anterior, que
+      // guardaría sin aplicar las retiradas.
+      const open = indexedDB.open(`noa44-studio:${ownerKey}`, 2);
+      open.onupgradeneeded = (e) => {
+        if (e.oldVersion) return;
         open.result.createObjectStore(PROJECTS, { keyPath: "id" });
         open.result.createObjectStore(IMAGES);
         open.result.createObjectStore(META);
@@ -437,7 +459,11 @@ export function findAffectedProjects(ownerKey: string, sourceIds: string[]): Pro
   return inTime(
     settled(ownerKey).then(() =>
       withBackend(ownerKey, async (b) => {
-        if (!speaksForDisk(b)) throw new Error("No se pudo abrir el almacenamiento.");
+        if (!speaksForDisk(b)) {
+          // Vacía no guarda nada de nadie: el próximo intento vuelve a probar el disco.
+          if (!(await b.loadProjects()).projects.length) backends.delete(ownerKey);
+          throw new Error("No se pudo abrir el almacenamiento.");
+        }
         return b.findProjects(sourceIds);
       }),
     ),
@@ -544,7 +570,9 @@ export function useStudioData(ownerKey: string, onConflict: (originalId: string,
           // Lo último de esta pestaña (incluido lo tecleado mientras tanto) es la copia.
           const mine = latest();
           const copy = { ...mine, id: clash.copy.id, name: clash.copy.name, rev: clash.copy.rev };
-          mutate((prev) => [...prev.map((x) => (x.id === id ? clash.disk : x)), copy]);
+          // La lectura del disco puede ser anterior a una retirada que ya se aplicó en pantalla.
+          const disk = retireGalleryPieces(clash.disk, retiredRef.current);
+          mutate((prev) => [...prev.map((x) => (x.id === id ? disk : x)), copy]);
           // Sin depender de la página: si cambió desde la transacción, se escribe ya.
           if (mine !== clash.source) void save(copy);
           onConflictRef.current(id, clash.copy);

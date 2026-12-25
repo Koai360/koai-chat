@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchRatingsMap, listImages } from "@/lib/api";
+import { sharedNow } from "@/lib/sharedClock";
 import type { GalleryImage } from "./types";
 import type { Ratings } from "./imageMeta";
 import { currentOwner, loadMark, onRemoval, stillPresent, type GalleryView } from "./removals";
@@ -11,7 +12,7 @@ const merge = (prev: GalleryImage[], next: GalleryImage[]) => {
 
 /** El momento es el del PEDIDO: lo que cambió después no está reflejado en la respuesta. */
 const listGallery = async (opts: Parameters<typeof listImages>[0]) => {
-  const listedAt = Date.now();
+  const listedAt = sharedNow();
   const page = await listImages(opts);
   return { ...page, items: page.items.map((i): GalleryImage => ({ ...i, listedAt })) };
 };

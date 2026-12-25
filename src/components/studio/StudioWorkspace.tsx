@@ -93,6 +93,10 @@ export function StudioWorkspace({
   const editThread = (change: (t: StudioThread) => StudioThread, touch = false, threadId = thread.id) =>
     update((p) => updateThread(p, threadId, change), { touch });
 
+  /** Sobre lo vigente: si la pieza se retiró a mitad del gesto, no vuelve como referencia. */
+  const editPiece = (assetId: string, change: (t: StudioThread) => StudioThread, touch = false) =>
+    update((p) => (p.assets.some((a) => a.id === assetId) ? updateThread(p, thread.id, change) : p), { touch });
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -108,7 +112,7 @@ export function StudioWorkspace({
     if (toggleSelection(thread, assetId).reason === "full") toast.warning(`Máximo ${MAX_REFS} referencias.`);
     else if (toggleSelection(thread, assetId).reason === "has-points")
       toast.info("Tiene puntos: quita la referencia desde el chat.");
-    editThread((t) => toggleSelection(t, assetId).thread);
+    editPiece(assetId, (t) => toggleSelection(t, assetId).thread);
   };
 
   const mark = (assetId: string, x: number, y: number) => {
@@ -118,7 +122,7 @@ export function StudioWorkspace({
       return;
     }
     // Sobre el hilo vigente: una respuesta que llegue a la vez no se pierde.
-    editThread((t) => addPoint(t, assetId, x, y).thread, true);
+    editPiece(assetId, (t) => addPoint(t, assetId, x, y).thread, true);
   };
 
   const addImages = async (files: FileList | null) => {

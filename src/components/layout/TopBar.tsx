@@ -1,6 +1,6 @@
 import { PanelLeft, SquarePen } from "lucide-react";
 import { IconButton } from "@/components/ui/IconButton";
-import { ModelPicker } from "@/components/chat/ModelPicker";
+import { ModelModeBridge, ModelPicker } from "@/components/chat/ModelPicker";
 import type { ModelMode } from "@/lib/autoThinking";
 
 interface TopBarProps {
@@ -15,6 +15,8 @@ interface TopBarProps {
  *
  * Desktop NO usa este componente — el sidebar tiene su propio header.
  * Mobile: ☰ menu izq · ModelPicker centro · ✎ new chat der.
+ * En escritorio se oculta por CSS pero sigue montado: ModelModeBridge le pasa el modo
+ * al selector compacto del campo de escritura.
  *
  * Touch targets HIG iOS: 44×44 mínimo en los IconButtons.
  */
@@ -33,6 +35,7 @@ export function TopBar({ onMenu, onNewChat, modelMode, onModelModeChange }: TopB
       />
 
       <ModelPicker mode={modelMode} onChange={onModelModeChange} />
+      <ModelModeBridge mode={modelMode} onChange={onModelModeChange} />
 
       <IconButton
         icon={<SquarePen className="size-[20px]" strokeWidth={2} />}

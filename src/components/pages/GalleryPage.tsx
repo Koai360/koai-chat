@@ -1,904 +1,698 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Check, Download, EyeOff, Eye, Image as ImageIcon, Lock, Trash2, X } from "lucide-react";
-import { listImages, fetchRatingsMap, hideImage, deleteImage } from "@/lib/api";
-import { downloadOrShareImage } from "@/lib/downloadImage";
-import { cfImageVariant } from "@/lib/imageTransform";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EyeOff, Image as ImageIcon, Lock, Search } from "lucide-react";
+import { toast } from "sonner";
+import { tokenOwner } from "@/hooks/useAuth";
+import { ApiError, deleteImage, hideImage, verifyPrivatePin } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
-import { useModalBack } from "@/hooks/useModalBack";
-import type { ChatImage } from "@/types/api";
-import { cn } from "@/lib/cn";
-import { toast } from "sonner";
+import { BatchActionBar } from "@/components/gallery/BatchActionBar";
+import { DeleteConfirmModal } from "@/components/gallery/DeleteConfirmModal";
+import { ImageViewerModal } from "@/components/gallery/ImageViewerModal";
+import { MasonryGrid } from "@/components/gallery/MasonryGrid";
+import { MoveConfirmModal } from "@/components/gallery/MoveConfirmModal";
+import { filterImages, imagesLabel, ratingOf } from "@/components/gallery/imageMeta";
+import { confirmRemoval, currentOwner, type GalleryView } from "@/components/gallery/removals";
+import { useGalleryImages } from "@/components/gallery/useGalleryImages";
+import type { ProjectLookup } from "@/components/gallery/AffectedProjects";
+import {
+  CannotReserveError,
+  claimPieces,
+  cleanRetiredPieces,
+  findAffectedProjects,
+  findUncleanedProjects,
+  markRetiredPieces,
+  releasePieces,
+  type AffectedProject,
+} from "@/components/studio/studioStore";
+import type { RetiredPieces } from "@/lib/noa44StudioTypes";
+import { reconcileRetired } from "@/components/studio/retiredSync";
+import type {
+  GalleryFilter,
+  GalleryImage,
+  GalleryIntegrationProps,
+  GallerySort,
+} from "@/components/gallery/types";
 
-/**
- * GalleryPage — masonry de imágenes generadas + viewer modal.
- *
- * - Infinite scroll con cursor del backend
- * - 2-4 columnas según viewport
- * - Click → modal full-screen
- * - Tab "Privadas" cuando isUnlocked (galería con hidden=true)
- * - Botón en ImageViewer para mover entre normal/privada
- */
-type View = "all" | "private";
+/** Filtro, orden y búsqueda sobreviven a salir y volver a la galería (solo en memoria). */
+const memory: { owner: string; filter: GalleryFilter; sort: GallerySort; query: string } = {
+  owner: "",
+  filter: "all",
+  sort: "recent",
+  query: "",
+};
 
-export function GalleryPage() {
+/** Cerrar sesión no recarga la página: otra cuenta no hereda filtro ni búsqueda. */
+function recall() {
+  const owner = currentOwner();
+  if (memory.owner !== owner) {
+    Object.assign(memory, { owner, filter: "all", sort: "recent", query: "" });
+  }
+  return memory;
+}
+
+const PARALLEL = 6;
+
+/** Aplica `op` de a tandas y devuelve los ids que sí salieron bien. */
+async function runInBatches(ids: string[], op: (id: string) => Promise<void>): Promise<string[]> {
+  const done: string[] = [];
+  for (let i = 0; i < ids.length; i += PARALLEL) {
+    const chunk = ids.slice(i, i + PARALLEL);
+    const results = await Promise.allSettled(chunk.map(op));
+    done.push(...chunk.filter((_, n) => results[n].status === "fulfilled"));
+  }
+  return done;
+}
+
+interface PendingAction {
+  kind: "delete" | "move";
+  ids: string[];
+  /** Abierta sobre el visor: el diálogo no usa su propia entrada del historial */
+  fromViewer?: boolean;
+}
+
+const quoted = (projects: AffectedProject[]) =>
+  [...new Set(projects.map((p) => `«${p.name}»`))].join(", ");
+
+export function GalleryPage({
+  ownerKey,
+  onOpenInStudio,
+  onMoveToPrivate,
+  onMoveToGeneral,
+}: GalleryIntegrationProps) {
   const { hasPin, isUnlocked } = usePrivateMode();
-  const [view, setView] = useState<View>("all");
-  const [items, setItems] = useState<ChatImage[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [done, setDone] = useState(false);
-  // S158-b: errores ya no se disfrazan de empty state — error real + retry
-  const [loadError, setLoadError] = useState(false);
-  const [pageError, setPageError] = useState(false);
-  // S158-b: race guard Todas↔Privadas — respuesta vieja no pisa la vista nueva
-  const viewRef = useRef<View>(view);
-  const [ratings, setRatings] = useState<Record<string, number>>({});
-  const [modalImage, setModalImage] = useState<ChatImage | null>(null);
-  const observerRef = useRef<HTMLDivElement>(null);
-  // Brief Noa 07-05: selección múltiple — botón "Seleccionar" o long-press
+  const [chosenView, setView] = useState<GalleryView>("all");
+  // Bloquear saca la vista privada en el mismo render, sin esperar un efecto
+  const view: GalleryView = isUnlocked ? chosenView : "all";
+  if (chosenView !== view) setView(view);
+
+  const gallery = useGalleryImages(view, ownerKey);
+  const { ratings, hasMore, loading, loadMore } = gallery;
+  // La marca de privada viaja con la pieza: el lienzo nunca puede tomarla como general,
+  // ni siquiera si la sesión se bloquea entre el toque y la apertura.
+  const items = useMemo(
+    () =>
+      view === "private" ? gallery.items.map((i) => ({ ...i, hidden: true })) : gallery.items,
+    [view, gallery.items],
+  );
+
+  const [filter, setFilter] = useState(() => recall().filter);
+  const [sort, setSort] = useState(() => recall().sort);
+  const [query, setQuery] = useState(() => recall().query);
+  useEffect(() => {
+    if (view === "all") Object.assign(memory, { filter, sort, query });
+  }, [view, filter, sort, query]);
+
+  const visible = useMemo(
+    () => filterImages(items, ratings, filter, query, sort),
+    [items, ratings, filter, query, sort],
+  );
+  // Buscar, filtrar o reordenar trabaja sobre lo cargado: se ofrece traer el resto
+  const narrowed = filter !== "all" || sort !== "recent" || !!query.trim();
+
+  const [viewerId, setViewerId] = useState<string | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [confirmingBulk, setConfirmingBulk] = useState(false);
-  const [bulkBusy, setBulkBusy] = useState(false);
+  const [pending, setPending] = useState<PendingAction | null>(null);
+  // Las piezas de la acción en curso: el diálogo no se vacía a medida que se confirman
+  const [inFlight, setInFlight] = useState<GalleryImage[] | null>(null);
+  /** "claiming": todavía no se le pidió nada al servidor, «Atrás» cancela. */
+  const busyRef = useRef<"claiming" | "sending" | null>(null);
 
-  // Si la galería privada se bloquea mientras estoy viendo "Privadas", volvé a "Todas"
-  useEffect(() => {
-    if (view === "private" && !isUnlocked) setView("all");
-  }, [view, isUnlocked]);
-
-  const loadPage = useCallback(
-    async (before?: string, currentView: View = view) => {
-      try {
-        const { items: newItems, next_cursor } = await listImages({
-          limit: 24,
-          before,
-          hidden: currentView === "private",
-        });
-        // S158-b: si el usuario ya cambió de pestaña, descartar esta respuesta
-        if (viewRef.current !== currentView) return;
-        setItems((prev) => (before ? [...prev, ...newItems] : newItems));
-        setCursor(next_cursor || null);
-        setLoadError(false);
-        setPageError(false);
-        // review Codex: re-abrir el infinite scroll si vuelve a haber cursor
-        // (ej. noa:image-generated refresca cuando done ya era true)
-        setDone(!next_cursor);
-      } catch (err) {
-        console.warn("[GalleryPage] load failed", err);
-        if (viewRef.current !== currentView) return;
-        // S158-b: carga inicial fallida → estado de error con Reintentar (antes
-        // se mostraba "Sin imágenes aún" — parecía pérdida de datos). Fallo de
-        // paginación → botón "Cargar más" manual, NO done=true.
-        if (before) setPageError(true);
-        else setLoadError(true);
-      } finally {
-        if (viewRef.current === currentView) setLoading(false);
-      }
-    },
-    [view],
-  );
-
-  // Reset + reload cuando cambia view
-  useEffect(() => {
-    viewRef.current = view;
-    setItems([]);
-    setCursor(null);
-    setDone(false);
-    setLoadError(false);
-    setPageError(false);
-    setLoading(true);
-    setSelectMode(false);
-    setSelected(new Set());
-    setConfirmingBulk(false);
-    loadPage(undefined, view);
-  }, [view, loadPage]);
-
-  useEffect(() => {
-    fetchRatingsMap()
-      .then(setRatings)
-      .catch(() => {});
-  }, []);
-
-  // Auto-refresh cuando se genera imagen nueva en el chat (S136).
-  // El backend persiste a chat_messages.image con ~1-3s de delay (R2 upload + INSERT).
-  // Esperamos 2.5s antes de re-fetch para que ya esté disponible en /api/chat/images.
-  useEffect(() => {
-    const handler = () => {
-      // Solo refresh si estoy viendo la vista "all" (las nuevas nunca son privadas)
-      if (view !== "all") return;
-      setTimeout(() => {
-        loadPage(undefined, "all");
-      }, 2500);
-    };
-    window.addEventListener("noa:image-generated", handler);
-    return () => window.removeEventListener("noa:image-generated", handler);
-  }, [view, loadPage]);
-
-  // Infinite scroll
-  useEffect(() => {
-    if (!observerRef.current || done || loading) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting && cursor) {
-          setLoading(true);
-          loadPage(cursor, view);
-        }
-      },
-      { threshold: 0.1 },
-    );
-    obs.observe(observerRef.current);
-    return () => obs.disconnect();
-  }, [cursor, done, loading, loadPage, view]);
-
-  const handleToggleHidden = useCallback(
-    async (image: ChatImage) => {
-      const nextHidden = !image.hidden;
-      try {
-        await hideImage(image.id, nextHidden);
-        toast.success(nextHidden ? "Movida a galería privada" : "Movida a galería normal");
-        setItems((prev) => prev.filter((i) => i.id !== image.id));
-        setModalImage(null);
-      } catch (err) {
-        toast.error("No se pudo mover la imagen");
-        console.warn("[GalleryPage] hide failed", err);
-      }
-    },
-    [],
-  );
-
-  // S161: borrar imagen desde el viewer (icono → confirmar → delete)
-  const handleDelete = useCallback(async (image: ChatImage) => {
-    try {
-      await deleteImage(image.id);
-      toast.success("Imagen eliminada");
-      setItems((prev) => prev.filter((i) => i.id !== image.id));
-      setModalImage(null);
-    } catch (err) {
-      toast.error("No se pudo eliminar la imagen");
-      console.warn("[GalleryPage] delete failed", err);
-      throw err;
-    }
-  }, []);
-
-  // ── Selección múltiple (brief Noa 07-05) ──────────────────────────────
   const exitSelectMode = useCallback(() => {
     setSelectMode(false);
     setSelected(new Set());
-    setConfirmingBulk(false);
   }, []);
 
-  const toggleSelected = useCallback((img: ChatImage) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(img.id)) next.delete(img.id);
-      else next.add(img.id);
-      return next;
-    });
-    setConfirmingBulk(false);
-  }, []);
+  // Cambiar de vista (o bloquear) no arrastra visor, selección ni diálogos
+  const [shownView, setShownView] = useState(view);
+  if (shownView !== view) {
+    setShownView(view);
+    setViewerId(null);
+    setSelectMode(false);
+    setSelected(new Set());
+    setPending(null);
+    // Privada empieza limpia; General recupera lo suyo
+    const saved = view === "all" ? recall() : null;
+    setFilter(saved?.filter ?? "all");
+    setSort(saved?.sort ?? "recent");
+    setQuery(saved?.query ?? "");
+  }
 
-  // Long-press sobre un tile activa el modo y selecciona ese tile
-  const enterSelectWith = useCallback((img: ChatImage) => {
-    setSelectMode(true);
-    setSelected(new Set([img.id]));
-  }, []);
+  // Lo que sale del filtro sale de la selección: nunca se borra algo que no se ve
+  const selectedVisible = useMemo(
+    () => new Set(visible.filter((i) => selected.has(i.id)).map((i) => i.id)),
+    [visible, selected],
+  );
+  if (selectedVisible.size !== selected.size) setSelected(selectedVisible);
 
-  // Escape sale del modo selección (desktop)
+  const viewerIndex = viewerId ? visible.findIndex((i) => i.id === viewerId) : -1;
+  const viewerImage = viewerIndex >= 0 ? visible[viewerIndex] : null;
+  if (viewerId && !viewerImage) setViewerId(null);
+
+  // Cerca del final del visor se pide la página siguiente
   useEffect(() => {
-    if (!selectMode) return;
+    if (!narrowed && hasMore && viewerIndex >= 0 && viewerIndex >= visible.length - 3) {
+      void loadMore();
+    }
+  }, [narrowed, hasMore, viewerIndex, visible.length, loadMore]);
+
+  const visibleRef = useRef(visible);
+  useEffect(() => {
+    visibleRef.current = visible;
+  }, [visible]);
+  const step = useCallback((direction: 1 | -1) => {
+    setViewerId((id) => {
+      const list = visibleRef.current;
+      const next = list[list.findIndex((i) => i.id === id) + direction];
+      return next ? next.id : id;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!selectMode || pending) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") exitSelectMode();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [selectMode, exitSelectMode]);
+  }, [selectMode, pending, exitSelectMode]);
 
-  // Bulk sobre los seleccionados: allSettled → los que fallan quedan en la
-  // grilla y se reporta el conteo (nunca "todo OK" si algo falló).
-  const runBulk = useCallback(
-    async (op: (id: string) => Promise<void>, okMsg: (n: number) => string, failMsg: (n: number) => string) => {
-      if (bulkBusy || selected.size === 0) return;
-      setBulkBusy(true);
-      const ids = Array.from(selected);
-      const results = await Promise.allSettled(ids.map((id) => op(id)));
-      const okIds = new Set(ids.filter((_, i) => results[i].status === "fulfilled"));
-      const failedCount = ids.length - okIds.size;
-      if (okIds.size > 0) setItems((prev) => prev.filter((i) => !okIds.has(i.id)));
-      if (okIds.size > 0) toast.success(okMsg(okIds.size));
-      if (failedCount > 0) toast.error(failMsg(failedCount));
-      setBulkBusy(false);
-      exitSelectMode();
-    },
-    [bulkBusy, selected, exitSelectMode],
-  );
+  // Scroll infinito (con filtro activo no: se usa el botón «Cargar todas»)
+  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
+  const autoLoad = hasMore && !loading && !gallery.pageError && (!narrowed || items.length === 0);
+  useEffect(() => {
+    if (!sentinel || !autoLoad) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries[0].isIntersecting) void loadMore();
+    });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [sentinel, autoLoad, loadMore]);
 
-  const handleBulkDelete = () =>
-    runBulk(
-      (id) => deleteImage(id),
-      (n) => (n === 1 ? "1 imagen eliminada" : `${n} imágenes eliminadas`),
-      (n) => (n === 1 ? "1 imagen no se pudo eliminar" : `${n} imágenes no se pudieron eliminar`),
-    );
+  const viewRef = useRef(view);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
 
-  const handleBulkHide = () => {
-    const nextHidden = view === "all";
-    return runBulk(
-      (id) => hideImage(id, nextHidden),
-      (n) =>
-        nextHidden
-          ? n === 1 ? "1 imagen movida a privada" : `${n} imágenes movidas a privada`
-          : n === 1 ? "1 imagen movida a galería normal" : `${n} imágenes movidas a galería normal`,
-      (n) => (n === 1 ? "1 imagen no se pudo mover" : `${n} imágenes no se pudieron mover`),
-    );
+  const request = (action: PendingAction) => {
+    if (busyRef.current) toast.info("Esperá a que termine la acción en curso");
+    else setPending(action);
   };
 
-  const showPrivateTab = hasPin && isUnlocked;
+  const toggleSelected = (image: GalleryImage) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(image.id)) next.add(image.id);
+      return next;
+    });
+  };
+
+  // ── Acciones confirmadas ──────────────────────────────────────────────
+  const pendingImages = pending
+    ? (inFlight ?? items.filter((i) => pending.ids.includes(i.id)))
+    : [];
+  const toPrivate = view === "all";
+  const customMove = toPrivate ? onMoveToPrivate : onMoveToGeneral;
+
+  // Antes de confirmar: qué lienzos de esta cuenta pierden las piezas elegidas
+  const leaving = pending && (pending.kind === "delete" || toPrivate) ? pending : null;
+  const [checked, setChecked] = useState<{
+    action: PendingAction;
+    projects: AffectedProject[] | null;
+    changed?: boolean;
+  } | null>(null);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!leaving) return;
+    let alive = true;
+    const settle = (projects: AffectedProject[] | null) => {
+      if (alive) setChecked({ action: leaving, projects });
+    };
+    findAffectedProjects(ownerKey, leaving.ids).then(settle, (err) => {
+      console.warn("[Gallery] studio lookup failed", err);
+      settle(null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [leaving, ownerKey, retry]);
+  const known = checked && checked.action === pending ? checked : null;
+  // Al volver a general nada sale de los lienzos: no hay qué comprobar
+  const lookup: ProjectLookup = !leaving ? [] : known ? (known.projects?.map((p) => p.name) ?? "unknown") : null;
+  const pendingRef = useRef(pending);
+  useEffect(() => {
+    pendingRef.current = pending;
+    return () => {
+      pendingRef.current = null;
+    };
+  }, [pending]);
+
+  /** Saca de los lienzos lo que el servidor ya confirmó. Un fallo se avisa y queda para reintentar. */
+  const cleanStudio = async (owner: string, expected: AffectedProject[] | null) => {
+    try {
+      const cleaned = await cleanRetiredPieces(ownerKey);
+      if (cleaned.length && currentOwner() === owner) toast.info(`Lienzos actualizados: ${quoted(cleaned)}`);
+    } catch (err) {
+      console.warn("[Gallery] studio cleanup failed", err);
+      // Lo que sigue en el disco ahora, con las copias que se hayan guardado durante el pedido
+      const left = await findUncleanedProjects(ownerKey).catch(() => null);
+      // Los nombres son de quien lo pidió: no se muestran si ya entró otra cuenta
+      if (left?.length === 0 || currentOwner() !== owner) return;
+      // Sin poder leer el disco se nombran los que se conocían: puede haber más, de una retirada anterior
+      const title = left
+        ? `Falta retirar imágenes de: ${quoted(left)}`
+        : expected?.length
+          ? `Falta retirar imágenes de: ${quoted(expected)} y quizá de otros lienzos`
+          : "Puede faltar retirar imágenes de tus lienzos";
+      toast.error(title, {
+        duration: 15_000,
+        description: "No se van a mostrar ahí. La limpieza se reintenta al abrir Creación de imágenes.",
+      });
+    }
+  };
+
+  /** Sin respuesta clara del servidor (o con error), su listado dice si el cambio se hizo. */
+  const settleDoubts = async (
+    owner: string,
+    from: GalleryView,
+    ids: string[],
+    answered: RetiredPieces,
+  ) => {
+    let gone: string[];
+    try {
+      gone = await reconcileRetired(ownerKey, answered);
+    } catch (err) {
+      console.warn("[Gallery] reconcile failed", err);
+      return;
+    }
+    if (!gone.length) return;
+    // También lo que quedó en duda en un intento anterior
+    confirmRemoval(owner, "all", gone);
+    const affected = await findAffectedProjects(ownerKey, gone).catch(() => null);
+    // Lo borrado desde Privada nunca está en General: ahí el listado no dice nada
+    const mine = gone.filter((id) => ids.includes(id));
+    if (from === "all" && mine.length) toast.info(`El cambio sí se había hecho: ${imagesLabel(mine.length)}`);
+    await cleanStudio(owner, affected);
+  };
+
+  const finish = (action: PendingAction, from: GalleryView, done: string[]) => {
+    setPending((current) => (current === action ? null : current));
+    const failed = action.ids.filter((id) => !done.includes(id));
+    // Lo que falló queda seleccionado para reintentar, si se sigue en la misma vista
+    if (selectMode && !action.fromViewer && viewRef.current === from) {
+      setSelected(new Set(failed));
+      if (!failed.length) setSelectMode(false);
+    }
+    return failed.length;
+  };
+
+  const runPending = async () => {
+    if (!pending || busyRef.current || !pendingImages.length) return;
+    const action = pending;
+    const from = view;
+    const owner = currentOwner();
+    const ids = pendingImages.map((i) => i.id);
+    const leaves = action.kind === "delete" || toPrivate;
+    const shown = known?.projects ?? [];
+    let expected = shown;
+    let claimed: RetiredPieces = new Map();
+    let release = () => {};
+    const retired: string[] = [];
+    /** Reservas cuyo pedido el servidor contestó con un error: ese pedido ya no puede aplicarse después (un 502–504 sí). */
+    const answered = new Map<string, readonly string[]>();
+    // Solo lo que el servidor confirmó sale de la galería y de los lienzos
+    const settle = (gone: string[]) => {
+      if (leaves) {
+        markRetiredPieces(ownerKey, new Map(gone.map((id) => [id, claimed.get(id) ?? []])));
+        retired.push(...gone);
+      }
+      confirmRemoval(owner, from, gone);
+    };
+    // Cada pieza se confirma apenas responde: puede haber ya otra Galería en pantalla
+    const confirmed = (op: (id: string) => Promise<void>) => async (id: string) => {
+      // Entró otra cuenta con el lote a medias: lo que falta no sale con sus credenciales
+      if (tokenOwner() !== ownerKey) throw new Error("La sesión es de otra cuenta.");
+      try {
+        await op(id);
+      } catch (err) {
+        if (err instanceof ApiError && err.status <= 500) answered.set(id, claimed.get(id) ?? []);
+        throw err;
+      }
+      settle([id]);
+    };
+    busyRef.current = leaves ? "claiming" : "sending";
+    setInFlight(pendingImages);
+    const stop = () => {
+      release();
+      busyRef.current = null;
+      setInFlight(null);
+    };
+    if (leaves) {
+      // Otra pestaña pudo usar la pieza después de mostrar la lista: no se ejecuta sin avisarlo
+      try {
+        const claim = await claimPieces(ownerKey, ids);
+        claimed = claim.claimed;
+        release = claim.finish;
+        expected = claim.projects;
+      } catch (err) {
+        console.warn("[Gallery] claim failed", err);
+        if (pendingRef.current !== action) toast.info("Cancelado: no se hizo ningún cambio");
+        else if (err instanceof CannotReserveError)
+          toast.error("El almacenamiento del navegador está lleno o bloqueado. No se hizo ningún cambio.");
+        else setChecked({ action, projects: null });
+        return stop();
+      }
+      const changed = expected.some((p) => !shown.some((s) => s.id === p.id));
+      if (changed || pendingRef.current !== action) {
+        releasePieces(ownerKey, claimed);
+        if (pendingRef.current !== action) toast.info("Cancelado: no se hizo ningún cambio");
+        else setChecked({ action, projects: expected, changed });
+        return stop();
+      }
+      busyRef.current = "sending";
+    }
+    try {
+      if (action.kind === "delete") {
+        const done = await runInBatches(ids, confirmed(deleteImage));
+        const failed = finish(action, from, done);
+        if (done.length) toast.success(`Eliminado: ${imagesLabel(done.length)}`);
+        if (failed) toast.error(`No se pudo eliminar: ${imagesLabel(failed)}`);
+      } else {
+        let done: string[];
+        if (customMove) {
+          done = await customMove(pendingImages);
+          settle(done);
+        } else {
+          done = await runInBatches(
+            ids,
+            confirmed((id) => hideImage(id, toPrivate)),
+          );
+        }
+        const failed = finish(action, from, done);
+        if (done.length) {
+          const destination: GalleryView = toPrivate ? "private" : "all";
+          toast.success(
+            `Movido a ${toPrivate ? "privado" : "la galería general"}: ${imagesLabel(done.length)}`,
+            // La privada solo se ofrece con la sesión abierta
+            !toPrivate || isUnlocked
+              ? {
+                  action: {
+                    label: "Ver",
+                    onClick: () => {
+                      // Sin filtros que oculten lo trasladado; solo los del destino
+                      if (destination === "all") {
+                        Object.assign(memory, { filter: "all", sort: "recent", query: "" });
+                      }
+                      setFilter("all");
+                      setSort("recent");
+                      setQuery("");
+                      setView(destination);
+                    },
+                  },
+                }
+              : undefined,
+          );
+        }
+        if (failed) toast.error(`No se pudo mover: ${imagesLabel(failed)}`);
+      }
+    } catch (err) {
+      console.warn("[Gallery] action failed", err);
+      toast.error("No se pudo completar la acción");
+    }
+    stop();
+    if (retired.length) await cleanStudio(
+        owner,
+        expected.filter((p) => p.pieces.some((id) => retired.includes(id))),
+      );
+    const doubtful = leaves ? ids.filter((id) => !retired.includes(id)) : [];
+    if (doubtful.length) await settleDoubts(owner, from, doubtful, answered);
+  };
+
+  const cancelPending = () => {
+    if (busyRef.current !== "sending") setPending(null);
+  };
+
+  const dialogProps = {
+    images: pendingImages,
+    projects: lookup,
+    projectsChanged: !!known?.changed,
+    onRetryProjects: () => {
+      setChecked(null);
+      setRetry((n) => n + 1);
+    },
+    busy: !!inFlight,
+    overViewer: !!pending?.fromViewer,
+    onConfirm: () => void runPending(),
+    onCancel: cancelPending,
+  };
 
   return (
     <div className="h-full flex flex-col">
-      <header className="px-6 pt-6 pb-3">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
+      <header className="px-3 md:px-6 pt-4 md:pt-6 pb-3 space-y-3">
+        <div className="flex items-center justify-between gap-3">
           <div>
-            <h1 className="display text-[24px] md:text-[28px] xl:text-[32px] font-semibold text-white mb-1">
+            <h1 className="display text-[24px] md:text-[28px] xl:text-[32px] font-semibold text-white">
               Galería
             </h1>
-            <p className="text-sm text-white/45">
-              {items.length > 0
-                ? `${items.length} ${view === "private" ? "privadas" : "imágenes"}`
-                : view === "private"
-                  ? "Imágenes privadas"
-                  : "Imágenes generadas"}
+            <p className="text-sm text-white/45" aria-live="polite">
+              {selectMode
+                ? `${selected.size} de ${visible.length} elegidas`
+                : items.length === 0
+                  ? view === "private"
+                    ? "Imágenes privadas"
+                    : "Imágenes generadas"
+                  : narrowed
+                    ? `${visible.length} de ${items.length}${hasMore ? " cargadas" : ""}`
+                    : `${items.length}${hasMore ? "+" : ""} ${view === "private" ? "privadas" : "imágenes"}`}
             </p>
           </div>
-
-          <div className="flex items-center gap-2">
-            {items.length > 0 && (
-              <button
-                onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-                className={cn(
-                  "h-11 px-4 rounded-full text-[14px] font-medium transition-all border",
-                  selectMode
-                    ? "bg-white text-black border-white"
-                    : "bg-[var(--color-bg-elevated)] text-white/75 hover:text-white border-white/[0.08]",
-                )}
-              >
-                {selectMode ? "Listo" : "Seleccionar"}
-              </button>
-            )}
-
-            {showPrivateTab && (
-              <div className="flex gap-1 bg-[var(--color-bg-elevated)] p-1 rounded-full border border-white/[0.08] shadow-[0_2px_12px_rgba(0,0,0,0.30)]">
-                <ViewTab active={view === "all"} onClick={() => setView("all")} label="Todas" />
-                <ViewTab
-                  active={view === "private"}
-                  onClick={() => setView("private")}
-                  label="Privadas"
-                  icon={<EyeOff className="size-4" />}
-                />
-              </div>
-            )}
-          </div>
+          {hasPin && isUnlocked && (
+            <div className="flex gap-1 bg-[var(--color-bg-elevated)] p-1 rounded-full border border-white/[0.08]">
+              <Pill active={view === "all"} onClick={() => setView("all")}>
+                General
+              </Pill>
+              <Pill active={view === "private"} onClick={() => setView("private")}>
+                <EyeOff className="size-4" />
+                Privada
+              </Pill>
+            </div>
+          )}
         </div>
+
+        <div className="flex items-center gap-2">
+          <label className="relative flex-1 min-w-0">
+            <Search className="size-4 text-white/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Buscar imágenes"
+              aria-label="Buscar imágenes"
+              className="w-full h-11 rounded-full bg-[var(--color-bg-elevated)] border border-white/[0.08] pl-10 pr-3 text-[16px] md:text-[14px] text-white placeholder:text-white/35"
+            />
+          </label>
+          {!selectMode && (
+            <button
+              type="button"
+              onClick={() => setSelectMode(true)}
+              disabled={!visible.length}
+              className="h-11 px-4 shrink-0 rounded-full text-[14px] font-medium border border-white/[0.08] bg-[var(--color-bg-elevated)] text-white/80 hover:text-white disabled:opacity-40"
+            >
+              Seleccionar
+            </button>
+          )}
+        </div>
+
+        {selectMode ? (
+          <BatchActionBar
+            count={selected.size}
+            total={visible.length}
+            privateView={view === "private"}
+            onAll={() => setSelected(new Set(visible.map((i) => i.id)))}
+            onNone={() => setSelected(new Set())}
+            onCancel={exitSelectMode}
+            onMove={() => request({ kind: "move", ids: [...selected] })}
+            onDelete={() => request({ kind: "delete", ids: [...selected] })}
+          />
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex gap-1">
+              <Pill active={filter === "all"} onClick={() => setFilter("all")}>
+                Todo
+              </Pill>
+              <Pill active={filter === "favorites"} onClick={() => setFilter("favorites")}>
+                Favoritas
+              </Pill>
+            </div>
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value as GallerySort)}
+              aria-label="Orden"
+              className="h-11 min-w-0 rounded-full bg-[var(--color-bg-elevated)] border border-white/[0.08] px-3 text-[14px] text-white/80"
+            >
+              <option value="recent">Recientes</option>
+              <option value="oldest">Más antiguas</option>
+              <option value="rating">Mejor valoradas</option>
+            </select>
+          </div>
+        )}
       </header>
 
       <div className="flex-1 overflow-y-auto px-3 md:px-6 pb-6">
         {items.length === 0 && loading ? (
-          <SkeletonMasonry />
-        ) : items.length === 0 && loadError ? (
-          <ErrorState onRetry={() => { setLoadError(false); setLoading(true); loadPage(undefined, view); }} />
-        ) : items.length === 0 ? (
-          <EmptyState view={view} hasPin={hasPin} />
+          <SkeletonGrid />
+        ) : gallery.loadError ? (
+          <Message title="No se pudo cargar la galería" text="Revisá tu conexión e intentá de nuevo.">
+            <SoftButton onClick={gallery.reload}>Reintentar</SoftButton>
+          </Message>
+        ) : items.length === 0 && !hasMore ? (
+          view === "private" ? (
+            <Message
+              icon={Lock}
+              title="Galería privada vacía"
+              text="Mové imágenes desde la galería general con «A privado»."
+            />
+          ) : (
+            <Message
+              title="Sin imágenes aún"
+              text='Pedile a Noa que genere algo: "dibuja un dashboard premium", "una mascota origami", etc.'
+            />
+          )
         ) : (
           <>
-            {/* S158-b: masonry con columnas JS (shortest-column) en vez de CSS
-                multicol — multicol REBALANCEA y reordena los tiles existentes
-                en cada página del infinite scroll. La distribución por prefijo
-                es determinística: el append nunca mueve lo ya pintado. */}
-            <MasonryColumns
-              items={items}
+            <MasonryGrid
+              items={visible}
               ratings={ratings}
               selectMode={selectMode}
               selectedIds={selected}
-              onTap={(img) => (selectMode ? toggleSelected(img) : setModalImage(img))}
-              onLongPress={enterSelectWith}
+              onTap={(image) => (selectMode ? toggleSelected(image) : setViewerId(image.id))}
+              onLongPress={(image) => {
+                setSelectMode(true);
+                setSelected(new Set([image.id]));
+              }}
             />
-            {pageError ? (
-              <div className="h-20 flex items-center justify-center">
-                <button
-                  onClick={() => { setPageError(false); setLoading(true); loadPage(cursor ?? undefined, view); }}
-                  className="px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-white/85 text-[13px] transition-colors"
-                >
-                  Cargar más
-                </button>
-              </div>
-            ) : !done && (
-              <div ref={observerRef} className="h-20 flex items-center justify-center">
-                {loading && <Skeleton width={100} height={12} className="rounded-full" />}
-              </div>
+            {gallery.ratingsError && (filter === "favorites" || sort === "rating") ? (
+              <Message title="No se pudieron cargar las valoraciones" text="Sin ellas no hay favoritas.">
+                <SoftButton onClick={gallery.reloadRatings}>Reintentar</SoftButton>
+              </Message>
+            ) : narrowed && visible.length === 0 && items.length > 0 && (
+              <Message title="Sin resultados" text="Probá con otra búsqueda o filtro." />
             )}
+            <div ref={setSentinel} className="min-h-20 flex flex-col items-center justify-center gap-2 pt-3">
+              {gallery.pageError ? (
+                <SoftButton onClick={() => void loadMore()}>Cargar más</SoftButton>
+              ) : narrowed && hasMore ? (
+                <SoftButton onClick={() => void gallery.loadAll()} disabled={gallery.loadingAll || loading}>
+                  {gallery.loadingAll
+                    ? `Cargando… ${items.length}`
+                    : `Cargar todas para buscar (${items.length} cargadas)`}
+                </SoftButton>
+              ) : (
+                loading && <Skeleton width={100} height={12} className="rounded-full" />
+              )}
+            </div>
           </>
         )}
       </div>
 
-      {/* Barra flotante de acciones bulk (brief Noa 07-05) */}
-      <AnimatePresence>
-        {selectMode && (
-          <motion.div
-            key="selection-bar"
-            initial={{ y: 72, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            exit={{ y: 72, opacity: 0 }}
-            transition={{ type: "spring", stiffness: 380, damping: 32 }}
-            className="fixed left-1/2 -translate-x-1/2 z-40 bottom-[calc(var(--sab)+1rem)] max-w-[calc(100vw-1.5rem)]"
-          >
-            {confirmingBulk ? (
-              <div className="flex items-center gap-2 h-12 pl-4 pr-1.5 rounded-full bg-black/80 backdrop-blur-xl border border-red-500/40 shadow-[0_4px_20px_rgba(0,0,0,0.55)]">
-                <span className="text-[13px] font-medium text-white whitespace-nowrap">
-                  ¿Eliminar {selected.size === 1 ? "1 imagen" : `${selected.size} imágenes`}?
-                </span>
-                <button
-                  onClick={() => setConfirmingBulk(false)}
-                  disabled={bulkBusy}
-                  className="h-9 px-3 rounded-full text-[13px] font-medium text-white/75 hover:text-white hover:bg-white/[0.08] transition-colors disabled:opacity-50"
-                >
-                  Cancelar
-                </button>
-                <button
-                  onClick={handleBulkDelete}
-                  disabled={bulkBusy}
-                  className="h-9 px-3.5 rounded-full bg-red-500/90 hover:bg-red-500 text-[13px] font-semibold text-white transition-colors disabled:opacity-60"
-                >
-                  {bulkBusy ? "Eliminando…" : "Eliminar"}
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-1.5 h-12 pl-4 pr-1.5 rounded-full bg-black/80 backdrop-blur-xl border border-white/15 shadow-[0_4px_20px_rgba(0,0,0,0.55)]">
-                <span className="text-[13px] font-medium text-white whitespace-nowrap tabular-nums">
-                  {selected.size === 0
-                    ? "Tocá para seleccionar"
-                    : selected.size === 1
-                      ? "1 seleccionada"
-                      : `${selected.size} seleccionadas`}
-                </span>
-                {(view === "private" || hasPin) && (
-                  <button
-                    onClick={handleBulkHide}
-                    disabled={bulkBusy || selected.size === 0}
-                    className="flex items-center gap-1.5 h-9 px-3 rounded-full text-[13px] font-medium text-white/85 hover:text-white hover:bg-white/[0.10] transition-colors disabled:opacity-40"
-                  >
-                    {view === "private" ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
-                    <span className="hidden sm:inline">
-                      {view === "private" ? "A normal" : "A privada"}
-                    </span>
-                  </button>
-                )}
-                <button
-                  onClick={() => setConfirmingBulk(true)}
-                  disabled={bulkBusy || selected.size === 0}
-                  className="flex items-center gap-1.5 h-9 px-3 rounded-full text-[13px] font-medium text-red-400 hover:text-red-300 hover:bg-red-500/[0.12] transition-colors disabled:opacity-40"
-                >
-                  <Trash2 className="size-4" />
-                  <span className="hidden sm:inline">Eliminar</span>
-                </button>
-                <button
-                  onClick={exitSelectMode}
-                  disabled={bulkBusy}
-                  className="size-9 rounded-full flex items-center justify-center text-white/60 hover:text-white hover:bg-white/[0.10] transition-colors disabled:opacity-40"
-                  aria-label="Salir de selección"
-                >
-                  <X className="size-4" strokeWidth={2.5} />
-                </button>
-              </div>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {viewerImage && (
+        <ImageViewerModal
+          image={viewerImage}
+          rating={ratingOf(viewerImage, ratings)}
+          index={viewerIndex}
+          total={visible.length}
+          suspended={!!pending}
+          onClose={() => {
+            setViewerId(null);
+            // Con la acción en curso el diálogo queda hasta que termine
+            if (busyRef.current !== "sending") setPending(null);
+          }}
+          onStep={step}
+          onMove={(image) => request({ kind: "move", ids: [image.id], fromViewer: true })}
+          onDelete={(image) => request({ kind: "delete", ids: [image.id], fromViewer: true })}
+          onOpenInStudio={onOpenInStudio}
+        />
+      )}
 
-      {/* S158-b: AnimatePresence — el exit fade del viewer estaba muerto
-          (desmontaba de golpe pese a tener exit definido) */}
-      <AnimatePresence>
-        {modalImage && (
-          <ImageViewer
-            key="image-viewer"
-            image={modalImage}
-            onClose={() => setModalImage(null)}
-            canMoveToPrivate={hasPin}
-            onToggleHidden={handleToggleHidden}
-            onDelete={handleDelete}
-          />
-        )}
-      </AnimatePresence>
+      {pending?.kind === "delete" && pendingImages.length > 0 && (
+        <DeleteConfirmModal {...dialogProps} />
+      )}
+      {pending?.kind === "move" && pendingImages.length > 0 && (
+        <MoveConfirmModal
+          {...dialogProps}
+          toPrivate={toPrivate}
+          needsSetup={toPrivate && !customMove && !hasPin}
+          verify={toPrivate && !customMove && hasPin && !isUnlocked ? verifyPrivatePin : undefined}
+        />
+      )}
     </div>
   );
 }
 
-function ViewTab({
+function Pill({
   active,
   onClick,
-  label,
-  icon,
+  children,
 }: {
   active: boolean;
   onClick: () => void;
-  label: string;
-  icon?: React.ReactNode;
+  children: React.ReactNode;
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
+      aria-pressed={active}
       className={cn(
-        "flex items-center gap-1.5 h-9 px-4 rounded-full text-[14px] font-medium transition-all",
-        active
-          ? "bg-white text-black"
-          : "text-white/60 hover:text-white hover:bg-white/[0.04]",
+        "flex items-center gap-1.5 h-9 px-3.5 rounded-full text-[14px] font-medium transition-colors",
+        active ? "bg-white text-black" : "text-white/60 hover:text-white hover:bg-white/[0.04]",
       )}
     >
-      {icon}
-      {label}
+      {children}
     </button>
   );
 }
 
-/** S158-b: distribución shortest-column estable — append nunca reordena. */
-function MasonryColumns({
-  items,
-  ratings,
-  selectMode,
-  selectedIds,
-  onTap,
-  onLongPress,
-}: {
-  items: ChatImage[];
-  ratings: Record<string, number>;
-  selectMode: boolean;
-  selectedIds: Set<string>;
-  onTap: (img: ChatImage) => void;
-  onLongPress: (img: ChatImage) => void;
-}) {
-  const cols = useColumnCount();
-  const columns: ChatImage[][] = Array.from({ length: cols }, () => []);
-  const heights = new Array(cols).fill(0);
-  for (const img of items) {
-    // Altura estimada ∝ h/w (las legacy sin dims asumen 1:1, mismo supuesto
-    // que el placeholder del tile)
-    const ratio =
-      img.width && img.height && img.width > 0 ? img.height / img.width : 1;
-    let target = 0;
-    for (let c = 1; c < cols; c++) if (heights[c] < heights[target]) target = c;
-    columns[target].push(img);
-    heights[target] += ratio;
-  }
-  return (
-    <div className="flex gap-2 md:gap-3 items-start">
-      {columns.map((col, ci) => (
-        <div key={ci} className="flex-1 min-w-0">
-          {col.map((img) => (
-            <GalleryTile
-              key={img.id}
-              image={img}
-              rating={ratings[img.id]}
-              selectMode={selectMode}
-              selected={selectedIds.has(img.id)}
-              onTap={() => onTap(img)}
-              onLongPress={() => onLongPress(img)}
-            />
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function useColumnCount(): number {
-  const get = () => {
-    if (typeof window === "undefined") return 2;
-    if (window.matchMedia("(min-width: 1280px)").matches) return 4;
-    if (window.matchMedia("(min-width: 768px)").matches) return 3;
-    return 2;
-  };
-  const [cols, setCols] = useState(get);
-  useEffect(() => {
-    const mq3 = window.matchMedia("(min-width: 768px)");
-    const mq4 = window.matchMedia("(min-width: 1280px)");
-    const update = () => setCols(get());
-    mq3.addEventListener("change", update);
-    mq4.addEventListener("change", update);
-    return () => {
-      mq3.removeEventListener("change", update);
-      mq4.removeEventListener("change", update);
-    };
-  }, []);
-  return cols;
-}
-
-function ErrorState({ onRetry }: { onRetry: () => void }) {
-  return (
-    <div className="flex flex-col items-center justify-center py-24 text-center">
-      <ImageIcon className="size-12 text-white/20 mb-3" />
-      <h2 className="text-lg text-white/85 mb-1">No se pudo cargar la galería</h2>
-      <p className="text-sm text-white/45 max-w-sm mb-4">
-        Revisá tu conexión e intentá de nuevo.
-      </p>
-      <button
-        onClick={onRetry}
-        className="px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-white/90 text-[14px] transition-colors"
-      >
-        Reintentar
-      </button>
-    </div>
-  );
-}
-
-function GalleryTile({
-  image,
-  rating,
-  selectMode,
-  selected,
-  onTap,
-  onLongPress,
-}: {
-  image: ChatImage;
-  rating?: number;
-  selectMode: boolean;
-  selected: boolean;
-  onTap: () => void;
-  onLongPress: () => void;
-}) {
-  const url = image.url || "";
-  // S158-b: helper compartido (MessageBubble/ImageViewer usan el mismo)
-  const thumbUrl = cfImageVariant(url, 800);
-
-  // Long-press (~450ms, tolerancia 10px de movimiento) → entra a selección.
-  // pointer events cubren touch + mouse; el flag suprime el click fantasma
-  // que algunos browsers disparan al soltar después del long-press.
-  const pressTimer = useRef<number | null>(null);
-  const pressOrigin = useRef<{ x: number; y: number } | null>(null);
-  const longPressFired = useRef(false);
-
-  const clearPress = () => {
-    if (pressTimer.current !== null) {
-      window.clearTimeout(pressTimer.current);
-      pressTimer.current = null;
-    }
-    pressOrigin.current = null;
-  };
-
-  const handlePointerDown = (e: React.PointerEvent) => {
-    if (selectMode) return; // ya en selección: tap simple alcanza
-    pressOrigin.current = { x: e.clientX, y: e.clientY };
-    longPressFired.current = false;
-    pressTimer.current = window.setTimeout(() => {
-      longPressFired.current = true;
-      clearPress();
-      onLongPress();
-    }, 450);
-  };
-
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (!pressOrigin.current) return;
-    const dx = e.clientX - pressOrigin.current.x;
-    const dy = e.clientY - pressOrigin.current.y;
-    if (dx * dx + dy * dy > 100) clearPress(); // scroll/drag: no es long-press
-  };
-
-  const handleClick = () => {
-    if (longPressFired.current) {
-      longPressFired.current = false;
-      return;
-    }
-    onTap();
-  };
-
-  // S136 — Pinterest masonry sin layout shift:
-  // 1) Imágenes nuevas: backend persiste width/height → usar aspect-ratio = w/h
-  // 2) Imágenes legacy (sin dims): probe con new Image() onLoad → cache local
-  // 3) Fallback antes de detectar: aspect-square placeholder (~95% son 1:1)
-  const initialAspect =
-    image.width && image.height && image.width > 0 && image.height > 0
-      ? `${image.width} / ${image.height}`
-      : null;
-  const [aspectRatio, setAspectRatio] = useState<string | null>(initialAspect);
-
-  // Si no tenemos dims del backend, probe con un Image() — set local state al
-  // cargar. Solo corre para histórico; nuevas no entran a este path.
-  useEffect(() => {
-    if (aspectRatio) return; // ya conocido
-    const probe = new Image();
-    probe.onload = () => {
-      if (probe.naturalWidth > 0 && probe.naturalHeight > 0) {
-        setAspectRatio(`${probe.naturalWidth} / ${probe.naturalHeight}`);
-      }
-    };
-    probe.src = thumbUrl;
-    return () => {
-      probe.onload = null;
-    };
-  }, [thumbUrl, aspectRatio]);
-
+function SoftButton(props: React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button
-      onClick={handleClick}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={clearPress}
-      onPointerCancel={clearPress}
-      onPointerLeave={clearPress}
-      onContextMenu={(e) => {
-        // long-press en iOS/desktop no debe abrir menú contextual del browser
-        if (selectMode || pressTimer.current !== null) e.preventDefault();
-      }}
-      aria-pressed={selectMode ? selected : undefined}
-      className={cn(
-        "group relative w-full mb-2 md:mb-3 break-inside-avoid rounded-xl overflow-hidden",
-        "bg-[var(--color-bg-elevated)] border transition-colors",
-        "block text-left select-none",
-        selected
-          ? "border-white/90 ring-2 ring-white/80"
-          : "border-white/[0.06] hover:border-white/[0.16]",
-      )}
-      // Si aún no sabemos el aspect (no vino del backend ni probe completó),
-      // arrancar con cuadrado como placeholder. Cuando probe complete, transitions.
-      style={{ aspectRatio: aspectRatio ?? "1 / 1", WebkitTouchCallout: "none" }}
-    >
-      {/* S161: layoutId compartido con el viewer → el tile se EXPANDE
-          físicamente al abrir (shared element transition) */}
-      <motion.img
-        layoutId={`gimg-${image.id}`}
-        src={thumbUrl}
-        alt={image.prompt || ""}
-        loading="lazy"
-        decoding="async"
-        draggable={false}
-        className={cn(
-          "absolute inset-0 w-full h-full object-cover block transition-[transform,opacity] duration-150",
-          selected && "scale-[0.94] opacity-80 rounded-lg",
-        )}
-      />
-      {/* Indicador de selección (brief Noa 07-05) */}
-      {selectMode && (
-        <div
-          className={cn(
-            "absolute top-2 right-2 size-6 rounded-full flex items-center justify-center border-2 transition-colors",
-            selected
-              ? "bg-white border-white"
-              : "bg-black/40 border-white/70 backdrop-blur-sm",
-          )}
-        >
-          {selected && <Check className="size-4 text-black" strokeWidth={3} />}
-        </div>
-      )}
-      {image.hidden && (
-        <div className="absolute top-1.5 left-1.5 bg-black/70 backdrop-blur-sm rounded-full size-6 flex items-center justify-center">
-          <EyeOff className="size-3 text-white" />
-        </div>
-      )}
-      {rating && rating > 0 && !selectMode && (
-        <div className="absolute top-1.5 right-1.5 bg-black/70 backdrop-blur-sm rounded-full px-1.5 py-0.5 text-[10px] text-white mono">
-          ★ {rating}
-        </div>
-      )}
-    </button>
+      type="button"
+      {...props}
+      className="min-h-11 px-5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-white/90 text-[14px] disabled:opacity-60"
+    />
   );
 }
 
-function SkeletonMasonry() {
-  // Skeletons cuadrados — matchea el aspect-square real de los tiles
-  // (evita layout shift al transicionar skeleton → contenido real)
+function Message({
+  icon: Icon = ImageIcon,
+  title,
+  text,
+  children,
+}: {
+  icon?: typeof ImageIcon;
+  title: string;
+  text: string;
+  children?: React.ReactNode;
+}) {
   return (
-    <div className="columns-2 md:columns-3 xl:columns-4 gap-2 md:gap-3">
-      {Array.from({ length: 12 }).map((_, i) => (
-        <div key={i} className="mb-2 md:mb-3 break-inside-avoid aspect-square">
-          <Skeleton variant="rect" className="rounded-xl w-full h-full" />
+    <div className="flex flex-col items-center justify-center py-20 text-center">
+      <Icon className="size-12 text-white/20 mb-3" />
+      <h2 className="text-lg text-white/85 mb-1">{title}</h2>
+      <p className="text-sm text-white/45 max-w-sm mb-4">{text}</p>
+      {children}
+    </div>
+  );
+}
+
+function SkeletonGrid() {
+  return (
+    <div className="grid grid-cols-3 md:grid-cols-4 min-[1440px]:grid-cols-5 gap-1.5 md:gap-3">
+      {Array.from({ length: 15 }).map((_, i) => (
+        <div key={i} className="aspect-square">
+          <Skeleton variant="rect" className="rounded-lg w-full h-full" />
         </div>
       ))}
     </div>
-  );
-}
-
-function EmptyState({ view, hasPin }: { view: View; hasPin: boolean }) {
-  if (view === "private") {
-    return (
-      <div className="flex flex-col items-center justify-center py-24 text-center">
-        <Lock className="size-12 text-white/20 mb-3" />
-        <h2 className="text-lg text-white/85 mb-1">Galería privada vacía</h2>
-        <p className="text-sm text-white/45 max-w-sm">
-          Tocá el botón de ocultar en cualquier imagen de la galería normal para moverla acá.
-        </p>
-      </div>
-    );
-  }
-  return (
-    <div className="flex flex-col items-center justify-center py-24 text-center">
-      <ImageIcon className="size-12 text-white/20 mb-3" />
-      <h2 className="text-lg text-white/85 mb-1">Sin imágenes aún</h2>
-      <p className="text-sm text-white/45 max-w-sm">
-        Pedile a Noa que genere algo: "dibuja un dashboard premium", "una mascota origami", etc.
-      </p>
-      {hasPin && (
-        <p className="text-xs text-white/35 mt-3">
-          Configurá Privacidad en Configuración para ocultar imágenes detrás de PIN.
-        </p>
-      )}
-    </div>
-  );
-}
-
-function ImageViewer({
-  image,
-  onClose,
-  canMoveToPrivate,
-  onToggleHidden,
-  onDelete,
-}: {
-  image: ChatImage;
-  onClose: () => void;
-  canMoveToPrivate: boolean;
-  onToggleHidden: (img: ChatImage) => void;
-  onDelete: (img: ChatImage) => Promise<void>;
-}) {
-  // S161: flujo eliminar — icono 🗑 → barra de confirmación → delete
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  // S163: descargar/compartir (share sheet iOS → "Guardar imagen")
-  const [saving, setSaving] = useState(false);
-  // S164: gesto "atrás" de iOS cierra el viewer en vez de navegar la app
-  const close = useModalBack(onClose);
-
-  const handleDownload = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (saving) return;
-    setSaving(true);
-    try {
-      const result = await downloadOrShareImage(image.url);
-      if (result === "downloaded") toast.success("Imagen descargada");
-      if (result === "opened")
-        toast.info("Abrí la imagen — mantenela presionada para guardarla");
-    } catch {
-      toast.error("No se pudo descargar — intentá de nuevo");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  // Escape to close + scroll-lock del documento (S164)
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-    };
-    window.addEventListener("keydown", handler);
-    const prevOverflow = document.documentElement.style.overflow;
-    document.documentElement.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", handler);
-      document.documentElement.style.overflow = prevOverflow;
-    };
-  }, [close]);
-
-  // No hace falta reset por cambio de imagen: el viewer se desmonta al cerrar
-  // (AnimatePresence) y no hay navegación entre imágenes dentro del modal.
-
-  const handleConfirmDelete = async () => {
-    if (deleting) return;
-    setDeleting(true);
-    try {
-      await onDelete(image);
-      // onDelete cierra el modal en éxito; en error tira y reseteamos abajo
-    } catch {
-      setDeleting(false);
-      setConfirmingDelete(false);
-    }
-  };
-
-  const showToggle = canMoveToPrivate || image.hidden;
-  const isHidden = !!image.hidden;
-
-  return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-50 bg-black/90 backdrop-blur-xl flex items-center justify-center p-4"
-      style={{ touchAction: "none", overscrollBehavior: "contain" }}
-      onClick={close}
-    >
-      {/* Botones flotantes — fondo oscuro garantizado + border + shadow para
-          legibilidad sobre cualquier imagen (clara u oscura). Pattern iOS clásico. */}
-      <button
-        onClick={(e) => {
-          e.stopPropagation();
-          close();
-        }}
-        className="absolute right-4 size-11 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-xl border border-white/15 shadow-[0_4px_20px_rgba(0,0,0,0.55)] flex items-center justify-center transition-all active:scale-95 top-[calc(var(--sat)+1rem)]"
-        aria-label="Cerrar"
-      >
-        <X className="size-5 text-white" strokeWidth={2.5} />
-      </button>
-
-      {showToggle && (
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleHidden(image);
-          }}
-          className="absolute left-4 flex items-center gap-2 h-11 px-4 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-xl border border-white/15 shadow-[0_4px_20px_rgba(0,0,0,0.55)] transition-all active:scale-95 text-[13px] font-medium text-white top-[calc(var(--sat)+1rem)]"
-        >
-          {isHidden ? (
-            <>
-              <Eye className="size-4" />
-              <span>Mover a galería normal</span>
-            </>
-          ) : (
-            <>
-              <EyeOff className="size-4" />
-              <span>Mover a privada</span>
-            </>
-          )}
-        </button>
-      )}
-
-      {isHidden && (
-        <div className="absolute left-4 bottom-[calc(var(--sab)+1.5rem)] flex items-center gap-1.5 h-8 px-3 rounded-full bg-black/65 backdrop-blur-xl border border-white/15 shadow-[0_4px_20px_rgba(0,0,0,0.55)] text-[12px] font-medium text-white">
-          <Lock className="size-3" /> Privada
-        </div>
-      )}
-
-      {/* S163: descargar — botón centro-abajo (share sheet iOS / a[download]) */}
-      <button
-        onClick={handleDownload}
-        disabled={saving}
-        className="absolute left-1/2 -translate-x-1/2 bottom-[calc(var(--sab)+1.5rem)] flex items-center gap-2 h-11 px-5 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-xl border border-white/15 shadow-[0_4px_20px_rgba(0,0,0,0.55)] transition-all active:scale-95 text-[13px] font-medium text-white disabled:opacity-60"
-      >
-        <Download className="size-4" />
-        <span>{saving ? "Guardando…" : "Descargar"}</span>
-      </button>
-
-      {/* S161: eliminar imagen — icono abajo a la derecha, confirmación inline */}
-      <div
-        className="absolute right-4 bottom-[calc(var(--sab)+1.5rem)]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {confirmingDelete ? (
-          <div className="flex items-center gap-2 h-11 pl-4 pr-1.5 rounded-full bg-black/80 backdrop-blur-xl border border-red-500/40 shadow-[0_4px_20px_rgba(0,0,0,0.55)]">
-            <span className="text-[13px] font-medium text-white whitespace-nowrap">
-              ¿Eliminar imagen?
-            </span>
-            <button
-              onClick={() => setConfirmingDelete(false)}
-              disabled={deleting}
-              className="h-8 px-3 rounded-full text-[13px] font-medium text-white/75 hover:text-white hover:bg-white/[0.08] transition-colors disabled:opacity-50"
-            >
-              Cancelar
-            </button>
-            <button
-              onClick={handleConfirmDelete}
-              disabled={deleting}
-              className="h-8 px-3.5 rounded-full bg-red-500/90 hover:bg-red-500 text-[13px] font-semibold text-white transition-colors disabled:opacity-60"
-            >
-              {deleting ? "Eliminando…" : "Eliminar"}
-            </button>
-          </div>
-        ) : (
-          <button
-            onClick={() => setConfirmingDelete(true)}
-            className="size-11 rounded-full bg-black/65 hover:bg-red-500/25 backdrop-blur-xl border border-white/15 hover:border-red-500/50 shadow-[0_4px_20px_rgba(0,0,0,0.55)] flex items-center justify-center transition-all active:scale-95"
-            aria-label="Eliminar imagen"
-          >
-            <Trash2 className="size-5 text-white" strokeWidth={2.2} />
-          </button>
-        )}
-      </div>
-
-      {/* S158-b: variante 1600px — el viewer bajaba el PNG original multi-MB.
-          S161: layoutId = el tile de la grilla se expande hasta acá (morph). */}
-      <motion.img
-        layoutId={`gimg-${image.id}`}
-        transition={{ type: "spring", stiffness: 320, damping: 32 }}
-        src={cfImageVariant(image.url || "", 1600, 90)}
-        alt={image.prompt || ""}
-        className="max-w-full max-h-full object-contain rounded-lg"
-        onClick={(e) => e.stopPropagation()}
-      />
-    </motion.div>
   );
 }

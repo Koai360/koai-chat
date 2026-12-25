@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { getAuthToken, setAuthToken, isJwtExpired } from "@/lib/api";
+import { lockPrivateSession } from "@/hooks/usePrivateMode";
 import type { AuthUser } from "@/types/api";
 
 const USER_KEY = "noa.user";
+const TOKEN_KEY = "noa.token";
 const API_BASE = import.meta.env.VITE_API_BASE || "https://api.koai360.com";
 
 interface AuthState {
@@ -74,6 +77,29 @@ export interface UseAuthReturn {
   logout: () => void;
 }
 
+/** De quién es el token con el que saldría AHORA un pedido. */
+export function tokenOwner(): string | undefined {
+  try {
+    const payload = getAuthToken()!.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    return (JSON.parse(atob(payload)) as { sub?: string }).sub;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Perfil guardado, solo si el token es de la misma cuenta: se escriben en dos claves. */
+function storedUser(): AuthUser | null {
+  try {
+    const user = JSON.parse(localStorage.getItem(USER_KEY) ?? "null") as AuthUser | null;
+    return user && user.id === tokenOwner() ? user : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Sesión guardada con la que se puede arrancar. */
+const validUser = () => (isJwtExpired(getAuthToken()) ? null : storedUser());
+
 let gisScriptPromise: Promise<void> | null = null;
 
 function loadGisScript(): Promise<void> {
@@ -111,36 +137,27 @@ async function fetchClientId(): Promise<string> {
 
 export function useAuth(): UseAuthReturn {
   const [state, setState] = useState<AuthState>(() => {
-    const token = getAuthToken();
-    const rawUser = localStorage.getItem(USER_KEY);
+    const user = validUser();
     // Solo confiar en la sesión guardada si el token NO está expirado.
     // Un token vencido dejaba la app "logueada" pero muerta (todo 401).
-    if (token && rawUser && !isJwtExpired(token)) {
-      try {
-        return { user: JSON.parse(rawUser) as AuthUser, loading: false, error: null };
-      } catch {
-        /* fallthrough — user corrupt */
-      }
-    }
+    if (user) return { user, loading: false, error: null };
     return { user: null, loading: true, error: null };
   });
 
-  // Bootstrap: limpiar loading inicial si no hay sesión válida
+  // Bootstrap: limpiar loading inicial si no hay sesión válida. Lo guardado no se toca aunque esté
+  // vencido o incompleto: puede ser otra pestaña a mitad de su ingreso. El próximo lo reescribe.
   useEffect(() => {
     setState((prev) => {
       if (prev.user) return prev;
-      // Limpiar token huérfano o expirado si existe
-      if (getAuthToken()) {
-        setAuthToken(null);
-        localStorage.removeItem(USER_KEY);
-      }
-      return { user: null, loading: false, error: null };
+      // Otra pestaña pudo iniciar sesión desde el primer render.
+      return { user: validUser(), loading: false, error: null };
     });
   }, []);
 
   // Sesión invalidada por el backend (401) en cualquier llamada → forzar login.
   useEffect(() => {
     const onUnauthorized = () => {
+      toast.dismiss();
       // S158-b: antes el kick al login era sin explicación — el usuario no
       // sabía si era bug o sesión vencida
       setState({
@@ -152,6 +169,26 @@ export function useAuth(): UseAuthReturn {
     window.addEventListener("noa:unauthorized", onUnauthorized);
     return () => window.removeEventListener("noa:unauthorized", onUnauthorized);
   }, []);
+
+  // Otra pestaña cambió de cuenta o cerró sesión: esta ya usaría el token nuevo con el estado
+  // (chat, galería, proyectos del lienzo) de la cuenta anterior. Se recarga para no mezclarlos.
+  // También desde la pantalla de ingreso, si la sesión se abrió en otra.
+  const userId = state.user?.id;
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      // `null`: se vació todo. Renovar el token de la misma cuenta no recarga.
+      if (event.key !== null && event.key !== USER_KEY && event.key !== TOKEN_KEY) return;
+      if (storedUser()?.id === userId) return;
+      // Un visor o diálogo que se cierra vuelve atrás en el historial, y eso cancela la recarga.
+      window.addEventListener("popstate", () => window.location.reload());
+      // Desmonta ya lo de la cuenta anterior: el documento nuevo puede tardar.
+      toast.dismiss();
+      setState({ user: null, loading: true, error: null });
+      window.location.reload();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [userId]);
 
   const handleCredential = useCallback(async (credential: string) => {
     setState((prev) => ({ ...prev, loading: true, error: null }));
@@ -174,8 +211,15 @@ export function useAuth(): UseAuthReturn {
       }
 
       const data: { token: string; user: AuthUser; expires_at: string } = await res.json();
-      setAuthToken(data.token);
-      localStorage.setItem(USER_KEY, JSON.stringify(data.user));
+      try {
+        setAuthToken(data.token);
+        localStorage.setItem(USER_KEY, JSON.stringify(data.user));
+      } catch (err) {
+        // Nunca el token de una cuenta con el perfil de otra: van los dos o ninguno.
+        setAuthToken(null);
+        localStorage.removeItem(USER_KEY);
+        throw err;
+      }
       setState({ user: data.user, loading: false, error: null });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Login falló";
@@ -223,6 +267,10 @@ export function useAuth(): UseAuthReturn {
   );
 
   const logout = useCallback(() => {
+    // Primero: la sesión privada se cierra antes de que la app se desmonte.
+    lockPrivateSession();
+    // Un aviso puede nombrar proyectos de esta cuenta.
+    toast.dismiss();
     setAuthToken(null);
     localStorage.removeItem(USER_KEY);
     window.google?.accounts?.id?.disableAutoSelect?.();

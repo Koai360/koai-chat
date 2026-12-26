@@ -596,6 +596,7 @@ interface NoaAnimatedLogoProps {
   glow?: boolean;
   /** Oculto a lectores de pantalla (cuando el estado ya se dice en texto al lado). */
   decorative?: boolean;
+  id?: string;
   className?: string;
   style?: CSSProperties;
 }
@@ -612,6 +613,7 @@ export function NoaAnimatedLogo({
   progress = 0.5,
   glow = false,
   decorative = false,
+  id,
   className,
   style,
 }: NoaAnimatedLogoProps) {
@@ -717,6 +719,7 @@ export function NoaAnimatedLogo({
   return (
     <canvas
       ref={canvasRef}
+      id={id}
       role={decorative ? undefined : "img"}
       aria-label={decorative ? undefined : variant === "hero" ? "NOA" : `NOA · ${STATE_LABEL[state]}`}
       aria-hidden={decorative || undefined}

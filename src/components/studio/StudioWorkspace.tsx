@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, BarChart3, ChevronDown, Download, Images, MessagesSquare, Palette, Pencil, User } from "lucide-react";
+import { ArrowLeft, BarChart3, ChevronDown, Download, Image as ImageIcon, Images, LayoutGrid, MessagesSquare, Palette, Pencil, SlidersHorizontal, User } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { toast } from "sonner";
 import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
-import { IconButton } from "@/components/ui/IconButton";
+import { NoaAnimatedLogo, type NoaLogoState } from "@/components/brand/NoaAnimatedLogo";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { studioAssetKey, type StudioSubmitContext, type StudioSubmitInput } from "@/lib/api";
 import {
@@ -16,6 +16,7 @@ import {
   fileSlug,
   galleryOrigin,
   isRetired,
+  maskProblem,
   mentionedReferences,
   newId,
   newThread,
@@ -29,11 +30,15 @@ import {
   toggleSelection,
   updateThread,
   type ChargeEvent,
+  type OutputSpec,
+  type RecoverResult,
   type RetiredPieces,
   type StudioAsset,
   type StudioMessage,
   type StudioNote,
+  type StudioOrder,
   type StudioPlan,
+  type StudioPoint,
   type StudioProject,
   type StudioThread,
   type SubmitPlanResult,
@@ -63,6 +68,7 @@ import { EMPTY_HISTORY, applyStep, boardStep, forgetPieces, pushStep, redoStep, 
 import { ActionBar, HistoryBar, LayersPopover, TopBar, type CanvasTool, type PieceAction } from "./CanvasBars";
 import { ConsumptionPanel } from "./ConsumptionPanel";
 import { ImageToolDialog, type ImageTask } from "./ImageToolDialog";
+import { MaskDialog } from "./MaskDialog";
 import { NoteDialog, PieceSheet } from "./PieceDialogs";
 import { montagePng, piecePng, turnPiece } from "./pixels";
 import { BrandDialog, ImagesDialog, PointDialog, TextFieldDialog, ThreadsDialog } from "./ProjectDialogs";
@@ -88,6 +94,8 @@ export type CanvasSubmitContext = Omit<StudioSubmitContext, "isOwner" | "measure
   origins: { origin: string; cleared?: string[] }[];
 };
 
+export type RecoverOrder = (order: StudioOrder, plan: StudioPlan) => Promise<RecoverResult>;
+
 export type SubmitPlan = (
   plan: StudioPlan,
   inputs: PlanInput[],
@@ -103,6 +111,8 @@ type Panel =
   | "consumption"
   | "direction"
   | "page"
+  /** Confirmar la zona antes de cobrar; `shown` es lo que se va a editar tal como se vio. */
+  | { mask: StudioPoint[]; shown: string }
   | { point: number }
   | { newNote: StudioNote["kind"]; at: { x: number; y: number } }
   /** Sobre una pieza: se cierra solo si la pieza desaparece. */
@@ -110,6 +120,10 @@ type Panel =
   | null;
 
 export type ProjectUpdater = (change: (p: StudioProject) => StudioProject, options?: { touch?: boolean }) => void;
+
+/** Lo que la máscara muestra: la base y sus puntos. Si cambia, hay que volver a mirarla. */
+const maskKey = (p: StudioProject, plan: StudioPlan) =>
+  JSON.stringify([plan.points, p.assets.find((a) => a.id === plan.refs[0]?.id)?.src]);
 
 /** Lienzo a pantalla completa de un proyecto. */
 export function StudioWorkspace({
@@ -120,6 +134,7 @@ export function StudioWorkspace({
   update,
   onImportEvents,
   onSubmitPlan,
+  onRecoverOrder,
   saveNow,
   onSettle,
   onSubmitted,
@@ -136,6 +151,8 @@ export function StudioWorkspace({
   update: ProjectUpdater;
   onImportEvents: (text: string, bytes: number) => Promise<ChargeEvent[]>;
   onSubmitPlan?: SubmitPlan;
+  /** Pregunta por una orden ya enviada, sin generar ni cobrar. */
+  onRecoverOrder?: RecoverOrder;
   /** Guardado inmediato; ausente si no hay almacenamiento persistente. */
   saveNow?: () => Promise<SaveOutcome>;
   onSettle: (requestId: string, change: (t: StudioThread) => StudioThread) => void;
@@ -156,7 +173,11 @@ export function StudioWorkspace({
   const [working, setWorking] = useState(false);
   const prompt = useRef<HTMLTextAreaElement>(null);
   const wide = useMediaQuery("(min-width: 768px)");
-  const sending = useRef(false);
+  /** Envío en curso desde este montaje. */
+  const sending = useRef<string | null>(null);
+  const [recovering, setRecovering] = useState<string | null>(null);
+  /** Cómo terminó lo último que se pidió aquí: lo cuenta el logotipo. */
+  const [outcome, setOutcome] = useState<NoaLogoState>("idle");
   /** Para revisar, a mitad de un envío, que las referencias sigan en el proyecto. */
   const current = useRef(project);
   useLayoutEffect(() => {
@@ -448,13 +469,17 @@ export function StudioWorkspace({
     });
   };
 
-  /** Coloca el resultado en la página activa y anota su costo. No entra en deshacer: ya se pagó. */
-  const receive = async (result: SubmitPlanResult, request: StudioPlan, origin: StudioAsset | undefined) => {
+  /**
+   * Coloca el resultado en la página activa y anota su costo. No entra en deshacer: ya se pagó. Devuelve la pieza;
+   * si la imagen ya estaba (llegó también por otro camino), no la repite.
+   */
+  const receive = async (result: SubmitPlanResult, request: StudioPlan, origin: StudioOrder["origin"]) => {
     const { image, event } = result;
-    if (!image) return;
-    const assetId = newId("a");
+    if (!image) return undefined;
     const serverAssetKey = await studioAssetKey(image.url);
+    const assetId = current.current.assets.find((a) => a.serverAssetId === image.assetId)?.id ?? newId("a");
     onPlace(request.requestId!, (p) => {
+      if (p.assets.some((a) => a.serverAssetId === image.assetId)) return p;
       const pageId = activePage(p).id;
       const piece: StudioAsset = {
         id: assetId,
@@ -468,29 +493,59 @@ export function StudioWorkspace({
         serverAssetId: image.assetId,
         serverAssetKey,
         // Sale de una imagen de la galería: si aquella pasa a privada o se borra, esta se va con ella.
-        ...(origin && { derivedFrom: galleryOrigin(origin), cleared: origin.cleared }),
+        ...(origin && { derivedFrom: origin.id, cleared: origin.cleared }),
       };
       return { ...p, assets: [...p.assets, piece] };
     });
-    if (!event) return;
-    const text = JSON.stringify({ events: [{ ...event, project_id: request.projectId, asset_id: assetId }] });
-    // Si el consumo ya lo trajo, se queda como estaba.
-    await onImportEvents(text, new TextEncoder().encode(text).length).catch((err) => console.warn("[Studio] charge", err));
+    if (event) {
+      const text = JSON.stringify({ events: [{ ...event, project_id: request.projectId, asset_id: assetId }] });
+      // Si el consumo ya lo trajo, se queda como estaba.
+      await onImportEvents(text, new TextEncoder().encode(text).length).catch((err) => console.warn("[Studio] charge", err));
+    }
+    return assetId;
   };
 
-  const send = async () => {
+  /** Mensaje de NOA que cierra (o deja abierta) una solicitud. */
+  const answerTo = (requestId: string, reply: SubmitPlanResult, assetId?: string): StudioMessage => ({
+    id: newId("msg"),
+    at: Date.now(),
+    from: "noa",
+    text: reply.text,
+    replyTo: requestId,
+    ...(!assetId && { tone: reply.sent ? "warning" : "error" }),
+    ...(assetId && { result: { assetId, detail: reply.detail ?? "" } }),
+  });
+  /** Ya se sabe cómo terminó: la orden no hace falta más. */
+  const withoutOrder = (messages: StudioMessage[], requestId: string) =>
+    messages.map((m) => (m.order && m.plan?.requestId === requestId ? { ...m, order: undefined } : m));
+
+  /** El motivo queda en la conversación y lo escrito sigue en su campo. */
+  const refuse = (text: string) => {
+    openChat();
+    setOutcome("error");
+    editThread((t) => {
+      const last = t.messages.at(-1);
+      return last?.tone === "error" && last.text === text
+        ? t
+        : { ...t, messages: [...t.messages, { id: newId("msg"), at: Date.now(), from: "noa", tone: "error", text }] };
+    });
+  };
+
+  /** `approved`: la máscara que se confirmó y lo que se veía al confirmarla. */
+  const send = async (approved?: { mask: Blob; shown: string }) => {
     if (sending.current || thread.pending) return;
     const draft = thread.draft;
     const next = buildPlan(project, thread);
-    if (next.errors.length) {
-      toast.error(next.errors.join(" "));
-      return;
-    }
+    if (next.errors.length) return refuse(next.errors.join(" "));
     // El resultado sólo puede recordar una imagen de galería de la que salió (para retirarse con ella).
     const chosen = new Set(next.refs.map((r) => galleryOrigin(project.assets.find((a) => a.id === r.id)!)).filter(Boolean));
-    if (onSubmitPlan && chosen.size > 1) {
-      toast.error("Por ahora combina como máximo una imagen de la galería por solicitud.");
-      return;
+    if (onSubmitPlan && chosen.size > 1) return refuse("Por ahora combina como máximo una imagen de la galería por solicitud.");
+    if (onSubmitPlan && saveNow && next.points.length) {
+      const problem = maskProblem(next);
+      if (problem) return refuse(problem);
+      const shown = maskKey(project, next);
+      if (!approved) return setPanel({ mask: thread.points, shown });
+      if (approved.shown !== shown) return refuse("La imagen o los puntos cambiaron mientras mirabas la máscara. Vuelve a revisarla: no se subió ni se cobró nada.");
     }
     const threadId = thread.id;
     const append = (message: Omit<StudioMessage, "id" | "at">) =>
@@ -517,7 +572,8 @@ export function StudioWorkspace({
       const { sourceId, src, serverAssetId, serverAssetKey } = asset;
       return { id: r.id, tag: r.tag, sourceId, src, serverAssetId, serverAssetKey };
     });
-    const origin = request.refs.map((r) => assets.get(r.id)!).find((a) => galleryOrigin(a));
+    const from = request.refs.map((r) => assets.get(r.id)!).find((a) => galleryOrigin(a));
+    const origin = from && { id: galleryOrigin(from)!, cleared: from.cleared };
     const context: CanvasSubmitContext = {
       origins: request.refs.flatMap((r) => {
         const asset = assets.get(r.id)!;
@@ -532,59 +588,169 @@ export function StudioWorkspace({
         update((p) => ({ ...p, assets: p.assets.map((a) => (a.id === id ? { ...a, serverAssetId, serverAssetKey } : a)) }), {
           touch: false,
         }),
+      // En el disco ANTES de generar: si la respuesta se pierde, con esto se recupera la imagen sin pagarla otra vez.
+      onOrder: async (order) => {
+        const ticket: StudioOrder = { ...order, at: Date.now(), origin };
+        editThread(
+          (t) => ({ ...t, messages: t.messages.map((m) => (m.plan?.requestId === requestId ? { ...m, order: ticket } : m)) }),
+          false,
+          threadId,
+        );
+        return (await saveNow()) === "saved";
+      },
+      mask: approved?.mask,
     };
-    sending.current = true;
+    sending.current = requestId;
     inFlight.add(requestId);
+    setOutcome("idle");
     editThread((t) => ({ ...t, pending: requestId }), true, threadId);
-    /** Responde y libera la llave; `done` son los puntos que ya viajaron, `restore` el borrador a devolver. */
-    const settle = (text: string, done?: Set<string>, restore?: string) =>
-      onSettle(requestId, (t) => ({
-        ...t,
-        pending: undefined,
-        // Si cambiaron las referencias a mitad, @Imagen N sigue nombrando a las mismas.
-        draft:
-          t.draft ||
-          renumberMentions(
-            { ...t, draft: restore ?? "", points: [], direction: { ...t.direction, keep: "" } },
-            request.refs.map((r) => r.id),
-            t.selection,
-          ).draft,
-        // Solo los puntos enviados: los marcados mientras se esperaba se quedan.
-        points: done ? t.points.filter((p) => !done.has(p.id)) : t.points,
-        messages: [...t.messages, { id: newId("msg"), at: Date.now(), from: "noa", text }],
-      }));
+    /** Responde y libera la llave. Lo que no se envió devuelve el borrador; lo enviado se lleva sus puntos. */
+    const settle = (reply: SubmitPlanResult, assetId?: string) => {
+      if (sending.current === requestId) setOutcome(assetId ? "done" : "error");
+      onSettle(requestId, (t) => {
+        const back = !reply.sent && !t.draft && draft;
+        return {
+          ...t,
+          pending: undefined,
+          // Si cambiaron las referencias a mitad, @Imagen N sigue nombrando a las mismas.
+          draft: back
+            ? renumberMentions(
+                { ...t, draft, points: [], direction: { ...t.direction, keep: "" } },
+                request.refs.map((r) => r.id),
+                t.selection,
+              ).draft
+            : t.draft,
+          // Solo los puntos enviados: los marcados mientras se esperaba se quedan.
+          points: reply.sent ? t.points.filter((p) => !sentPoints.has(p.id)) : t.points,
+          messages: [
+            // Sin imagen y con la orden viva, se conserva para poder recuperarla.
+            ...(assetId || !reply.sent ? withoutOrder(t.messages, requestId) : t.messages),
+            answerTo(requestId, back ? { ...reply, text: `${reply.text} Tu texto volvió al campo de abajo.` } : reply, assetId),
+          ],
+        };
+      });
+    };
     try {
       // La llave queda escrita ANTES de enviar: si la pestaña muere, se sabe que hubo un envío.
       if ((await saveNow()) !== "saved") {
-        settle("No se envió: no se pudo guardar la solicitud. Revisa el aviso y vuelve a intentarlo.");
+        settle({ sent: false, text: "No se envió: no se pudo guardar la solicitud. Revisa el aviso y vuelve a intentarlo." });
         return;
       }
       const reply = await onSubmitPlan(request, inputs, context);
-      if (typeof reply !== "object") settle(reply || "Solicitud enviada.", sentPoints);
-      else {
-        await receive(reply, request, origin);
-        settle(reply.text, reply.sent ? sentPoints : undefined, reply.sent ? undefined : draft);
-      }
+      if (typeof reply !== "object") settle({ sent: true, text: reply || "Solicitud enviada." });
+      else settle(reply, await receive(reply, request, origin));
     } catch {
       // Puede haber habido cargo: no se reintenta solo.
-      settle("No pude confirmar el envío. Revisa el consumo antes de reintentar.");
+      settle({ sent: true, text: "No pude confirmar el envío. Revisa el consumo antes de reintentar." });
     } finally {
       inFlight.delete(requestId);
-      sending.current = false;
+      if (sending.current === requestId) sending.current = null;
       onSubmitted?.();
     }
+  };
+
+  /** Trae el resultado de una orden ya enviada. Sólo pregunta: no puede generar ni cobrar. */
+  const recover = async (requestId: string) => {
+    const asked = thread.messages.find((m) => m.order && m.plan?.requestId === requestId);
+    if (recovering || !onRecoverOrder || !asked?.order || !asked.plan) return;
+    const threadId = thread.id;
+    setRecovering(requestId);
+    try {
+      const reply = await onRecoverOrder(asked.order, asked.plan);
+      const assetId = await receive(reply, asked.plan, asked.order.origin);
+      const settled = reply.state !== "open";
+      // Llegó por aquí: si la respuesta original sigue colgada, ya no bloquea ni repite nada.
+      if (settled && sending.current === requestId) sending.current = null;
+      if (settled) setOutcome(assetId ? "done" : "error");
+      editThread(
+        (t) => {
+          // Se resolvió por otro lado mientras se preguntaba.
+          if (!t.messages.some((m) => m.order && m.plan?.requestId === requestId)) return t;
+          return {
+            ...t,
+            pending: settled && t.pending === requestId ? undefined : t.pending,
+            messages: [
+              // Preguntar varias veces no llena el hilo con la misma respuesta.
+              ...(settled ? withoutOrder(t.messages, requestId) : t.messages.filter((m) => m.replyTo !== requestId || m.text !== reply.text)),
+              answerTo(requestId, reply, assetId),
+            ],
+          };
+        },
+        true,
+        threadId,
+      );
+      onSubmitted?.();
+    } finally {
+      setRecovering(null);
+    }
+  };
+
+  /** Vuelve a dejar en el campo lo que se pidió, con las imágenes que sigan en el proyecto. */
+  const reuse = (old: StudioPlan) => {
+    editThread((t) => {
+      const before = old.refs.map((r) => r.id);
+      const selection = before.filter((id) => project.assets.some((a) => a.id === id));
+      const { draft } = renumberMentions({ ...t, draft: old.source, points: [], direction: { ...t.direction, keep: "" } }, before, selection);
+      return {
+        ...withReferences(t, selection),
+        points: t.points.filter((p) => selection.includes(p.assetId)),
+        draft,
+        engine: old.selection === "auto" ? "auto" : old.engine,
+      };
+    });
+    focusPrompt();
+  };
+
+  /** Cambia la última arroba escrita por el número de la imagen, que pasa a ser referencia si no lo era. */
+  const mention = (assetId: string) => {
+    if (!thread.selection.includes(assetId) && thread.selection.length >= MAX_REFS) {
+      toast.warning(`Máximo ${MAX_REFS} referencias.`);
+      return;
+    }
+    editReference(assetId, (t) => {
+      const ready = t.selection.includes(assetId) ? t : toggleSelection(t, assetId).thread;
+      const at = t.draft.lastIndexOf("@");
+      return { ...ready, draft: `${t.draft.slice(0, at)}@Imagen ${ready.selection.indexOf(assetId) + 1} ${t.draft.slice(at + 1)}` };
+    });
+  };
+
+  const setOutput = (change: Partial<OutputSpec>) =>
+    editThread((t) => ({ ...t, direction: { ...t.direction, output: { ...t.direction.output, ...change } } }));
+
+  const newConversation = () =>
+    update((p) => {
+      const next = newThread(`Hilo ${p.threads.length + 1}`, thread.engine);
+      return { ...p, threads: [...p.threads, next], activeThreadId: next.id };
+    });
+
+  const exportJson = () => {
+    if (project.zone === "private") {
+      toast.info("Un proyecto privado no se exporta: quedaría sin cifrar en el dispositivo.");
+      return;
+    }
+    const copy = projectToJson(project);
+    const problem = exportProblem(project, copy.length);
+    if (problem) toast.warning(`La copia ${problem}: NOA no podrá importarla. Reparte el trabajo en varios proyectos.`);
+    void downloadText(`${fileSlug(project.name)}-NOA.json`, copy, "application/json");
   };
 
   const target = typeof panel === "object" ? panel : null;
   const point = target && "point" in target ? thread.points.find((p) => p.n === target.point) : undefined;
   const piece = target && "piece" in target ? project.assets.find((a) => a.id === target.piece) : undefined;
   const task = target && "piece" in target ? target.task : null;
+  const mask = target && "mask" in target ? target : null;
+  const maskBase = mask && project.assets.find((a) => a.id === mask.mask[0]?.assetId);
   // Se retiró su imagen: si no, el próximo punto con ese número lo abriría solo.
-  if (target && (("point" in target && !point) || ("piece" in target && !piece))) setPanel(null);
+  if (target && (("point" in target && !point) || ("piece" in target && !piece) || ("mask" in target && !maskBase))) setPanel(null);
   /** Si una pieza se retira con un panel abierto, este se rehace: su copia tenía los @Imagen viejos. */
   const refs = thread.selection.join(" ");
   const closePanel = () => setPanel(null);
   const pickFiles = () => fileInput.current?.click();
+  const openConsumption = () => {
+    setPanel("consumption");
+    onOpenConsumption?.();
+  };
+  const saved = project.zone === "private" ? "Privado" : notice || !saveNow ? "Sin guardar" : "Guardado";
 
   return (
     <Dialog.Root open>
@@ -611,21 +777,20 @@ export function StudioWorkspace({
           style={{ height: "var(--vvh, 100dvh)", transform: "translateY(var(--vv-shift, 0px))" }}
         >
           <Dialog.Title className="sr-only">Lienzo de {project.name}</Dialog.Title>
-      <header className="flex shrink-0 items-center gap-1 border-b border-[var(--color-border-hi)] bg-[var(--color-bg-elevated)] px-2 pb-1.5 pt-[max(0.375rem,env(safe-area-inset-top))]">
-        <IconButton label="Volver" icon={<ArrowLeft className="size-5" />} onClick={close} />
+      <header className="nx-head">
+        <button type="button" className="nx-btn nx-back" aria-label="Volver" title="Volver" onClick={close}>
+          <ArrowLeft />
+        </button>
+        <NoaAnimatedLogo id="studioLogo" variant="studio" decorative state={live ? "tool" : outcome} />
+        <b>Creación de imágenes</b>
+        <i className="nx-sep" />
         <Dropdown
           align="start"
           trigger={
-            <button type="button" className="flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left hover:bg-white/[0.06]">
-              <span className="min-w-0">
-                <span className="block truncate font-[family-name:var(--font-display)] text-[14px] font-semibold">
-                  {project.name}
-                </span>
-                <span className="block truncate text-[11px] text-white/50">
-                  {[thread.name, project.client].filter(Boolean).join(" · ")}
-                </span>
-              </span>
-              <ChevronDown className="size-4 shrink-0 text-white/60" />
+            <button type="button" className="nx-btn nx-project" title={[project.name, project.client].filter(Boolean).join(" · ")}>
+              <span id="nxTitle">{project.name}</span>
+              <ChevronDown />
+              <SlidersHorizontal className="nx-gear" />
             </button>
           }
         >
@@ -646,29 +811,46 @@ export function StudioWorkspace({
           </DropdownItem>
           <DropdownItem
             icon={<BarChart3 className="size-4" />}
-            onClick={() => {
-              setPanel("consumption");
-              onOpenConsumption?.();
-            }}
+            onClick={openConsumption}
           >
             Consumo
           </DropdownItem>
           <DropdownSeparator />
           <DropdownItem
             icon={<Download className="size-4" />}
-            onClick={() => {
-              if (project.zone === "private") toast.info("Un proyecto privado no se exporta: quedaría sin cifrar en el dispositivo.");
-              else {
-                const copy = projectToJson(project);
-                const problem = exportProblem(project, copy.length);
-                if (problem) toast.warning(`La copia ${problem}: NOA no podrá importarla. Reparte el trabajo en varios proyectos.`);
-                void downloadText(`${fileSlug(project.name)}-NOA.json`, copy, "application/json");
-              }
-            }}
+            onClick={exportJson}
           >
             Exportar JSON (copia editable)
           </DropdownItem>
         </Dropdown>
+        <small id="nxSave">{saved === "Guardado" ? "Guardado local" : saved}</small>
+        <button type="button" id="nxBudget44" className="nx-btn" title="Consumo de imágenes" onClick={openConsumption}>
+          <BarChart3 />
+          Consumo
+        </button>
+        <span className="flex-1 max-md:hidden" />
+        <button type="button" className="nx-btn nx-wide" title="Volver a la lista de proyectos" onClick={close}>
+          <LayoutGrid />
+          Proyectos
+        </button>
+        <button
+          type="button"
+          className="nx-btn nx-files"
+          aria-label="Imágenes del proyecto"
+          title="Imágenes del proyecto"
+          onClick={() => setPanel("images")}
+        >
+          <ImageIcon />
+        </button>
+        <button type="button" id="nxBrand" className="nx-btn" title="Identidad de marca" onClick={() => setPanel("brand")}>
+          <b style={{ background: project.brand.accent, color: project.brand.ink }}>{(project.brand.name || "K").charAt(0).toUpperCase()}</b>
+          <span>{project.brand.name || "Marca"}</span>
+          <ChevronDown />
+        </button>
+        <button type="button" className="nx-btn nx-export" title="Exportar copia editable" onClick={exportJson}>
+          <Download />
+          Exportar
+        </button>
       </header>
       {notice && (
         <p role="status" className="shrink-0 bg-[var(--color-warning-soft)] px-3 py-1 text-[12px] text-[var(--color-warning)]">
@@ -679,6 +861,7 @@ export function StudioWorkspace({
       <StudioChatSplit
         markMode={markMode}
         collapsed={collapsed}
+        roomy={!layers.length}
         onCollapsed={setCollapsed}
         canvas={
           <StudioCanvas
@@ -754,7 +937,36 @@ export function StudioWorkspace({
             plan={plan}
             busy={busy}
             unconfirmed={busy && !live}
-            onDismissPending={() => editThread((t) => ({ ...t, pending: undefined }))}
+            recovering={recovering}
+            saved={saved}
+            onDismissPending={() => {
+              const requestId = thread.pending!;
+              editThread((t) => ({
+                ...t,
+                pending: undefined,
+                // Con la orden anotada se deja a mano la forma de recuperarla.
+                messages: t.messages.some((m) => m.order && m.plan?.requestId === requestId)
+                  ? [...t.messages, answerTo(requestId, { sent: true, text: "Lo marcaste como revisado. Si la imagen aparece en el servidor, todavía puedes traerla." })]
+                  : t.messages,
+              }));
+            }}
+            onRecover={(requestId) => void recover(requestId)}
+            onAddImages={pickFiles}
+            onMark={() => {
+              if (!shown.some((a) => !a.note)) toast.info("Primero añade la imagen que quieres marcar.");
+              else setTool("mark");
+            }}
+            onMention={mention}
+            onOutput={setOutput}
+            onReuse={reuse}
+            onOpenPiece={(id) => {
+              const target = project.assets.find((a) => a.id === id);
+              if (target) locate(target);
+            }}
+            onThreads={() => setPanel("threads")}
+            onNewThread={newConversation}
+            onResources={() => setPanel("images")}
+            onCollapse={() => setCollapsed(true)}
             onDraft={(draft) => editThread((t) => ({ ...t, draft }))}
             onSend={() => void send()}
             onRemoveRef={(id) => track((p) => updateThread(p, thread.id, (t) => {
@@ -797,12 +1009,7 @@ export function StudioWorkspace({
           activeId={thread.id}
           onClose={closePanel}
           onOpen={(id) => update((p) => ({ ...p, activeThreadId: id }), { touch: false })}
-          onNew={() =>
-            update((p) => {
-              const next = newThread(`Hilo ${p.threads.length + 1}`, thread.engine);
-              return { ...p, threads: [...p.threads, next], activeThreadId: next.id };
-            })
-          }
+          onNew={newConversation}
           onRename={(id, name) => editThread((t) => ({ ...t, name }), true, id)}
         />
       )}
@@ -931,6 +1138,18 @@ export function StudioWorkspace({
             closePanel();
             toast.success("Dirección guardada en este hilo");
           }}
+        />
+      )}
+      {mask && maskBase && (
+        <MaskDialog
+          asset={maskBase}
+          points={mask.mask}
+          output={thread.direction.output}
+          onConfirm={(blob) => {
+            closePanel();
+            void send({ mask: blob, shown: mask.shown });
+          }}
+          onClose={closePanel}
         />
       )}
       {point && (

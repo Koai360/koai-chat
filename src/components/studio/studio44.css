@@ -1,0 +1,893 @@
+/* Estudio de imagen — cabecera, conversación y compositor con las medidas de NOA-Canvas-4.4.html.
+   Los ids y clases son los del prototipo para poder comparar uno contra otro. */
+
+/* ------------------------------------------------------------------ cabecera */
+.nx-head {
+  display: flex;
+  height: calc(60px + env(safe-area-inset-top));
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: env(safe-area-inset-top) 18px 0 12px;
+  border-bottom: 1px solid #26262a;
+  background: #050507;
+  color: #f6f6f7;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.nx-btn {
+  display: inline-flex;
+  height: 35px;
+  min-width: 0;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: #e4e4eb;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.nx-btn:hover {
+  background: #1d1d21;
+}
+.nx-btn.nx-phone {
+  display: none;
+}
+.nx-btn svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.nx-head #studioLogo {
+  flex: none;
+  margin: -13px -28px;
+  pointer-events: none;
+}
+.nx-head > b {
+  font-size: 14px;
+  letter-spacing: -0.5px;
+  white-space: nowrap;
+}
+.nx-sep {
+  width: 1px;
+  height: 19px;
+  flex: none;
+  margin: 0 3px 0 10px;
+  background: #303034;
+}
+.nx-head .nx-project {
+  max-width: 25vw;
+  flex-shrink: 1;
+}
+.nx-head .nx-project svg {
+  width: 13px;
+}
+.nx-head .nx-project .nx-gear {
+  display: none;
+}
+#nxTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#nxSave {
+  color: #96969d;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.nx-head #nxBudget44 {
+  background: #18181c;
+  color: #d3d3dd;
+  font-size: 12px;
+}
+.nx-head #nxBrand {
+  border: 1px solid #303036;
+  background: #111114;
+}
+#nxBrand b {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  place-items: center;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 800;
+}
+#nxBrand span {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#nxBrand svg {
+  width: 13px;
+}
+.nx-head .nx-export {
+  padding: 0 14px;
+  background: #d1ff03;
+  color: #0b0b0c;
+  font-weight: 700;
+}
+.nx-head .nx-export:hover {
+  background: #e0ff4d;
+}
+
+/* --------------------------------------------------------------- panel lateral */
+#nxSide {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  background: linear-gradient(180deg, #060607 46%, #020a21 85%, #041d41);
+  color: #f6f6f7;
+  font-size: 14px;
+  line-height: 1.45;
+}
+#nxSide svg {
+  flex: none;
+}
+.nx-tabs {
+  display: flex;
+  height: 46px;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 0 14px;
+  border-bottom: 1px solid #26262a;
+}
+.nx-tabs .nx-btn {
+  position: relative;
+  height: 100%;
+  border-radius: 0;
+  background: none;
+  color: #9999a3;
+  font-weight: 600;
+}
+.nx-tabs .nx-btn:hover,
+.nx-tabs .nx-btn.on {
+  color: #fff;
+}
+.nx-tabs .nx-btn.on::after {
+  content: "";
+  position: absolute;
+  right: 7px;
+  bottom: 0;
+  left: 7px;
+  height: 2px;
+  background: #d1ff03;
+}
+#nxThreads44 {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 12px;
+  border-bottom: 1px solid #222228;
+}
+#nxThreads44 .nx-btn {
+  height: 32px;
+}
+#nxThreads44 .nx-btn:first-child {
+  flex: 1;
+  background: #141417;
+  color: #dedee6;
+}
+#nxCurrentThread {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-weight: 500;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#nxThreadCount {
+  color: #a4a4af;
+  font-size: 11px;
+}
+
+/* ---------------------------------------------------------------- conversación */
+#nxMessages {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 22px 19px 8px;
+  line-height: 1.6;
+}
+#nxMessages > * {
+  flex-shrink: 0;
+}
+.welcome44 {
+  display: grid;
+  gap: 13px;
+  padding: 15px 3px;
+  color: #ababba;
+  line-height: 1.5;
+}
+.welcome44 > svg {
+  width: 23px;
+  height: 23px;
+  color: #b197fb;
+}
+.welcome44 strong {
+  color: #f5f5f7;
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.welcome44 button {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 1px solid #292931;
+  border-radius: 11px;
+  color: #e4e4eb;
+  font-size: 13px;
+}
+.welcome44 button:hover {
+  background: #1d1d21;
+}
+.welcome44 button svg {
+  width: 17px;
+  height: 17px;
+}
+.nx-user {
+  max-width: 90%;
+  align-self: flex-end;
+  padding: 11px 14px;
+  border-radius: 18px 18px 5px;
+  background: #1d1d21;
+}
+.nx-user > p,
+.nx-answer > p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.msgRefs44 {
+  display: flex;
+  max-width: 100%;
+  gap: 5px;
+  overflow-x: auto;
+  margin-bottom: 8px;
+  scrollbar-width: thin;
+}
+.msgRefs44 button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  background: #34313e;
+  color: #e4e4eb;
+  font-size: 11px;
+}
+.msgRefs44 img {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+.pastPins44 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  color: #d0d5b8;
+  font-size: 11px;
+}
+.nx-pin {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: #d1ff03;
+  color: #111;
+  font-size: 12px;
+  font-weight: 700;
+}
+.past44 {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  color: #a8a8b4;
+  font-size: 11.67px;
+  line-height: 28px;
+}
+.past44 summary {
+  cursor: pointer;
+  list-style: none;
+}
+.past44 summary::-webkit-details-marker {
+  display: none;
+}
+.past44 details {
+  min-width: 0;
+}
+.past44 details p {
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.past44 > button {
+  display: inline-flex;
+  min-height: 28px;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 5px;
+  border-radius: 8px;
+  color: #ccc9e4;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.past44 > button svg {
+  width: 15px;
+  height: 15px;
+}
+.nx-answer > img {
+  width: 40px;
+  height: auto;
+  margin-bottom: 9px;
+}
+.nx-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 11px;
+}
+.nx-row > button {
+  max-width: 126px;
+  overflow: hidden;
+  border: 1px solid #2c2c33;
+  border-radius: 8px;
+  background: #15151b;
+}
+.nx-row > button:hover {
+  border-color: #91a6ff;
+}
+.nx-row img {
+  display: block;
+  width: 100%;
+  max-height: 158px;
+  object-fit: contain;
+}
+.nx-answer > small {
+  display: block;
+  margin-top: 8px;
+  color: #a5a5af;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.nx-answer time {
+  color: #7d7d88;
+}
+/* El prototipo no trae errores: misma tarjeta que la de generar, con el color de cada severidad. */
+.nx-note {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 9px;
+  padding: 11px 13px;
+  border: 1px solid color-mix(in srgb, var(--tone) 42%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--tone) 9%, #0b0b0e);
+  color: #dedee6;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.nx-note svg {
+  width: 17px;
+  height: 17px;
+  margin-top: 1px;
+  color: var(--tone);
+}
+.nx-note b {
+  color: #fff;
+}
+.nx-note p,
+.nx-note .nx-actions {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+.nx-note[data-tone="error"] {
+  --tone: #ff7070;
+}
+.nx-note[data-tone="warning"] {
+  --tone: #fbbf24;
+}
+.nx-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+.nx-actions button,
+#nxBusy button {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  border: 1px solid #3a3a44;
+  border-radius: 10px;
+  background: #17171b;
+  color: #f1f1f5;
+  font-size: 12.5px;
+}
+.nx-actions button:hover,
+#nxBusy button:hover {
+  background: #23232a;
+}
+.nx-actions button:disabled,
+#nxBusy button:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+.nx-actions button svg,
+#nxBusy button svg {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  color: #d1ff03;
+}
+/* En el prototipo flota sobre el lienzo; aquí responde en el hilo, donde se pidió. */
+#nxBusy {
+  display: grid;
+  width: min(310px, 100%);
+  place-items: center;
+  gap: 13px;
+  overflow: hidden;
+  padding-bottom: 15px;
+  border: 1px solid #424256;
+  border-radius: 18px;
+  background: #111118f7;
+  box-shadow: 0 20px 65px #000a;
+  color: #fff;
+  text-align: center;
+}
+#nxDots {
+  display: block;
+  width: 100%;
+  height: 150px;
+}
+#nxBusy small {
+  margin-top: -9px;
+  padding: 0 14px;
+  color: #a5a5af;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* ------------------------------------------------------------------ compositor */
+.nx-foot {
+  position: relative;
+  flex: none;
+  padding: 12px 14px calc(15px + env(safe-area-inset-bottom));
+}
+#nxComposer {
+  padding: 10px;
+  border-radius: 19px;
+}
+#nxComposer:not(:focus-within):not([data-writing]) {
+  border-color: #34343c;
+  background: #040506;
+  box-shadow: 0 6px 20px #0003;
+}
+#nxComposer:focus-within::before {
+  opacity: 1;
+  animation-duration: 5s;
+}
+#nxPlan44 {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 4px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  color: #c3c0de;
+  font-size: 11.5px;
+}
+#nxPlan44:hover {
+  background: #1d1d21;
+}
+#nxPlan44 svg {
+  width: 14px;
+  height: 14px;
+  color: #c0acfc;
+}
+#nxRefs,
+#nxMarks {
+  display: flex;
+  max-width: 100%;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 2px 0;
+  scrollbar-width: thin;
+}
+#nxRefs li {
+  display: inline-flex;
+  height: 34px;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px 0 3px;
+  border: 1px solid #403562;
+  border-radius: 8px;
+  background: #211d32;
+  color: #dcd2ff;
+  font-size: 11px;
+}
+#nxRefs img {
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+#nxRefs button {
+  display: grid;
+  width: 22px;
+  height: 30px;
+  place-items: center;
+}
+#nxRefs button svg {
+  width: 12px;
+  height: 12px;
+}
+#nxMarks button {
+  display: inline-flex;
+  max-width: 205px;
+  height: 32px;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  padding: 0 8px 0 6px;
+  border-radius: 8px;
+  background: #23261a;
+  color: #e7efc6;
+  font-size: 11.5px;
+}
+#nxMarks button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#nxPrompt {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  max-height: 144px;
+  resize: none;
+  padding: 6px 4px;
+  background: transparent;
+  caret-color: #d1ff03;
+  color: #fff;
+  field-sizing: content;
+  font-size: 14px;
+  line-height: 22px;
+}
+#nxPrompt::placeholder {
+  color: #97979f;
+  opacity: 1;
+}
+.nx-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 5px;
+}
+.nx-line button {
+  display: inline-flex;
+  min-width: 24px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 5px;
+  border-radius: 8px;
+  color: #e4e4eb;
+  font-size: 12px;
+}
+.nx-line button:hover {
+  background: #1d1d21;
+}
+.nx-line svg {
+  width: 14px;
+  height: 14px;
+}
+.nx-line .nx-at {
+  font-size: 17px;
+}
+#nxModel {
+  min-width: 0;
+  color: #dddde6;
+}
+#nxModel span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Círculo de 34 px en el prototipo; aquí dice que cobra, así que se estira a píldora. */
+#nxGo {
+  height: 34px;
+  flex: none;
+  margin-left: 3px;
+  padding: 0 9px 0 13px;
+  border-radius: 17px;
+  background: #d1ff03;
+  color: #0b0b0c;
+  font-weight: 700;
+  white-space: nowrap;
+}
+#nxGo:hover {
+  background: #e0ff4d;
+}
+#nxGo svg {
+  width: 17px;
+  height: 17px;
+}
+#nxGo:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.nx-hint {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  margin-top: 7px;
+}
+.nx-hint button {
+  display: inline-flex;
+  max-width: 119px;
+  height: 27px;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 1px solid #2a2a30;
+  border-radius: 8px;
+  color: #cbcad3;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.nx-hint button:hover {
+  background: #1d1d21;
+}
+.nx-hint svg {
+  width: 13px;
+  height: 13px;
+}
+.nx-hint small {
+  color: #a5a5af;
+  font-size: 11px;
+  white-space: nowrap;
+}
+#nxConnection {
+  max-width: 48%;
+  overflow: hidden;
+  margin-left: auto;
+  text-overflow: ellipsis;
+}
+#nxThreadStatus {
+  margin-left: auto;
+  color: #a4a4af;
+}
+
+/* ----------------------------------------------------------------------- menús */
+.nx-pool {
+  z-index: 60;
+  width: 268px;
+  max-width: calc(100vw - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 7px;
+  border: 1px solid #303036;
+  border-radius: 13px;
+  background: #18181b;
+  box-shadow: 0 16px 60px #000a;
+  color: #e4e4eb;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.nx-pool .nx-heading {
+  display: block;
+  padding: 8px 10px 6px;
+  color: #a5a5af;
+  font-size: 12px;
+  font-weight: 600;
+}
+.nx-pool .nx-option {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  outline: none;
+  text-align: left;
+}
+.nx-pool .nx-option:hover,
+.nx-pool .nx-option[data-highlighted],
+.nx-pool .nx-option.on {
+  background: #26262d;
+}
+.nx-pool .nx-option > span {
+  min-width: 0;
+  flex: 1;
+}
+.nx-pool .nx-option small {
+  display: block;
+  color: #a5a5af;
+  font-size: 11px;
+}
+.nx-pool .nx-option > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.nx-pool .nx-option > svg:last-child:not(:first-child) {
+  color: #d1ff03;
+}
+.nx-pool img {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 6px;
+  object-fit: cover;
+}
+.nx-foot > .nx-pool {
+  position: absolute;
+  bottom: calc(100% - 4px);
+  left: 14px;
+  max-height: 260px;
+}
+
+@media (max-width: 1100px) {
+  .nx-head > b,
+  .nx-head > .nx-sep,
+  #nxSave,
+  .nx-head .nx-wide {
+    display: none;
+  }
+}
+@media (max-width: 767px) {
+  .nx-head {
+    height: calc(48px + env(safe-area-inset-top));
+    justify-content: space-between;
+    gap: 0;
+    padding: env(safe-area-inset-top) 6px 0;
+  }
+  .nx-head #nxBudget44,
+  .nx-head .nx-files,
+  .nx-head #nxBrand,
+  .nx-head .nx-export {
+    display: none;
+  }
+  .nx-head .nx-back {
+    width: 44px;
+    height: 44px;
+    justify-content: center;
+    color: #d1ff03;
+  }
+  .nx-head .nx-back svg {
+    width: 22px;
+    height: 22px;
+  }
+  /* El teléfono del prototipo no trae el logotipo animado: aquí va reducido, junto a «Volver». */
+  .nx-head #studioLogo {
+    width: 86px;
+    height: 57px;
+    margin: -5px -20px;
+  }
+  .nx-head .nx-project {
+    max-width: none;
+    height: 44px;
+    flex: 1;
+    gap: 6px;
+    padding: 0 10px 0 11px;
+  }
+  .nx-head .nx-project svg {
+    display: none;
+  }
+  .nx-head .nx-project .nx-gear {
+    display: block;
+    width: 20px;
+    height: 20px;
+    color: #d1ff03;
+  }
+  #nxTitle {
+    flex: 1;
+    color: #fbfbfc;
+    font-size: 15px;
+    font-weight: 600;
+    text-align: center;
+  }
+  .nx-tabs {
+    display: none;
+  }
+  .nx-btn.nx-phone {
+    display: inline-flex;
+  }
+  #nxThreads44 {
+    gap: 6px;
+    padding: 1px 10px 4px;
+  }
+  #nxThreads44 .nx-btn {
+    height: 33px;
+  }
+  #nxMessages {
+    gap: 12px;
+    padding: 9px 13px;
+    scrollbar-width: none;
+  }
+  .nx-row > button {
+    max-width: 118px;
+  }
+  .nx-row img {
+    max-height: 110px;
+  }
+  .nx-foot {
+    padding: 5px 10px calc(5px + env(safe-area-inset-bottom));
+  }
+  #nxComposer {
+    padding: 7px 9px 5px;
+    border-radius: 20px;
+  }
+  #nxPrompt {
+    min-height: 42px;
+    padding: 4px;
+    font-size: 16px;
+    line-height: 21px;
+  }
+  .nx-line {
+    gap: 3px;
+    margin-top: 1px;
+  }
+  .nx-line button {
+    min-width: 35px;
+    height: 37px;
+  }
+  #nxGo {
+    height: 37px;
+    border-radius: 19px;
+  }
+  .nx-hint {
+    margin-top: 5px;
+  }
+  .nx-hint button {
+    height: 30px;
+  }
+}
+/* Teclado abierto o muy poco alto: queda lo necesario para escribir y enviar. */
+@media (max-width: 767px) and (max-height: 620px) {
+  #nxThreads44,
+  #nxPlan44 {
+    display: none;
+  }
+}
+html[data-keyboard="open"] :is(#nxThreads44, #nxPlan44, .nx-hint) {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  #nxComposer:focus-within::before {
+    animation: none;
+  }
+}

@@ -18,18 +18,26 @@ export function StudioChatSplit({
   canvas,
   markMode,
   collapsed,
+  roomy,
   onCollapsed,
 }: {
   chat: ReactNode;
   canvas: ReactNode;
   markMode: boolean;
   collapsed: boolean;
+  /** Lienzo vacío: en el teléfono la conversación ocupa todo, como en el prototipo. */
+  roomy: boolean;
   onCollapsed: (collapsed: boolean) => void;
 }) {
   const wide = useMediaQuery("(min-width: 768px)");
   const box = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
-  const [ratio, setRatio] = useState({ wide: 0.34, narrow: 0.45 });
+  /** Lo que se eligió arrastrando; sin eso, la medida del prototipo. */
+  const [chosen, setChosen] = useState<{ wide?: number; narrow?: number }>({});
+  const ratio = {
+    wide: chosen.wide ?? clamp(Math.min(384, Math.max(309, window.innerWidth / 4)) / window.innerWidth),
+    narrow: chosen.narrow ?? (roomy ? 1 : 0.45),
+  };
   const key = wide ? "wide" : "narrow";
   const hidden = collapsed || (markMode && !wide);
 
@@ -37,7 +45,7 @@ export function StudioChatSplit({
     if (value < COLLAPSE_AT) onCollapsed(true);
     else {
       onCollapsed(false);
-      setRatio((r) => ({ ...r, [key]: clamp(value) }));
+      setChosen((r) => ({ ...r, [key]: clamp(value) }));
     }
   };
 
@@ -57,7 +65,7 @@ export function StudioChatSplit({
 
   return (
     <div ref={box} className="relative flex min-h-0 flex-1 flex-col md:flex-row">
-      <div className="relative order-1 min-h-0 min-w-0 flex-1 md:order-3">
+      <div className="relative order-1 min-h-0 min-w-0 flex-1 overflow-hidden md:order-3">
         {canvas}
       </div>
       <div
@@ -67,7 +75,7 @@ export function StudioChatSplit({
         aria-orientation={wide ? "vertical" : "horizontal"}
         aria-valuenow={hidden ? 0 : Math.round(ratio[key] * 100)}
         aria-valuemin={0}
-        aria-valuemax={MAX * 100}
+        aria-valuemax={100}
         onKeyDown={onKey}
         onPointerDown={(e) => {
           dragging.current = true;
@@ -77,19 +85,21 @@ export function StudioChatSplit({
         onPointerUp={() => (dragging.current = false)}
         onPointerCancel={() => (dragging.current = false)}
         className={cn(
-          "group order-2 flex shrink-0 touch-none items-center justify-center border-[var(--color-border-hi)] bg-[var(--color-bg-elevated)]",
-          "h-5 w-full cursor-row-resize border-t md:h-auto md:w-2.5 md:cursor-col-resize md:border-t-0 md:border-x",
+          "group relative z-10 order-2 flex shrink-0 touch-none items-center justify-center bg-[#060607] outline-none",
+          "h-[21px] w-full cursor-row-resize border-t border-[#26262a] md:h-auto md:w-px md:cursor-col-resize md:border-0 md:bg-[#26262a]",
+          // La línea mide 1 px; se agarra desde 13.
+          "md:before:absolute md:before:inset-y-0 md:before:-inset-x-1.5",
           hidden && "hidden",
         )}
       >
-        <span className="h-1 w-10 rounded-full bg-white/25 group-hover:bg-white/45 group-focus-visible:bg-[var(--color-noa)] md:h-10 md:w-1" />
+        <span className="h-1 w-10 shrink-0 rounded-full bg-[#52525e] group-hover:bg-white/45 group-focus-visible:bg-[var(--color-noa)] md:h-10 md:w-1 md:opacity-0 md:group-hover:opacity-100 md:group-focus-visible:opacity-100" />
       </div>
       <div
         className={cn("order-3 min-h-0 min-w-0 shrink-0 md:order-1", hidden && "hidden")}
         style={
           wide
-            ? { width: `${ratio.wide * 100}%`, minWidth: 280 }
-            : { height: `${ratio.narrow * 100}%`, minHeight: "min(200px, 65%)" }
+            ? { width: chosen.wide ? `${chosen.wide * 100}%` : "calc(clamp(309px, 25vw, 384px) - 1px)", minWidth: 280 }
+            : { height: ratio.narrow === 1 ? "calc(100% - 21px)" : `${ratio.narrow * 100}%`, minHeight: "min(200px, 65%)" }
         }
       >
         {chat}

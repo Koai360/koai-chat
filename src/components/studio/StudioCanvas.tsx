@@ -441,12 +441,11 @@ export function StudioCanvas({
         role="group"
         data-tool={tool}
         className={cn(
-          "absolute inset-0 touch-none select-none",
+          "absolute inset-0 touch-none select-none bg-[#0d0d10] max-md:bg-[#0a0b10]",
           tool === "mark" || tool === "draw" ? "cursor-crosshair" : tool === "hand" ? "cursor-grab active:cursor-grabbing" : "cursor-default",
         )}
         style={{
-          backgroundColor: "#060607",
-          backgroundImage: "radial-gradient(circle, #1c1c1f 0.95px, transparent 1.15px)",
+          backgroundImage: "radial-gradient(circle, #26262b 0.92px, transparent 1.13px)",
           backgroundSize: `${GRID}px ${GRID}px`,
           backgroundPosition: `${view.x % GRID}px ${view.y % GRID}px`,
         }}

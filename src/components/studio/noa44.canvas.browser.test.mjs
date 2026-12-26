@@ -62,6 +62,16 @@ after(async () => {
   if (outDir) await rm(outDir, { recursive: true, force: true });
 });
 
+const PANEL = {
+  user: "u", view: { operations: true, finance: true }, updated_at: "", business_date: "2026-12-25", partial_errors: [],
+  operations: { ventana_dias: 3, vencidos: [], proximos: [], bloqueados: [], en_hold: [], activos: 12 },
+  finance: { mora_dias: 30, mora_count: 0, mora_total: 0, merchants_sin_categorizar: 0 },
+  bandeja: {
+    count: 6, quote: 0, pedido: 0, nuevo: 0,
+    top: ["uno", "dos", "tres", "cuatro"].map((n) => ({ id: n, contact_name: n, question: `Consulta ${n}`, waiting: "hace 1 h" })),
+  },
+};
+
 async function start(names, device = { viewport: { width: 1280, height: 800 } }) {
   const ctx = await browser.newContext({ ...device, serviceWorkers: "block", acceptDownloads: true });
   ctx.setDefaultTimeout(8000);
@@ -88,6 +98,7 @@ async function start(names, device = { viewport: { width: 1280, height: 800 } })
     if (one && req.method() === "DELETE") api.images = api.images.filter((i) => i.id !== one[1]);
     if (url.pathname === "/api/chat/images" && req.method() === "GET")
       return json({ items: url.searchParams.get("hidden") === "true" ? [] : api.images, next_cursor: null });
+    if (url.pathname === "/api/noa/panel") return json(PANEL);
     return json({ items: [], conversations: [] });
   });
   await ctx.addInitScript((user) => {
@@ -439,6 +450,82 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     for (const [i, [n1, a]] of boxes.entries())
       for (const [n2, b] of boxes.slice(i + 1))
         assert.ok(a.x + a.width <= b.x + 1 || b.x + b.width <= a.x + 1 || a.y + a.height <= b.y + 1 || b.y + b.height <= a.y + 1, `${n1} tapa ${n2}`);
+    await ctx.close();
+  });
+
+  test("lápiz: el trazo queda como pieza transparente y se deshace", async () => {
+    const { ctx, page, api } = await start([]);
+    const work = await project(page, "Bocetos", ["uno"]);
+    const tools = bar(work, "Herramientas");
+    await tools.getByRole("button", { name: /^Lápiz/ }).click();
+    const one = await middle(piece(work, "uno"));
+    // Empieza encima de una pieza: dibuja, no la mueve.
+    await drag(page, one, 160, 90);
+    const made = piece(work, "Boceto");
+    await made.waitFor();
+    near((await middle(piece(work, "uno"))).x, one.x);
+    await saved(page, "Bocetos", (p) => p.assets.length === 2 && at(p, "Boceto").src);
+    // Tras el trazo vuelve a Seleccionar.
+    assert.equal(await tools.getByRole("button", { name: /^Seleccionar/ }).getAttribute("aria-pressed"), "true");
+    await page.keyboard.press("Control+z");
+    await made.waitFor({ state: "detached" });
+    // Un clic sin arrastrar no deja nada; Escape sale del lápiz.
+    await page.mouse.click(one.x, one.y);
+    await page.keyboard.press("b");
+    await page.keyboard.press("Escape");
+    assert.equal(await tools.getByRole("button", { name: /^Lápiz/ }).getAttribute("aria-pressed"), "false");
+    assert.equal(await work.locator("[data-asset]").count(), 1);
+    assert.deepEqual(api.writes, []);
+    await ctx.close();
+  });
+
+  test("galería: filtros, orden, columnas e importar a un lienzo nuevo", async () => {
+    const { ctx, page, api } = await start(["vela", "bolso", "taza"], { viewport: { width: 1440, height: 900 } });
+    await page.evaluate(() => (location.hash = "#/galeria"));
+    const tiles = page.locator(".art-tile");
+    await tiles.nth(2).waitFor();
+    await page.getByText("3 imágenes", { exact: true }).waitFor();
+    const names = () => tiles.evaluateAll((all) => all.map((t) => [t.getBoundingClientRect(), t.querySelector("[aria-label]")?.getAttribute("aria-label") ?? t.getAttribute("aria-label")]).sort((a, b) => a[0].x - b[0].x).map((x) => x[1]));
+    const before = await names();
+    await page.getByRole("combobox", { name: /Orden/ }).selectOption({ label: "Nombre" });
+    const sorted = await names();
+    assert.notDeepEqual(sorted, before);
+    assert.match(sorted[0], /bolso/);
+    // Seis columnas en escritorio ancho.
+    const { width } = await tiles.first().boundingBox();
+    assert.ok(width > 150 && width < 190, `ancho ${width}`);
+    // Sin lienzos con esas imágenes, «Chat» las trae todas y «Diseños» ninguna.
+    await page.getByRole("button", { name: "Diseños", exact: true }).click();
+    await tiles.first().waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await tiles.nth(2).waitFor();
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "Importar", exact: true }).click()]);
+    await chooser.setFiles([file("llavero")]);
+    const work = page.getByRole("dialog", { name: /^Lienzo de / });
+    await piece(work, "llavero").waitFor();
+    assert.deepEqual(api.writes, []);
+    await ctx.close();
+  });
+
+  test("barra lateral: seis entradas, Historial en «Más opciones», y «Hoy en KOAI» escribe en el chat", async () => {
+    const { ctx, page } = await start([], { viewport: { width: 1440, height: 900 } });
+    await page.evaluate(() => (location.hash = "#/"));
+    await page.getByRole("button", { name: "Nuevo chat" }).first().waitFor();
+    assert.equal(await page.getByRole("button", { name: "Historial", exact: true }).count(), 0);
+    await page.getByRole("button", { name: "Más opciones" }).click();
+    await page.getByRole("menuitem", { name: "Historial" }).click();
+    await page.waitForFunction(() => location.hash === "#/historial");
+    await page.getByRole("button", { name: "Más opciones" }).click();
+    await page.getByRole("menuitem", { name: "Hoy en KOAI" }).click();
+    const panel = page.getByRole("complementary", { name: "Hoy en KOAI" });
+    await panel.waitFor();
+    assert.equal(await panel.getByRole("button", { name: /Actualizar|Refrescar/ }).count(), 0);
+    await panel.getByText("Próximas acciones").waitFor();
+    assert.equal(await panel.getByRole("button", { name: /^Consulta / }).count(), 3);
+    await panel.getByRole("button", { name: /pedidos/i }).first().click();
+    await page.waitForFunction(() => [...document.querySelectorAll("textarea")].some((t) => t.value === "¿Qué pedidos tenemos hoy en producción?"));
+    await panel.getByRole("button", { name: "Cerrar panel" }).click();
+    await panel.waitFor({ state: "detached" });
     await ctx.close();
   });
 

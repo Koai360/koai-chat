@@ -58,6 +58,7 @@ export function ContextPanel({ data, error, refreshing, onRefresh, onClose, onPr
           : "h-full w-[290px] shrink-0 py-[26px] bg-[var(--color-bg-overlay)] border-l border-[#27272b]",
       )}
     >
+      {sheet && <span aria-hidden className="absolute left-1/2 top-[7px] h-[4px] w-[36px] -translate-x-1/2 rounded-[4px] bg-[#4b4b52] md:hidden" />}
       <div className="mb-[15px] flex items-center justify-between gap-[12px]">
         <h2
           className={cn(

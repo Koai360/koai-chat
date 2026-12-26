@@ -559,7 +559,7 @@ function SidebarContent({
           <button onClick={openPalette} className={cn(NAV_ITEM, NAV_IDLE)}>
             <Search className="size-[20px] shrink-0" />
             <span className="flex-1 text-left">Buscar en chats</span>
-            <kbd className="mono text-[10px] text-[var(--color-text-subtle)] border border-[var(--color-border-hi)] rounded px-1.5 py-0.5 tracking-tight">{MOD_LABEL === "⌘" ? "⌘K" : "Ctrl K"}</kbd>
+            <kbd className="text-[12px] leading-none text-[var(--color-text-subtle)] border border-[var(--color-border-hi)] rounded-[5px] px-[6px] py-[4px]" style={{ fontFamily: "var(--font-body)" }}>{MOD_LABEL === "⌘" ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <NavItem
             icon={<Inbox className="size-[20px]" />}
@@ -933,15 +933,15 @@ function ProjectRow({
   }
   return (
     <div>
-      <div className="group flex items-center gap-1 pl-3 pr-1 py-1 min-h-[40px] rounded-[9px] text-[var(--color-text)] hover:bg-[var(--color-hi)] transition-colors duration-150">
+      <div className="group flex items-center gap-1 pl-[14px] pr-1 min-h-[39px] rounded-[9px] text-[var(--color-text)] hover:bg-[var(--color-hi)] transition-colors duration-150">
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="flex-1 flex items-center gap-3 min-w-0 min-h-[32px] [@media(pointer:coarse)]:min-h-[44px] text-left"
+          className="flex-1 flex items-center gap-[12px] min-w-0 min-h-[39px] [@media(pointer:coarse)]:min-h-[44px] text-left"
         >
           <Folder className="size-[17px] shrink-0" style={{ color }} aria-hidden />
-          <span className="flex-1 text-sm truncate">{project.name}</span>
+          <span className="flex-1 text-[14.5px] truncate">{project.name}</span>
           {children.length > 0 && (
             <span className="text-[12px] text-[var(--color-text-subtle)] tabular-nums">{children.length}</span>
           )}
@@ -1097,9 +1097,9 @@ function ConversationRow({
   return (
     <div
       className={cn(
-        "group w-full flex items-center gap-1 pr-1 py-1 rounded-[9px]",
-        nested ? "pl-2.5" : "pl-3",
-        "transition-colors duration-150 min-h-[40px]",
+        "group w-full flex items-center gap-1 pr-1 rounded-[9px]",
+        nested ? "pl-2.5" : "pl-[14px]",
+        "transition-colors duration-150 min-h-[39px]",
         active
           ? "bg-[var(--color-wash)] text-[var(--color-accent)]"
           : "text-[var(--color-text)] hover:bg-[var(--color-hi)]",
@@ -1107,14 +1107,14 @@ function ConversationRow({
     >
       <button
         onClick={onSelect}
-        className="flex-1 flex items-center gap-3 min-w-0 min-h-[32px] [@media(pointer:coarse)]:min-h-[44px] text-left"
+        className="flex-1 flex items-center gap-[12px] min-w-0 min-h-[39px] [@media(pointer:coarse)]:min-h-[44px] text-left"
       >
         {pinned && !nested ? (
           <Pin className={cn("size-4 shrink-0", !active && "text-[var(--color-text-subtle)]")} aria-hidden />
         ) : (
           <MessageCircle className={cn("size-4 shrink-0", !active && "text-[var(--color-text-subtle)]")} aria-hidden />
         )}
-        <span className="flex-1 text-sm truncate">{title}</span>
+        <span className="flex-1 text-[14.5px] truncate">{title}</span>
       </button>
       <Dropdown
         align="end"

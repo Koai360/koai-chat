@@ -312,6 +312,8 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
     await work.getByRole("list", { name: "Referencias" }).waitFor();
     await prompt(work).fill("Una línea de texto bastante larga para el teléfono. ".repeat(12));
     const inside = async () => {
+      // Tras cambiar el alto, la página se reacomoda en el cuadro siguiente.
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
       const box = await create(work).boundingBox();
       assert.ok(box.y + box.height <= page.viewportSize().height, `«Crear» termina en ${box.y + box.height}`);
     };

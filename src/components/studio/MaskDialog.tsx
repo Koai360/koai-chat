@@ -12,6 +12,9 @@ interface Zone {
   share: number;
   width: number;
   height: number;
+  /** Ajustes con los que se calculó. */
+  radius: number;
+  color: boolean;
 }
 
 /**
@@ -48,6 +51,11 @@ export function MaskDialog({
       open.current = false;
     };
   }, []);
+  /** El de AHORA: mientras se escribe la máscara, otra pestaña puede haber cambiado el pedido. */
+  const latest = useRef(onConfirm);
+  useEffect(() => {
+    latest.current = onConfirm;
+  });
   const close = () => {
     open.current = false;
     onClose();
@@ -92,7 +100,7 @@ export function MaskDialog({
         t.putImageData(layer, 0, 0);
         g.drawImage(image, 0, 0, canvas.width, canvas.height);
         g.drawImage(tint, 0, 0);
-        setZone({ pixels, share: zoneArea(pixels) / (width * height), width, height });
+        setZone({ pixels, share: zoneArea(pixels) / (width * height), width, height, radius, color });
       } catch (err) {
         setProblem(err instanceof Error ? err.message : "No se pudo preparar la máscara.");
       }
@@ -100,8 +108,11 @@ export function MaskDialog({
     return () => clearTimeout(timer);
   }, [base, points, radius, color]);
 
+  /** Lo pintado ya corresponde a los controles: sólo entonces se puede aprobar. */
+  const current = zone && zone.share > 0 && zone.radius === radius && zone.color === color;
+
   const confirm = async () => {
-    if (!zone) return;
+    if (!zone || !current) return;
     setSaving(true);
     try {
       const [canvas, g] = surface(zone.width, zone.height);
@@ -110,7 +121,7 @@ export function MaskDialog({
       g.putImageData(layer, 0, 0);
       const mask = await toBlob(canvas, "image/png");
       // Cancelar gana siempre, también después de tocar «Confirmar».
-      if (open.current) onConfirm(mask);
+      if (open.current) latest.current(mask);
     } catch (err) {
       setProblem(err instanceof Error ? err.message : "No se pudo preparar la máscara.");
       setSaving(false);
@@ -131,7 +142,7 @@ export function MaskDialog({
           <Button type="button" onClick={close}>
             Cancelar
           </Button>
-          <Button type="button" variant="primary" disabled={!zone?.share || saving} onClick={() => void confirm()}>
+          <Button type="button" variant="primary" disabled={!current || saving} onClick={() => void confirm()}>
             Confirmar máscara y crear
           </Button>
         </>

@@ -69,6 +69,7 @@ async function open(device = { viewport: { width: 1440, height: 900 } }) {
       if (path === "assets/upload") return json({ asset_id: api.calls.filter((c) => c === path).length > 1 ? MASK : BASE });
       api.bodies[path] = req.postDataJSON();
       if (path === "projects") return json({ id: PROJECT }, 201);
+      if (path === "orders") await api.orderWait;
       if (path === "plans") return json({ plan_id: "66666666-6666-4666-8666-666666666666" }, 201);
       if (path === "orders") return json({ order_id: "o-1", status: api.order, result: api.order === "succeeded" ? RENDERED : null }, 201);
       if (path.endsWith("/render")) return api.render === "lost" ? route.abort() : json(RENDERED);
@@ -211,6 +212,8 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
     await work.getByRole("list", { name: "Puntos marcados" }).waitFor();
     assert.equal(await prompt(work).inputValue(), "La figura de @Imagen 1 en lima");
 
+    // «Reutilizar» lleva el cursor al final un instante después.
+    await page.waitForTimeout(250);
     await prompt(work).press("Home");
     await prompt(work).pressSequentially("Usa ");
     await prompt(work).pressSequentially("@");
@@ -237,6 +240,66 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
     await ctx.close();
   });
 
+  test("cerrar y reabrir el lienzo antes de que llegue la orden no deja crear otra", async () => {
+    const { ctx, page, work, api } = await open();
+    let release;
+    api.orderWait = new Promise((resolve) => (release = resolve));
+    await prompt(work).fill("Un afiche");
+    await create(work).click();
+    while (!api.calls.includes("orders")) await page.waitForTimeout(50);
+    await work.getByRole("button", { name: "Volver" }).click();
+    await page.getByTitle("Campaña").click();
+    await work.getByRole("button", { name: "Nuevo hilo" }).click();
+    await prompt(work).fill("Otro afiche");
+    await create(work).click();
+    await work.locator('[data-tone="error"]').getByText("sin resolver").waitFor();
+    release();
+    await page.waitForTimeout(500);
+    assert.equal(api.calls.filter((c) => c === "orders").length, 1);
+    assert.ok(renders(api) <= 1);
+    await ctx.close();
+  });
+
+  test("la máscara sólo se confirma con los ajustes que se ven; si el pedido cambia al escribirla, no sale", async () => {
+    const { ctx, page, work, api } = await open();
+    await marked(page, work);
+    await prompt(work).fill("La figura en lima");
+    await create(work).click();
+    const confirm = page.getByRole("button", { name: "Confirmar máscara y crear" });
+    await confirm.and(page.locator(":enabled")).waitFor();
+    // En el mismo instante en que cambia el control, el botón ya no acepta la zona anterior.
+    const disabled = await page.evaluate(async () => {
+      document.querySelector('[role="dialog"] input[type=checkbox]').click();
+      await new Promise((resolve) => queueMicrotask(resolve));
+      return [...document.querySelectorAll("button")].find((b) => b.textContent === "Confirmar máscara y crear").disabled;
+    });
+    assert.equal(disabled, true);
+    await confirm.and(page.locator(":enabled")).waitFor();
+
+    const other = await ctx.newPage();
+    await other.goto(`${base}#/creacion-imagenes`);
+    await other.getByTitle("Campaña").click({ timeout: 40_000 });
+    const there = other.getByRole("dialog", { name: "Lienzo de Campaña", exact: true });
+    await prompt(there).waitFor();
+    await page.evaluate(() => {
+      const toBlob = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (done, ...rest) {
+        toBlob.call(this, (blob) => (window.__finish = () => done(blob)), ...rest);
+      };
+    });
+    await confirm.click();
+    await prompt(there).fill("Texto nuevo de la otra pestaña");
+    await other.waitForTimeout(1000);
+    await page.bringToFront();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForFunction(() => document.querySelector("#nxPrompt")?.value === "Texto nuevo de la otra pestaña");
+    await page.evaluate(() => window.__finish());
+    await work.locator('[data-tone="error"]').getByText("El pedido cambió").waitFor();
+    assert.deepEqual(api.calls, []);
+    assert.equal(await prompt(work).inputValue(), "Texto nuevo de la otra pestaña");
+    await ctx.close();
+  });
+
   test("teléfono: con texto largo y zonas «Crear» sigue a la vista; una página vacía conserva el lienzo", async () => {
     const { ctx, page, work } = await open({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
     await work.locator("input[type=file]").setInputFiles({ name: "gorra.png", mimeType: "image/png", buffer: Buffer.from(await photo(page), "base64") });
@@ -257,9 +320,11 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
     assert.ok(format.y + format.height <= 667, `el formato termina en ${format.y + format.height}`);
     if (process.env.CAPTURAS) await page.screenshot({ path: `${process.env.CAPTURAS}/mob-long.png` });
     // Teclado abierto.
-    await page.setViewportSize({ width: 375, height: 380 });
     await page.evaluate(() => (document.documentElement.dataset.keyboard = "open"));
-    await inside();
+    for (const height of [380, 320, 280]) {
+      await page.setViewportSize({ width: 375, height });
+      await inside();
+    }
     await page.evaluate(() => delete document.documentElement.dataset.keyboard);
     await page.setViewportSize({ width: 375, height: 667 });
     await work.getByRole("button", { name: /Página 1/ }).first().click();

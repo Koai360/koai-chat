@@ -892,6 +892,14 @@
     }
   }
 }
+/* Con el teclado de un teléfono chico no caben las dos filas: queda la de imágenes. */
+@media (max-width: 767px) {
+  @container (max-height: 200px) {
+    #nxMarks {
+      display: none;
+    }
+  }
+}
 /* Teclado abierto o muy poco alto: queda lo necesario para escribir y enviar. */
 @media (max-width: 767px) and (max-height: 620px) {
   #nxThreads44,

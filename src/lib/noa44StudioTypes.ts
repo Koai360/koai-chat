@@ -163,9 +163,14 @@ export interface StudioOrder {
  */
 export const ORDER_LIMIT = 15 * 60_000;
 
-/** ¿Hay un pedido reciente sin desenlace? Crear otro encima puede terminar en dos cobros. */
+/**
+ * ¿Hay un pedido reciente sin desenlace? Crear otro encima puede terminar en dos cobros. Cuenta también el que
+ * todavía no tiene orden (`pending`): puede estar saliendo desde un lienzo ya cerrado o desde otra pestaña.
+ */
 export const hasRecentOrder = (p: StudioProject, now = Date.now()): boolean =>
-  p.threads.some((t) => t.messages.some((m) => m.order && now - m.order.at < ORDER_LIMIT));
+  p.threads.some((t) =>
+    t.messages.some((m) => (m.order || (t.pending && m.plan?.requestId === t.pending)) && now - (m.order?.at ?? m.at) < ORDER_LIMIT),
+  );
 
 export interface StudioMessage {
   id: string;

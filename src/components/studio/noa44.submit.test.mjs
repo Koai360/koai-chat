@@ -222,6 +222,10 @@ test("un pedido sin desenlace frena otro en cualquier hilo del proyecto, hasta q
   assert.equal(hasRecentOrder(project, 1000 + ORDER_LIMIT), false);
   project.threads[1].messages = [{ ...message, order: undefined }];
   assert.equal(hasRecentOrder(project, 1001), false);
+  // Sin orden todavía: el envío puede estar saliendo desde un lienzo cerrado.
+  project.threads[1] = { ...project.threads[1], pending: "req-1", messages: [{ ...message, order: undefined, at: 1000, plan: { requestId: "req-1" } }] };
+  assert.equal(hasRecentOrder(project, 1001), true);
+  assert.equal(hasRecentOrder(project, 1000 + ORDER_LIMIT), false);
 });
 
 test("recuperar con otra cuenta no llama; sin conexión sigue abierta", async () => {
@@ -277,6 +281,7 @@ for (const [name, status, detail, sent, text] of [
   ["sesión vieja en la ruta sensible", 403, "Volvé a iniciar sesión", false, /iniciar sesión.*ni hubo cargos/],
   ["orden que sigue reservada", 503, { message: "No se pudo verificar.", status: "reserved" }, false, /ni hubo cargos/],
   ["orden cerrada como fallida", 422, { message: "Proveedor no conectado", status: "failed" }, false, /revisa Consumo por si hubo cargo/],
+  ["orden que prepara otra ejecución", 409, { message: "Ya se está preparando", status: "reserved" }, true, /pendiente de verificar/],
   ["orden en curso", 409, { message: "Ya se despachó", status: "dispatched" }, true, /pendiente de verificar/],
   ["orden incierta", 502, { message: "Corte", status: "uncertain" }, true, /pendiente de verificar.*o-1/],
 ]) {

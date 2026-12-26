@@ -1219,8 +1219,9 @@ export async function submitStudioPlan(
     const why = reason ? ` (${reason.replace(/[. ]+$/, "")})` : "";
     if (rendering) {
       const state = orderState(err);
-      // `reserved`: no salió nada al proveedor. 401/403 sin estado: se frenó antes de la ruta (p. ej. sesión vieja).
-      if (state === "reserved" || (!state && (status === 401 || status === 403)))
+      // `reserved`: no salió nada al proveedor, salvo con 409: ahí la está preparando otra ejecución y puede cobrarse.
+      // 401/403 sin estado: se frenó antes de la ruta (p. ej. sesión vieja).
+      if ((state === "reserved" && status !== 409) || (!state && (status === 401 || status === 403)))
         return stop(`No se pudo generar${why}. ${NOTHING_SENT}`);
       if (state === "failed")
         return stop(`No se pudo completar la imagen${why}. La orden se cerró: revisa Consumo por si hubo cargo antes de volver a crear.`);

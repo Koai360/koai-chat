@@ -95,7 +95,7 @@ export function StudioChatSplit({
         <span className="h-1 w-10 shrink-0 rounded-full bg-[#52525e] group-hover:bg-white/45 group-focus-visible:bg-[var(--color-noa)] md:h-10 md:w-1 md:opacity-0 md:group-hover:opacity-100 md:group-focus-visible:opacity-100" />
       </div>
       <div
-        className={cn("order-3 min-h-0 min-w-0 shrink-0 md:order-1", hidden && "hidden")}
+        className={cn("nx-panel order-3 min-h-0 min-w-0 shrink-0 md:order-1", hidden && "hidden")}
         style={
           wide
             ? { width: chosen.wide ? `${chosen.wide * 100}%` : "calc(clamp(309px, 25vw, 384px) - 1px)", minWidth: 280 }

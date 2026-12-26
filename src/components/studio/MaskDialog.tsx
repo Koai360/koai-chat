@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import type { StudioAsset, StudioPoint } from "@/lib/noa44StudioTypes";
 import { LABEL } from "./fieldStyles";
-import { circleZone, floodZone, maskPixels, tintPixels, zoneArea } from "./mask";
+import { circleZone, floodZone, maskPixels, shrinkZone, tintPixels, zoneArea } from "./mask";
 import { loadPixels, surface, toBlob, type Loaded } from "./pixels";
 import { StudioDialog } from "./StudioDialog";
 
@@ -40,6 +40,18 @@ export function MaskDialog({
   const [saving, setSaving] = useState(false);
   const preview = useRef<HTMLCanvasElement>(null);
   const flood = useRef<Uint8Array | null>(null);
+  /** Falso en cuanto se cancela: la máscara puede estar escribiéndose todavía. */
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
+  const close = () => {
+    open.current = false;
+    onClose();
+  };
 
   useEffect(() => {
     let live = true;
@@ -73,12 +85,13 @@ export function MaskDialog({
         const scale = Math.min(1, 1400 / Math.max(width, height));
         canvas.width = Math.max(1, Math.round(width * scale));
         canvas.height = Math.max(1, Math.round(height * scale));
-        const [tint, t] = surface(width, height);
-        const layer = t.createImageData(width, height);
-        tintPixels(pixels, layer.data);
+        // El tinte va al tamaño de la vista previa: con una foto grande, otro lienzo entero agota la memoria del teléfono.
+        const [tint, t] = surface(canvas.width, canvas.height);
+        const layer = t.createImageData(canvas.width, canvas.height);
+        tintPixels(shrinkZone(pixels, width, height, canvas.width, canvas.height), layer.data);
         t.putImageData(layer, 0, 0);
         g.drawImage(image, 0, 0, canvas.width, canvas.height);
-        g.drawImage(tint, 0, 0, canvas.width, canvas.height);
+        g.drawImage(tint, 0, 0);
         setZone({ pixels, share: zoneArea(pixels) / (width * height), width, height });
       } catch (err) {
         setProblem(err instanceof Error ? err.message : "No se pudo preparar la máscara.");
@@ -95,7 +108,9 @@ export function MaskDialog({
       const layer = g.createImageData(zone.width, zone.height);
       maskPixels(zone.pixels, layer.data);
       g.putImageData(layer, 0, 0);
-      onConfirm(await toBlob(canvas, "image/png"));
+      const mask = await toBlob(canvas, "image/png");
+      // Cancelar gana siempre, también después de tocar «Confirmar».
+      if (open.current) onConfirm(mask);
     } catch (err) {
       setProblem(err instanceof Error ? err.message : "No se pudo preparar la máscara.");
       setSaving(false);
@@ -110,10 +125,10 @@ export function MaskDialog({
     <StudioDialog
       wide
       title="Revisa la zona que se va a cambiar"
-      onClose={onClose}
+      onClose={close}
       footer={
         <>
-          <Button type="button" onClick={onClose}>
+          <Button type="button" onClick={close}>
             Cancelar
           </Button>
           <Button type="button" variant="primary" disabled={!zone?.share || saving} onClick={() => void confirm()}>

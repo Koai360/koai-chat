@@ -79,7 +79,7 @@ export interface StudioChatProps {
   onAddImages: () => void;
   onMark: () => void;
   /** Usa una pieza como referencia y la nombra donde se escribió la arroba. */
-  onMention: (assetId: string) => void;
+  onMention: (assetId: string, at: number) => void;
   onRemoveRef: (assetId: string) => void;
   onEditPoint: (n: number) => void;
   onEngine: (engine: EngineId) => void;
@@ -101,7 +101,8 @@ export function StudioChat(props: StudioChatProps) {
   const box = useRef<HTMLDivElement>(null);
   const hasKeyboard = useMediaQuery("(pointer: fine)");
   /** Se acaba de escribir una arroba: se ofrecen las imágenes. */
-  const [mentioning, setMentioning] = useState(false);
+  /** Posición de la arroba recién escrita. */
+  const [mentionAt, setMentionAt] = useState<number | null>(null);
   const byId = new Map(project.assets.map((a) => [a.id, a]));
   const images = project.assets.filter((a) => !a.note);
   const grokOver = plan.engine === "grok-imagine-image-2.0" && thread.selection.length > GROK_MAX_REFS;
@@ -282,7 +283,7 @@ export function StudioChat(props: StudioChatProps) {
       </div>
 
       <div className="nx-foot">
-        {mentioning && (
+        {mentionAt !== null && (
           // Sin perder el foco del campo: se puede seguir escribiendo (p. ej. @grok).
           <div className="nx-pool" role="group" aria-label="Elegir una referencia" onMouseDown={(e) => e.preventDefault()}>
             <span className="nx-heading">{images.length ? "Imágenes del proyecto" : "Todavía no hay imágenes"}</span>
@@ -294,8 +295,8 @@ export function StudioChat(props: StudioChatProps) {
                   type="button"
                   className={cn("nx-option", n && "on")}
                   onClick={() => {
-                    setMentioning(false);
-                    props.onMention(a.id);
+                    setMentionAt(null);
+                    props.onMention(a.id, mentionAt);
                   }}
                 >
                   <img src={pieceSrc(a)} alt="" />
@@ -311,7 +312,7 @@ export function StudioChat(props: StudioChatProps) {
                 type="button"
                 className="nx-option"
                 onClick={() => {
-                  setMentioning(false);
+                  setMentionAt(null);
                   props.onAddImages();
                 }}
               >
@@ -374,15 +375,16 @@ export function StudioChat(props: StudioChatProps) {
             value={thread.draft}
             onChange={(e) => {
               const { value, selectionStart } = e.target;
-              setMentioning(value.length > thread.draft.length && /(^|\s)@$/.test(value.slice(0, selectionStart)));
+              const typed = value.length > thread.draft.length && /(^|\s)@$/.test(value.slice(0, selectionStart));
+              setMentionAt(typed ? selectionStart - 1 : null);
               props.onDraft(value);
             }}
-            onBlur={() => setMentioning(false)}
+            onBlur={() => setMentionAt(null)}
             onKeyDown={(e) => {
-              if (e.key === "Escape" && mentioning) {
+              if (e.key === "Escape" && mentionAt !== null) {
                 e.stopPropagation();
                 e.nativeEvent.stopImmediatePropagation();
-                setMentioning(false);
+                setMentionAt(null);
               }
               if (e.key === "Enter" && !e.shiftKey && hasKeyboard && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -410,8 +412,9 @@ export function StudioChat(props: StudioChatProps) {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 prompt.current?.focus();
-                if (!/(^|\s)@$/.test(thread.draft)) props.onDraft(`${thread.draft}${/\S$/.test(thread.draft) ? " " : ""}@`);
-                setMentioning(true);
+                const text = /(^|\s)@$/.test(thread.draft) ? thread.draft : `${thread.draft}${/\S$/.test(thread.draft) ? " " : ""}@`;
+                if (text !== thread.draft) props.onDraft(text);
+                setMentionAt(text.length - 1);
               }}
             >
               @

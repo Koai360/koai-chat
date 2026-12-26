@@ -38,9 +38,9 @@ after(async () => {
 });
 
 /** Lienzo nuevo. `api.calls` son las llamadas del estudio que pueden preparar o cobrar algo. */
-async function open() {
+async function open(device = { viewport: { width: 1440, height: 900 } }) {
   const api = { calls: [], bodies: {}, uploads: [], render: "ok", order: "reserved" };
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
+  const ctx = await browser.newContext({ ...device, serviceWorkers: "block" });
   ctx.setDefaultTimeout(15_000);
   ctx.on("page", (p) => p.on("pageerror", (e) => errors.push(e.message)));
   await ctx.addInitScript(() => {
@@ -86,6 +86,16 @@ async function open() {
   return { ctx, page, work, api };
 }
 const prompt = (work) => work.getByLabel("Instrucciones para la imagen");
+/** Sube la foto y marca un punto en el centro. */
+async function marked(page, work) {
+  await work.locator("input[type=file]").setInputFiles({ name: "gorra.png", mimeType: "image/png", buffer: Buffer.from(await photo(page), "base64") });
+  const piece = work.locator("[data-asset] > button").first();
+  await piece.waitFor();
+  await work.locator(".welcome44").getByRole("button", { name: "Marcar una zona" }).click();
+  const box = await piece.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await work.getByRole("list", { name: "Puntos marcados" }).getByRole("button").first().waitFor();
+}
 const create = (work) => work.getByRole("button", { name: "Crear (se cobra)" });
 const renders = (api) => api.calls.filter((c) => c.endsWith("/render")).length;
 
@@ -140,6 +150,123 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
       return { type: value.type, size: [bitmap.width, bitmap.height], figure: alpha(22, 32), outside: alpha(5, 5), edge: alpha(18, 50) };
     });
     assert.deepEqual(mask, { type: "image/png", size: [80, 100], figure: 0, outside: 255, edge: 255 });
+    await ctx.close();
+  });
+
+  test("cancelar gana aunque ya se haya tocado «Confirmar»", async () => {
+    const { ctx, page, work, api } = await open();
+    await marked(page, work);
+    await prompt(work).fill("La figura en lima");
+    await create(work).click();
+    const confirm = page.getByRole("button", { name: "Confirmar máscara y crear" });
+    await confirm.and(page.locator(":enabled")).waitFor();
+    // Una foto grande tarda en escribirse.
+    await page.evaluate(() => {
+      const toBlob = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (done, ...rest) {
+        toBlob.call(this, (blob) => setTimeout(() => done(blob), 600), ...rest);
+      };
+    });
+    await confirm.click();
+    await page.getByRole("button", { name: "Cancelar" }).click();
+    await page.waitForTimeout(1200);
+    assert.deepEqual(api.calls, []);
+    assert.equal(await prompt(work).inputValue(), "La figura en lima");
+    await ctx.close();
+  });
+
+  test("si otra pestaña cambia el pedido con la máscara abierta, confirmar no envía nada", async () => {
+    const { ctx, page, work, api } = await open();
+    await marked(page, work);
+    await prompt(work).fill("La figura en lima");
+    await create(work).click();
+    const confirm = page.getByRole("button", { name: "Confirmar máscara y crear" });
+    await confirm.and(page.locator(":enabled")).waitFor();
+    await page.waitForTimeout(800);
+    const other = await ctx.newPage();
+    await other.goto(`${base}#/creacion-imagenes`);
+    await other.getByTitle("Campaña").click({ timeout: 40_000 });
+    const there = other.getByRole("dialog", { name: "Lienzo de Campaña", exact: true });
+    await there.getByRole("button", { name: /^Quitar referencia 1/ }).click();
+    await prompt(there).fill("Otra cosa, sin zonas");
+    await other.waitForTimeout(1000);
+    await page.bringToFront();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForFunction(() => document.querySelector("#nxPrompt")?.value === "Otra cosa, sin zonas");
+    if (await confirm.count()) await confirm.click();
+    await page.waitForTimeout(600);
+    assert.deepEqual(api.calls, []);
+    await ctx.close();
+  });
+
+  test("«Reutilizar» devuelve también las zonas; la arroba se reemplaza donde se escribió", async () => {
+    const { ctx, page, work } = await open();
+    await marked(page, work);
+    await prompt(work).fill("La figura de @Imagen 1 en lima");
+    await create(work).click();
+    await page.getByRole("button", { name: "Confirmar máscara y crear" }).click();
+    await work.locator(".nx-answer .nx-row img").waitFor();
+    assert.equal(await work.getByRole("list", { name: "Puntos marcados" }).count(), 0);
+    await work.getByRole("button", { name: "Reutilizar" }).click();
+    await work.getByRole("list", { name: "Puntos marcados" }).waitFor();
+    assert.equal(await prompt(work).inputValue(), "La figura de @Imagen 1 en lima");
+
+    await prompt(work).press("Home");
+    await prompt(work).pressSequentially("Usa ");
+    await prompt(work).pressSequentially("@");
+    await work.getByRole("group", { name: "Elegir una referencia" }).getByRole("button", { name: /Añadir como referencia/ }).click();
+    assert.match(await prompt(work).inputValue(), /^Usa @Imagen 2 +La figura de @Imagen 1 en lima$/);
+    await ctx.close();
+  });
+
+  test("con un pedido sin resolver, otra conversación no crea otro y lo explica", async () => {
+    const { ctx, page, work, api } = await open();
+    api.render = "lost";
+    await prompt(work).fill("Un afiche");
+    await create(work).click();
+    await work.locator('[data-tone="warning"]').waitFor();
+    await work.getByRole("button", { name: "Nuevo hilo" }).click();
+    await prompt(work).fill("Otro afiche");
+    const before = api.calls.length;
+    await create(work).click();
+    await work.locator('[data-tone="error"]').getByText("sin resolver").waitFor();
+    assert.equal(await prompt(work).inputValue(), "Otro afiche");
+    assert.equal(api.calls.length, before);
+    assert.equal(renders(api), 1);
+    await page.waitForTimeout(50);
+    await ctx.close();
+  });
+
+  test("teléfono: con texto largo y zonas «Crear» sigue a la vista; una página vacía conserva el lienzo", async () => {
+    const { ctx, page, work } = await open({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
+    await work.locator("input[type=file]").setInputFiles({ name: "gorra.png", mimeType: "image/png", buffer: Buffer.from(await photo(page), "base64") });
+    const piece = work.locator("[data-asset] > button").first();
+    await piece.waitFor();
+    await work.getByRole("button", { name: "Marcar", exact: true }).tap();
+    await piece.tap();
+    await work.getByRole("button", { name: "Listo", exact: true }).tap();
+    await work.getByRole("list", { name: "Puntos marcados" }).waitFor();
+    await work.getByRole("list", { name: "Referencias" }).waitFor();
+    await prompt(work).fill("Una línea de texto bastante larga para el teléfono. ".repeat(12));
+    const inside = async () => {
+      const box = await create(work).boundingBox();
+      assert.ok(box.y + box.height <= page.viewportSize().height, `«Crear» termina en ${box.y + box.height}`);
+    };
+    await inside();
+    const format = await work.locator("#nxFormat").boundingBox();
+    assert.ok(format.y + format.height <= 667, `el formato termina en ${format.y + format.height}`);
+    if (process.env.CAPTURAS) await page.screenshot({ path: `${process.env.CAPTURAS}/mob-long.png` });
+    // Teclado abierto.
+    await page.setViewportSize({ width: 375, height: 380 });
+    await page.evaluate(() => (document.documentElement.dataset.keyboard = "open"));
+    await inside();
+    await page.evaluate(() => delete document.documentElement.dataset.keyboard);
+    await page.setViewportSize({ width: 375, height: 667 });
+    await work.getByRole("button", { name: /Página 1/ }).first().click();
+    await page.getByRole("menuitem", { name: /Nueva página|Añadir página/ }).click();
+    await work.getByRole("button", { name: /Página 2/ }).first().waitFor();
+    assert.ok((await work.getByRole("button", { name: /Página 2/ }).first().boundingBox()).y < 300);
+    assert.ok((await work.locator(".nx-panel").boundingBox()).height < 400);
     await ctx.close();
   });
 

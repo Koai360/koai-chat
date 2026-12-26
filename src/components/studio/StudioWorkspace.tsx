@@ -16,6 +16,7 @@ import {
   fileSlug,
   galleryOrigin,
   isRetired,
+  hasRecentOrder,
   maskProblem,
   mentionedReferences,
   newId,
@@ -121,9 +122,9 @@ type Panel =
 
 export type ProjectUpdater = (change: (p: StudioProject) => StudioProject, options?: { touch?: boolean }) => void;
 
-/** Lo que la máscara muestra: la base y sus puntos. Si cambia, hay que volver a mirarla. */
+/** Todo lo que se aprueba con la máscara: el pedido completo de ese hilo y los píxeles de la base. */
 const maskKey = (p: StudioProject, plan: StudioPlan) =>
-  JSON.stringify([plan.points, p.assets.find((a) => a.id === plan.refs[0]?.id)?.src]);
+  JSON.stringify([plan, p.assets.find((a) => a.id === plan.refs[0]?.id)?.src]);
 
 /** Lienzo a pantalla completa de un proyecto. */
 export function StudioWorkspace({
@@ -175,6 +176,8 @@ export function StudioWorkspace({
   const wide = useMediaQuery("(min-width: 768px)");
   /** Envío en curso desde este montaje. */
   const sending = useRef<string | null>(null);
+  /** Hilo del envío en curso. */
+  const sendingIn = useRef("");
   const [recovering, setRecovering] = useState<string | null>(null);
   /** Cómo terminó lo último que se pidió aquí: lo cuenta el logotipo. */
   const [outcome, setOutcome] = useState<NoaLogoState>("idle");
@@ -533,19 +536,29 @@ export function StudioWorkspace({
 
   /** `approved`: la máscara que se confirmó y lo que se veía al confirmarla. */
   const send = async (approved?: { mask: Blob; shown: string }) => {
-    if (sending.current || thread.pending) return;
+    if (thread.pending) return;
+    if (sending.current) {
+      // Un doble toque en el mismo hilo no es otro pedido.
+      if (sendingIn.current !== thread.id) refuse("Todavía se está creando la imagen de otra conversación. Espera a que termine: no se envió este pedido ni hubo cargos.");
+      return;
+    }
     const draft = thread.draft;
     const next = buildPlan(project, thread);
     if (next.errors.length) return refuse(next.errors.join(" "));
     // El resultado sólo puede recordar una imagen de galería de la que salió (para retirarse con ella).
     const chosen = new Set(next.refs.map((r) => galleryOrigin(project.assets.find((a) => a.id === r.id)!)).filter(Boolean));
     if (onSubmitPlan && chosen.size > 1) return refuse("Por ahora combina como máximo una imagen de la galería por solicitud.");
+    if (onSubmitPlan && saveNow && hasRecentOrder(project))
+      return refuse(
+        "Hay un pedido reciente de este proyecto sin resolver, y todavía puede salir y cobrarse. Toca «Recuperar resultado» en esa conversación antes de crear otro. No se envió este pedido ni hubo cargos.",
+      );
+    // Otra pestaña pudo cambiar el pedido con la máscara abierta: sin puntos también se comprueba.
+    if (approved && approved.shown !== maskKey(project, next))
+      return refuse("El pedido cambió mientras mirabas la máscara. Vuelve a revisarlo: no se subió ni se cobró nada.");
     if (onSubmitPlan && saveNow && next.points.length) {
       const problem = maskProblem(next);
       if (problem) return refuse(problem);
-      const shown = maskKey(project, next);
-      if (!approved) return setPanel({ mask: thread.points, shown });
-      if (approved.shown !== shown) return refuse("La imagen o los puntos cambiaron mientras mirabas la máscara. Vuelve a revisarla: no se subió ni se cobró nada.");
+      if (!approved) return setPanel({ mask: thread.points, shown: maskKey(project, next) });
     }
     const threadId = thread.id;
     const append = (message: Omit<StudioMessage, "id" | "at">) =>
@@ -601,6 +614,7 @@ export function StudioWorkspace({
       mask: approved?.mask,
     };
     sending.current = requestId;
+    sendingIn.current = threadId;
     inFlight.add(requestId);
     setOutcome("idle");
     editThread((t) => ({ ...t, pending: requestId }), true, threadId);
@@ -659,6 +673,11 @@ export function StudioWorkspace({
       const reply = await onRecoverOrder(asked.order, asked.plan);
       const assetId = await receive(reply, asked.plan, asked.order.origin);
       const settled = reply.state !== "open";
+      // El envío original sigue esperando en esta pestaña: escribir aquí chocaría con su respuesta.
+      if (!settled && inFlight.has(requestId)) {
+        toast.info(reply.text);
+        return;
+      }
       // Llegó por aquí: si la respuesta original sigue colgada, ya no bloquea ni repite nada.
       if (settled && sending.current === requestId) sending.current = null;
       if (settled) setOutcome(assetId ? "done" : "error");
@@ -685,15 +704,30 @@ export function StudioWorkspace({
     }
   };
 
-  /** Vuelve a dejar en el campo lo que se pidió, con las imágenes que sigan en el proyecto. */
+  /** Vuelve a dejar en el campo lo que se pidió, con las imágenes que sigan en el proyecto y sus zonas. */
   const reuse = (old: StudioPlan) => {
+    const { draft: written, points: marked, selection: chosen, engine: used } = thread;
+    if ((written.trim() && written !== old.source) || marked.length)
+      toast.info("Se reemplazó lo que tenías preparado.", {
+        action: {
+          label: "Deshacer",
+          onClick: () => editThread((t) => ({ ...withReferences(t, chosen), draft: written, points: marked, engine: used }), true, thread.id),
+        },
+      });
     editThread((t) => {
       const before = old.refs.map((r) => r.id);
       const selection = before.filter((id) => project.assets.some((a) => a.id === id));
-      const { draft } = renumberMentions({ ...t, draft: old.source, points: [], direction: { ...t.direction, keep: "" } }, before, selection);
+      const zones = old.points
+        .filter((p) => selection.includes(p.id))
+        .map((p) => ({ id: newId("m"), assetId: p.id, n: p.n, x: p.x, y: p.y, note: p.note, tol: p.tolerance }));
+      const { draft, points } = renumberMentions(
+        { ...t, draft: old.source, points: zones, direction: { ...t.direction, keep: "" } },
+        before,
+        selection,
+      );
       return {
         ...withReferences(t, selection),
-        points: t.points.filter((p) => selection.includes(p.assetId)),
+        points,
         draft,
         engine: old.selection === "auto" ? "auto" : old.engine,
       };
@@ -701,15 +735,15 @@ export function StudioWorkspace({
     focusPrompt();
   };
 
-  /** Cambia la última arroba escrita por el número de la imagen, que pasa a ser referencia si no lo era. */
-  const mention = (assetId: string) => {
+  /** Cambia la arroba recién escrita (en `at`) por el número de la imagen, que pasa a ser referencia si no lo era. */
+  const mention = (assetId: string, at: number) => {
     if (!thread.selection.includes(assetId) && thread.selection.length >= MAX_REFS) {
       toast.warning(`Máximo ${MAX_REFS} referencias.`);
       return;
     }
     editReference(assetId, (t) => {
       const ready = t.selection.includes(assetId) ? t : toggleSelection(t, assetId).thread;
-      const at = t.draft.lastIndexOf("@");
+      if (t.draft[at] !== "@") return ready;
       return { ...ready, draft: `${t.draft.slice(0, at)}@Imagen ${ready.selection.indexOf(assetId) + 1} ${t.draft.slice(at + 1)}` };
     });
   };
@@ -861,7 +895,7 @@ export function StudioWorkspace({
       <StudioChatSplit
         markMode={markMode}
         collapsed={collapsed}
-        roomy={!layers.length}
+        roomy={!project.assets.length}
         onCollapsed={setCollapsed}
         canvas={
           <StudioCanvas

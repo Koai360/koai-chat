@@ -157,6 +157,16 @@ export interface StudioOrder {
   origin?: { id: string; cleared?: string[] };
 }
 
+/**
+ * Mientras el servidor revisa las imágenes (hasta 8 min) la orden sigue «reservada» y todavía puede salir y cobrarse,
+ * aunque se haya cortado la conexión. Pasado esto, una reservada ya no la ejecuta nadie.
+ */
+export const ORDER_LIMIT = 15 * 60_000;
+
+/** ¿Hay un pedido reciente sin desenlace? Crear otro encima puede terminar en dos cobros. */
+export const hasRecentOrder = (p: StudioProject, now = Date.now()): boolean =>
+  p.threads.some((t) => t.messages.some((m) => m.order && now - m.order.at < ORDER_LIMIT));
+
 export interface StudioMessage {
   id: string;
   from: "user" | "noa";

@@ -19,6 +19,7 @@ import type {
 // Ruta relativa y con extensión: `noa44.submit.test.mjs` importa este archivo con Node a secas.
 import {
   maskProblem,
+  ORDER_LIMIT,
   mergeCharges,
   parseCharge,
   type BrandIdentity,
@@ -1231,9 +1232,6 @@ export async function submitStudioPlan(
   }
 }
 
-/** Pasado esto, una orden que sigue reservada ya no la va a ejecutar nadie. */
-const RESERVED_LIMIT = 10 * 60_000;
-
 /**
  * Pregunta por una orden ya enviada repitiendo su reserva con la misma llave: el servidor devuelve la que existe,
  * con su imagen si terminó. Nunca llama al render, así que no puede cobrar.
@@ -1259,9 +1257,9 @@ export async function recoverStudioOrder(
       case "failed":
         return closed("La orden terminó sin imagen. Revisa Consumo por si hubo cargo antes de volver a crear.");
       case "reserved":
-        return Date.now() - order.at > RESERVED_LIMIT
+        return Date.now() - order.at > ORDER_LIMIT
           ? closed(`La orden nunca llegó a ejecutarse. ${NOTHING_SENT}`)
-          : open("La orden todavía no empezó. Espera un momento y vuelve a intentarlo.");
+          : open("El servidor todavía está preparando el pedido: puede salir y cobrarse. No lo repitas; vuelve a intentarlo en unos minutos.");
       case "dispatched":
         return open("La imagen todavía se está generando. Vuelve a intentarlo en unos minutos: no se cobra otra vez.");
       default:

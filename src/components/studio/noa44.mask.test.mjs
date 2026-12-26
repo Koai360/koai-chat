@@ -2,7 +2,7 @@
 // Zona editable de la máscara: círculo, color contiguo y convenio de transparencia.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { circleZone, floodZone, maskPixels, tintPixels, zoneArea } from "./mask.ts";
+import { circleZone, floodZone, maskPixels, shrinkZone, tintPixels, zoneArea } from "./mask.ts";
 
 /** `#` rojo, `.` azul, ` ` transparente. */
 function image(rows) {
@@ -35,6 +35,10 @@ test("el círculo no se sale de la imagen ni pasa de una fila a otra", () => {
   img.zone.fill(0);
   circleZone(img.zone, 5, 5, { x: 1, y: 1 }, 1);
   assert.deepEqual(show(img), ["-----", "-----", "-----", "----x", "---xx"]);
+});
+
+test("la vista previa reducida conserva dónde está la zona", () => {
+  assert.deepEqual([...shrinkZone(Uint8Array.of(1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1), 4, 4, 2, 2)], [1, 0, 0, 1]);
 });
 
 test("transparente = editable; la vista previa pinta exactamente lo mismo", () => {

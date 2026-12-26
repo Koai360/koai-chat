@@ -121,7 +121,7 @@
     border: 0;
   }
   .loginArt .loginBrand {
-    top: 15px;
+    top: calc(15px + env(safe-area-inset-top));
     left: 4px;
     width: 96px;
   }

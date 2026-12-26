@@ -475,6 +475,9 @@
 }
 
 /* ------------------------------------------------------------------ compositor */
+.nx-panel {
+  container-type: size;
+}
 .nx-foot {
   position: relative;
   flex: none;
@@ -853,6 +856,8 @@
   }
   #nxPrompt {
     min-height: 42px;
+    /* Un texto largo se desplaza dentro del campo: «Crear» nunca sale de la pantalla. */
+    max-height: clamp(42px, calc(100cqh - var(--around, 252px)), 144px);
     padding: 4px;
     font-size: 16px;
     line-height: 21px;
@@ -876,15 +881,32 @@
     height: 30px;
   }
 }
+/* Conversación baja en el teléfono: el formato y «Crear» quedan enteros a la vista. */
+@media (max-width: 767px) {
+  @container (max-height: 320px) {
+    #nxPlan44 {
+      display: none;
+    }
+    #nxMessages {
+      padding-block: 2px;
+    }
+  }
+}
 /* Teclado abierto o muy poco alto: queda lo necesario para escribir y enviar. */
 @media (max-width: 767px) and (max-height: 620px) {
   #nxThreads44,
   #nxPlan44 {
     display: none;
   }
+  #nxPrompt {
+    --around: 178px;
+  }
 }
 html[data-keyboard="open"] :is(#nxThreads44, #nxPlan44, .nx-hint) {
   display: none;
+}
+html[data-keyboard="open"] #nxPrompt {
+  --around: 158px;
 }
 @media (prefers-reduced-motion: reduce) {
   #nxComposer:focus-within::before {

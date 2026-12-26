@@ -53,6 +53,16 @@ export function circleZone(zone: Uint8Array, w: number, h: number, point: Pick<M
   }
 }
 
+/** La misma zona a otro tamaño (píxel más cercano). */
+export function shrinkZone(zone: Uint8Array, w: number, h: number, toW: number, toH: number): Uint8Array {
+  const out = new Uint8Array(toW * toH);
+  for (let y = 0; y < toH; y++) {
+    const row = pixelAt((y + 0.5) / toH, h) * w;
+    for (let x = 0; x < toW; x++) out[y * toW + x] = zone[row + pixelAt((x + 0.5) / toW, w)];
+  }
+  return out;
+}
+
 /** Píxeles editables. */
 export const zoneArea = (zone: Uint8Array): number => zone.reduce((sum, v) => sum + v, 0);
 

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { beforeEach, test } from "node:test";
-import { addPoint, buildPlan, mergeCharges, newProject, newThread } from "../../lib/noa44StudioTypes.ts";
+import { addPoint, buildPlan, hasRecentOrder, mergeCharges, newProject, newThread, ORDER_LIMIT } from "../../lib/noa44StudioTypes.ts";
 
 // `import.meta.env` lo pone Vite; aquí no existe.
 registerHooks({
@@ -197,8 +197,8 @@ for (const [name, answer, age, state, text] of [
   ["en curso", { status: "dispatched" }, 0, "open", /se está generando/],
   ["incierta", { status: "uncertain" }, 0, "open", /todavía no sabe/],
   ["fallida", { status: "failed" }, 0, "closed", /terminó sin imagen/],
-  ["reservada hace poco", { status: "reserved" }, 0, "open", /todavía no empezó/],
-  ["reservada y abandonada", { status: "reserved" }, 11 * 60_000, "closed", /nunca llegó a ejecutarse/],
+  ["reservada hace poco", { status: "reserved" }, 0, "open", /todavía está preparando.*No lo repitas/],
+  ["reservada y abandonada", { status: "reserved" }, ORDER_LIMIT + 1000, "closed", /nunca llegó a ejecutarse/],
   ["otra orden", { order_id: "o-2", status: "succeeded", result: RENDERED }, 0, "open", /no encontró esta orden/],
 ]) {
   test(`recuperar una orden ${name}: repite la misma reserva y nunca genera`, async () => {
@@ -213,6 +213,16 @@ for (const [name, answer, age, state, text] of [
     assert.deepEqual(calls[0].body, body);
   });
 }
+
+test("un pedido sin desenlace frena otro en cualquier hilo del proyecto, hasta que vence o se resuelve", () => {
+  const project = newProject("Proyecto", "", "general", 1);
+  const message = { id: "m", from: "user", text: "x", at: 0, order: { orderId: "o-1", body: {}, at: 1000 } };
+  project.threads = [newThread("Hilo 1", "auto"), { ...newThread("Hilo 2", "auto"), messages: [message] }];
+  assert.equal(hasRecentOrder(project, 1000 + ORDER_LIMIT - 1), true);
+  assert.equal(hasRecentOrder(project, 1000 + ORDER_LIMIT), false);
+  project.threads[1].messages = [{ ...message, order: undefined }];
+  assert.equal(hasRecentOrder(project, 1001), false);
+});
 
 test("recuperar con otra cuenta no llama; sin conexión sigue abierta", async () => {
   const { plan } = order();

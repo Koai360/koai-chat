@@ -77,11 +77,22 @@ const withPieces = (projects: StudioProject[], sourceIds: string[]) => {
   return projects.map((p) => affected(p, retireGalleryPieces(p, all))).filter((p) => p.pieces.length > 0);
 };
 
+/** Imagen de la galería → nombres de los proyectos generales que la usan. */
+const usesOf = (projects: StudioProject[]) => {
+  const uses = new Map<string, string[]>();
+  for (const p of projects) {
+    if (p.zone === "private") continue;
+    for (const id of new Set(p.assets.map(galleryOrigin))) if (id) uses.set(id, [...(uses.get(id) ?? []), p.name]);
+  }
+  return uses;
+};
+
 interface Backend {
   persistent: boolean;
   /** `uncleaned`: proyectos que en el disco todavía tienen piezas retiradas. */
   loadProjects(): Promise<{ projects: StudioProject[]; retired: RetiredPieces; uncleaned: string[]; deleted: ReadonlySet<string> }>;
   findProjects(sourceIds: string[]): Promise<AffectedProject[]>;
+  galleryUses(): Promise<Map<string, string[]>>;
   loadRetired(): Promise<RetiredPieces>;
   /** Anota las retiradas y limpia los proyectos, todo o nada. Devuelve los que cambiaron. */
   retire(pieces: RetiredPieces): Promise<AffectedProject[]>;
@@ -233,6 +244,7 @@ function memoryBackend(ownerKey: string): Backend {
     persistent: false,
     loadProjects: async () => ({ projects: [...projects.values()], retired, uncleaned: [], deleted }),
     findProjects: async (sourceIds) => withPieces([...projects.values()], sourceIds),
+    galleryUses: async () => usesOf([...projects.values()]),
     loadRetired: async () => mergeRetired(retired, pendingRetired(ownerKey)),
     retire: async (pieces) => retire(pieces),
     deleteProject: async (id) => {
@@ -353,6 +365,7 @@ function idbBackend(db: IDBDatabase, ownerKey: string): Backend {
     },
     findProjects: async (sourceIds) =>
       withPieces((await request(db.transaction(PROJECTS).objectStore(PROJECTS).getAll())) as StudioProject[], sourceIds),
+    galleryUses: async () => usesOf((await request(db.transaction(PROJECTS).objectStore(PROJECTS).getAll())) as StudioProject[]),
     loadRetired: async () => {
       const tx = db.transaction(META);
       const finished = done(tx);
@@ -548,8 +561,8 @@ export function exclusive<T>(ownerKey: string, run: () => Promise<T>): Promise<T
 /** Si la base existe pero no abrió, la memoria de respaldo no dice nada de lo guardado en disco. */
 const speaksForDisk = (b: Backend) => b.persistent || typeof indexedDB === "undefined";
 
-/** Proyectos que usan estas piezas de la galería. Falla si no se pudo comprobar. */
-export function findAffectedProjects(ownerKey: string, sourceIds: string[]): Promise<AffectedProject[]> {
+/** Lee lo guardado en disco. Falla si no se pudo comprobar. */
+function readDisk<T>(ownerKey: string, read: (b: Backend) => Promise<T>): Promise<T> {
   return inTime(
     settled(ownerKey).then(() =>
       withBackend(ownerKey, async (b) => {
@@ -558,11 +571,18 @@ export function findAffectedProjects(ownerKey: string, sourceIds: string[]): Pro
           if (!(await b.loadProjects()).projects.length) backends.delete(ownerKey);
           throw new Error("No se pudo abrir el almacenamiento.");
         }
-        return b.findProjects(sourceIds);
+        return read(b);
       }),
     ),
   );
 }
+
+/** Proyectos que usan estas piezas de la galería. Falla si no se pudo comprobar. */
+export const findAffectedProjects = (ownerKey: string, sourceIds: string[]): Promise<AffectedProject[]> =>
+  readDisk(ownerKey, (b) => b.findProjects(sourceIds));
+
+/** Todas las imágenes de la galería que ya están en un proyecto general, y en cuáles. Falla si no se pudo comprobar. */
+export const findGalleryUses = (ownerKey: string): Promise<Map<string, string[]>> => readDisk(ownerKey, (b) => b.galleryUses());
 
 /** Proyectos que siguen en el disco con piezas ya confirmadas, de esta retirada o de una anterior. */
 export const findUncleanedProjects = (ownerKey: string) =>

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EyeOff, Image as ImageIcon, Lock, Search } from "lucide-react";
+import { ArrowLeft, ArrowUpDown, EyeOff, Image as ImageIcon, Layers, Lock, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
 import { tokenOwner } from "@/hooks/useAuth";
 import { ApiError, deleteImage, hideImage, verifyPrivatePin } from "@/lib/api";
-import { cn } from "@/lib/cn";
+import { navigate } from "@/lib/routing";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
 import { BatchActionBar } from "@/components/gallery/BatchActionBar";
 import { DeleteConfirmModal } from "@/components/gallery/DeleteConfirmModal";
@@ -20,6 +21,7 @@ import {
   claimPieces,
   cleanRetiredPieces,
   findAffectedProjects,
+  findGalleryUses,
   findUncleanedProjects,
   markRetiredPieces,
   releasePieces,
@@ -27,12 +29,14 @@ import {
 } from "@/components/studio/studioStore";
 import type { RetiredPieces } from "@/lib/noa44StudioTypes";
 import { reconcileRetired } from "@/components/studio/retiredSync";
+import { IMAGE_ACCEPT } from "@/components/studio/studioFiles";
 import type {
   GalleryFilter,
   GalleryImage,
   GalleryIntegrationProps,
   GallerySort,
 } from "@/components/gallery/types";
+import "@/components/gallery/artPage.css";
 
 /** Filtro, orden y búsqueda sobreviven a salir y volver a la galería (solo en memoria). */
 const memory: { owner: string; filter: GalleryFilter; sort: GallerySort; query: string } = {
@@ -64,6 +68,34 @@ async function runInBatches(ids: string[], op: (id: string) => Promise<void>): P
   return done;
 }
 
+/** Qué lienzos usan cada imagen. `null` mientras no se sabe: entonces no se ofrecen Diseños ni Chat. */
+function useDesigns(ownerKey: string, items: GalleryImage[], active: boolean) {
+  const [designs, setDesigns] = useState<Map<string, string[]> | null>(null);
+  useEffect(() => {
+    if (!active || !items.length) return;
+    let alive = true;
+    // Trae todas, no sólo las cargadas: una página nueva se clasifica bien desde el primer momento.
+    findGalleryUses(ownerKey).then(
+      (uses) => alive && setDesigns(uses),
+      (err) => {
+        console.warn("[Gallery] designs lookup failed", err);
+        if (alive) setDesigns(null);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [ownerKey, items, active]);
+  return active ? designs : null;
+}
+
+const FILTERS: [GalleryFilter, string][] = [
+  ["all", "Todo"],
+  ["favorites", "Favoritas"],
+  ["designs", "Diseños"],
+  ["chat", "Chat"],
+];
+
 interface PendingAction {
   kind: "delete" | "move";
   ids: string[];
@@ -76,6 +108,8 @@ const quoted = (projects: AffectedProject[]) =>
 
 export function GalleryPage({
   ownerKey,
+  onBack,
+  onImport,
   onOpenInStudio,
   onMoveToPrivate,
   onMoveToGeneral,
@@ -103,12 +137,16 @@ export function GalleryPage({
     if (view === "all") Object.assign(memory, { filter, sort, query });
   }, [view, filter, sort, query]);
 
+  // Los lienzos solo usan imágenes generales: en Privada no hay nada que cruzar
+  const designs = useDesigns(ownerKey, items, view === "all");
+  // Sin poder leer los lienzos, esos dos filtros no se ofrecen ni se aplican
+  const shownFilter = !designs && (filter === "designs" || filter === "chat") ? "all" : filter;
   const visible = useMemo(
-    () => filterImages(items, ratings, filter, query, sort),
-    [items, ratings, filter, query, sort],
+    () => filterImages(items, ratings, shownFilter, query, sort, designs),
+    [items, ratings, shownFilter, query, sort, designs],
   );
   // Buscar, filtrar o reordenar trabaja sobre lo cargado: se ofrece traer el resto
-  const narrowed = filter !== "all" || sort !== "recent" || !!query.trim();
+  const narrowed = shownFilter !== "all" || sort !== "recent" || !!query.trim();
 
   const [viewerId, setViewerId] = useState<string | null>(null);
   const [selectMode, setSelectMode] = useState(false);
@@ -429,6 +467,18 @@ export function GalleryPage({
     if (doubtful.length) await settleDoubts(owner, from, doubtful, answered);
   };
 
+  const phone = useMediaQuery("(max-width: 510px)");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const scope = view === "private" ? "privadas" : "imágenes";
+  const counter =
+    items.length === 0
+      ? null
+      : narrowed
+        ? `${visible.length} de ${items.length}${hasMore ? "+" : ""}`
+        : !hasMore && items.length === 1
+          ? view === "private" ? "1 privada" : "1 imagen"
+          : `${items.length}${hasMore ? "+" : ""} ${scope}`;
+
   const cancelPending = () => {
     if (busyRef.current !== "sending") setPending(null);
   };
@@ -448,98 +498,122 @@ export function GalleryPage({
   };
 
   return (
-    <div className="h-full flex flex-col">
-      <header className="px-3 md:px-6 pt-4 md:pt-6 pb-3 space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h1 className="display text-[24px] md:text-[28px] xl:text-[32px] font-semibold text-white">
-              Galería
-            </h1>
-            <p className="text-sm text-white/45" aria-live="polite">
-              {selectMode
-                ? `${selected.size} de ${visible.length} elegidas`
-                : items.length === 0
-                  ? view === "private"
-                    ? "Imágenes privadas"
-                    : "Imágenes generadas"
-                  : narrowed
-                    ? `${visible.length} de ${items.length}${hasMore ? " cargadas" : ""}`
-                    : `${items.length}${hasMore ? "+" : ""} ${view === "private" ? "privadas" : "imágenes"}`}
-            </p>
-          </div>
-          {hasPin && isUnlocked && (
-            <div className="flex gap-1 bg-[var(--color-bg-elevated)] p-1 rounded-full border border-[var(--color-border)]">
-              <Pill active={view === "all"} onClick={() => setView("all")}>
-                General
-              </Pill>
-              <Pill active={view === "private"} onClick={() => setView("private")}>
-                <EyeOff className="size-4" />
-                Privada
-              </Pill>
-            </div>
+    <div className="art-page" data-page="gallery">
+      <header className="art-header">
+        <div className="art-bar">
+          {selectMode ? (
+            <BatchActionBar
+              count={selected.size}
+              total={visible.length}
+              privateView={view === "private"}
+              onAll={() => setSelected(new Set(visible.map((i) => i.id)))}
+              onNone={() => setSelected(new Set())}
+              onCancel={exitSelectMode}
+              onMove={() => request({ kind: "move", ids: [...selected] })}
+              onDelete={() => request({ kind: "delete", ids: [...selected] })}
+            />
+          ) : (
+            <>
+              <button type="button" className="art-back" aria-label="Volver" title="Volver" onClick={onBack}>
+                <ArrowLeft aria-hidden />
+              </button>
+              <h1 className="display">Galería</h1>
+              {counter && (
+                <span className="art-count" aria-live="polite">
+                  {counter}
+                </span>
+              )}
+              <div className="art-tools">
+                <button
+                  type="button"
+                  className="art-pill"
+                  aria-label="Proyectos"
+                  title="Proyectos de Creación de imágenes"
+                  onClick={() => navigate({ kind: "creacion-imagenes" })}
+                >
+                  <Layers aria-hidden />
+                  <span>Proyectos</span>
+                </button>
+                {/* Un lienzo se guarda en este navegador sin cifrar: desde Privada no se ofrece. */}
+                {onImport && view === "all" && (
+                  <button
+                    type="button"
+                    className="art-pill art-lime"
+                    aria-label="Importar"
+                    title="Importar imágenes a un lienzo nuevo"
+                    onClick={() => fileInput.current?.click()}
+                  >
+                    <Plus aria-hidden />
+                    <span>Importar</span>
+                  </button>
+                )}
+              </div>
+            </>
           )}
         </div>
+      </header>
+      <input
+        ref={fileInput}
+        type="file"
+        accept={IMAGE_ACCEPT}
+        multiple
+        hidden
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (files.length) onImport?.(files);
+        }}
+      />
 
-        <div className="flex items-center gap-2">
-          <label className="relative flex-1 min-w-0">
-            <Search className="size-4 text-white/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+      <div className="art-content">
+        <div className="art-search">
+          <label className="art-query">
+            <Search aria-hidden />
             <input
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Buscar imágenes"
+              placeholder={phone ? "Buscar" : designs ? "Buscar imágenes o proyectos" : "Buscar imágenes"}
               aria-label="Buscar imágenes"
-              className="w-full h-11 rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border)] pl-10 pr-3 text-[16px] md:text-[14px] text-white placeholder:text-white/35"
             />
           </label>
+          <div className="art-order" title="Orden">
+            <ArrowUpDown aria-hidden />
+            <select value={sort} onChange={(e) => setSort(e.target.value as GallerySort)} aria-label="Orden">
+              <option value="recent">Recientes</option>
+              <option value="name">Nombre</option>
+              <option value="oldest">Más antiguas</option>
+              <option value="rating">Mejor valoradas</option>
+            </select>
+          </div>
           {!selectMode && (
-            <button
-              type="button"
-              onClick={() => setSelectMode(true)}
-              disabled={!visible.length}
-              className="h-11 px-4 shrink-0 rounded-full text-[14px] font-medium border border-[var(--color-border)] bg-[var(--color-bg-elevated)] text-white/80 hover:text-white disabled:opacity-40"
-            >
+            <button type="button" className="art-pill art-select" onClick={() => setSelectMode(true)} disabled={!visible.length}>
               Seleccionar
             </button>
           )}
         </div>
 
-        {selectMode ? (
-          <BatchActionBar
-            count={selected.size}
-            total={visible.length}
-            privateView={view === "private"}
-            onAll={() => setSelected(new Set(visible.map((i) => i.id)))}
-            onNone={() => setSelected(new Set())}
-            onCancel={exitSelectMode}
-            onMove={() => request({ kind: "move", ids: [...selected] })}
-            onDelete={() => request({ kind: "delete", ids: [...selected] })}
-          />
-        ) : (
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex gap-1">
-              <Pill active={filter === "all"} onClick={() => setFilter("all")}>
-                Todo
-              </Pill>
-              <Pill active={filter === "favorites"} onClick={() => setFilter("favorites")}>
-                Favoritas
-              </Pill>
-            </div>
-            <select
-              value={sort}
-              onChange={(e) => setSort(e.target.value as GallerySort)}
-              aria-label="Orden"
-              className="h-11 min-w-0 rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border)] px-3 text-[14px] text-white/80"
-            >
-              <option value="recent">Recientes</option>
-              <option value="oldest">Más antiguas</option>
-              <option value="rating">Mejor valoradas</option>
-            </select>
+        <div className="art-filter">
+          <div className="art-rail" role="group" aria-label="Filtros">
+            {FILTERS.filter(([id]) => designs || id === "all" || id === "favorites").map(([id, label]) => (
+              <button key={id} type="button" className="art-chip" aria-pressed={shownFilter === id} onClick={() => setFilter(id)}>
+                {label}
+              </button>
+            ))}
           </div>
-        )}
-      </header>
+          {hasPin && isUnlocked && (
+            <div className="art-rail art-zone" role="group" aria-label="Galería">
+              <button type="button" className="art-chip" aria-pressed={view === "all"} onClick={() => setView("all")}>
+                General
+              </button>
+              <button type="button" className="art-chip" aria-pressed={view === "private"} onClick={() => setView("private")}>
+                <EyeOff aria-hidden />
+                Privada
+              </button>
+            </div>
+          )}
+        </div>
 
-      <div className="flex-1 overflow-y-auto px-3 md:px-6 pb-6">
         {items.length === 0 && loading ? (
           <SkeletonGrid />
         ) : gallery.loadError ? (
@@ -630,37 +704,9 @@ export function GalleryPage({
   );
 }
 
-function Pill({
-  active,
-  onClick,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={cn(
-        "flex items-center gap-1.5 h-9 px-3.5 rounded-full text-[14px] font-medium transition-colors",
-        active ? "bg-[var(--color-noa)] text-black" : "text-white/60 hover:text-white hover:bg-[var(--color-hi)]",
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
 function SoftButton(props: React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button
-      type="button"
-      {...props}
-      className="min-h-11 px-5 rounded-full bg-[var(--color-hi)] hover:bg-[var(--color-border-strong)] text-white/90 text-[14px] disabled:opacity-60"
-    />
+    <button type="button" {...props} className="art-pill" />
   );
 }
 
@@ -687,11 +733,9 @@ function Message({
 
 function SkeletonGrid() {
   return (
-    <div className="grid grid-cols-3 md:grid-cols-4 min-[1440px]:grid-cols-5 gap-1.5 md:gap-3">
-      {Array.from({ length: 15 }).map((_, i) => (
-        <div key={i} className="aspect-square">
-          <Skeleton variant="rect" className="rounded-lg w-full h-full" />
-        </div>
+    <div className="grid grid-cols-2 min-[681px]:grid-cols-3 lg:grid-cols-4 min-[1440px]:grid-cols-6 gap-1.5 min-[681px]:gap-3 lg:gap-4">
+      {Array.from({ length: 12 }).map((_, i) => (
+        <Skeleton key={i} variant="rect" className="aspect-square w-full rounded-[14px]" />
       ))}
     </div>
   );

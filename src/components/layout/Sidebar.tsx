@@ -13,7 +13,7 @@ import {
   MoreHorizontal,
   MessageCircle,
   Plus,
-  Palette,
+  Layers,
   Pencil,
   Trash2,
   Bell,
@@ -295,7 +295,7 @@ export function Sidebar({
             onClick={() => navigate({ kind: "galeria" })}
           />
           <RailLink
-            icon={<Palette className="size-[20px]" strokeWidth={2} />}
+            icon={<Layers className="size-[20px]" strokeWidth={2} />}
             label="Creación de imágenes"
             active={route.kind === "creacion-imagenes"}
             onClick={() => navigate({ kind: "creacion-imagenes" })}
@@ -522,8 +522,8 @@ function SidebarContent({
   return (
     <div className="flex flex-col h-full safe-top safe-bottom">
       {/* Header: marca a la izquierda, colapsar a la derecha */}
-      <div className="flex items-center justify-between gap-2.5 pl-5 pr-3 py-4">
-        <NoaWordmark height={37} />
+      <div className="flex items-center justify-between gap-2.5 pl-[14px] pr-[12px] py-[17px]">
+        <NoaWordmark height={42} />
         {onCollapse && (
           <IconButton
             icon={<PanelLeftClose className="size-5" />}
@@ -536,61 +536,62 @@ function SidebarContent({
       </div>
 
       {/* New chat */}
-      <div className="px-3.5 pb-1.5">
+      <div className="px-[14px] pt-[4px] pb-[12px]">
         <button
           onClick={onNewChat}
+          title={`Nuevo chat · ${MOD_LABEL}⇧O`}
           className={cn(
-            "w-full flex items-center gap-3 px-3.5 h-11 rounded-xl",
-            "bg-[var(--color-noa)] text-[#111600] text-[14.5px] font-bold",
+            "w-full flex items-center gap-[12px] px-[13px] h-[43px] [@media(pointer:coarse)]:h-[44px] rounded-[12px]",
+            "bg-[var(--color-noa)] text-[#111600] text-[14.64px] font-bold",
             "transition-[filter] duration-200 ease-out hover:brightness-110",
           )}
         >
-          <SquarePen className="size-[18px]" />
+          <SquarePen className="size-[20px] shrink-0" strokeWidth={1.9} aria-hidden />
           <span className="flex-1 text-left">Nuevo chat</span>
-          <kbd className="hidden xl:inline mono text-[10px] font-medium opacity-60 tracking-tight">{MOD_LABEL}⇧O</kbd>
-          <Plus className="size-4 xl:hidden opacity-60" aria-hidden />
+          <Plus className="size-[17px] shrink-0" strokeWidth={2} aria-hidden />
         </button>
       </div>
 
       {/* Navegación, proyectos, fijados y recientes comparten el desplazamiento */}
-      <div className="flex-1 overflow-y-auto px-3.5 pb-3 min-h-0">
-        <div className="flex flex-col gap-0.5">
+      <div className="flex-1 overflow-y-auto px-[14px] pb-3 min-h-0">
+        <div className="flex flex-col">
           {/* S332 F1: buscador ⌘K a la vista — el atajo se descubre leyéndolo acá */}
           <button onClick={openPalette} className={cn(NAV_ITEM, NAV_IDLE)}>
-            <Search className="size-[18px] shrink-0" />
+            <Search className="size-[20px] shrink-0" />
             <span className="flex-1 text-left">Buscar en chats</span>
-            <kbd className="mono text-[10px] text-[var(--color-text-subtle)] border border-[var(--color-border-hi)] rounded px-1.5 py-0.5 tracking-tight">{MOD_LABEL === "⌘" ? "⌘K" : "Ctrl K"}</kbd>
+            <kbd className="text-[12px] leading-none text-[var(--color-text-subtle)] border border-[var(--color-border-hi)] rounded-[5px] px-[6px] py-[4px]" style={{ fontFamily: "var(--font-body)" }}>{MOD_LABEL === "⌘" ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <NavItem
-            icon={<Inbox className="size-[18px]" />}
+            icon={<Inbox className="size-[20px]" />}
             label="Bandeja"
             active={route.kind === "bandeja"}
             badge={inboxCount}
             onClick={() => navigate({ kind: "bandeja" })}
           />
           <NavItem
-            icon={<Palette className="size-[18px]" />}
+            icon={<Layers className="size-[20px]" />}
             label="Creación de imágenes"
             active={route.kind === "creacion-imagenes"}
             onClick={() => navigate({ kind: "creacion-imagenes" })}
           />
           <NavItem
-            icon={<ImageIcon className="size-[18px]" />}
+            icon={<ImageIcon className="size-[20px]" />}
             label="Galería"
             active={route.kind === "galeria"}
             onClick={() => navigate({ kind: "galeria" })}
           />
-          <NavItem
-            icon={<Clock className="size-[18px]" />}
-            label="Historial"
-            active={route.kind === "historial"}
-            onClick={() => navigate({ kind: "historial" })}
-          />
           <Dropdown
             align="start"
             trigger={
-              <button className={cn(NAV_ITEM, NAV_IDLE, "data-[state=open]:bg-[var(--color-hi)]")}>
-                <LayoutGrid className="size-[18px] shrink-0" />
+              <button
+                className={cn(
+                  NAV_ITEM,
+                  // Historial vive acá dentro: con él abierto, la fila marca dónde se está.
+                  route.kind === "historial" ? "bg-[var(--color-hi)] text-white" : NAV_IDLE,
+                  "data-[state=open]:bg-[var(--color-hi)]",
+                )}
+              >
+                <LayoutGrid className={cn("size-[20px] shrink-0", route.kind === "historial" && "text-[var(--color-noa)]")} />
                 <span className="flex-1 text-left">Más opciones</span>
               </button>
             }
@@ -598,7 +599,9 @@ function SidebarContent({
             <DropdownItem icon={<Sun className="size-4" />} onClick={onOpenDay}>
               Hoy en KOAI
             </DropdownItem>
-            <DropdownSeparator />
+            <DropdownItem icon={<Clock className="size-4" />} onClick={() => navigate({ kind: "historial" })}>
+              Historial
+            </DropdownItem>
             <DropdownItem icon={<Brain className="size-4" />} onClick={() => navigate({ kind: "config", tab: "memoria" })}>
               Memoria
             </DropdownItem>
@@ -730,7 +733,7 @@ function SidebarContent({
 }
 
 const NAV_ITEM =
-  "w-full flex items-center gap-3 px-3 min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.5px] transition-colors duration-150";
+  "w-full flex items-center gap-[12px] px-[13px] min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.64px] transition-colors duration-150";
 const NAV_IDLE = "text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white";
 const FOLDER_COLORS = ["#a678ff", "#50bfff", "#b6d94f", "#68d6b4", "#ffb454"];
 
@@ -756,7 +759,7 @@ function NavItem({
         active ? "bg-[var(--color-hi)] text-white" : NAV_IDLE,
       )}
     >
-      <span className={cn("shrink-0", active && "text-[var(--color-noa)]")}>{icon}</span>
+      <span className={cn("shrink-0", active ? "text-[var(--color-noa)]" : "text-[#b8b8c1]")}>{icon}</span>
       <span className="flex-1 text-left">{label}</span>
       {badge ? (
         <span className="min-w-[20px] h-5 px-1.5 rounded-md bg-[var(--color-noa-soft)] text-[var(--color-noa)] text-[12px] font-semibold leading-5 text-center tabular-nums">
@@ -798,7 +801,7 @@ function Section({
         </button>
         {action}
       </div>
-      {open && <div className="flex flex-col gap-0.5">{children}</div>}
+      {open && <div className="flex flex-col">{children}</div>}
     </section>
   );
 }
@@ -884,8 +887,9 @@ function ProjectNameField({
   );
 }
 
+// Con ratón no ocupa lugar hasta pasar por la fila: el título usa todo el ancho. Sigue siendo enfocable con Tab.
 const ROW_MENU =
-  "shrink-0 size-7 [@media(pointer:coarse)]:size-11 rounded-md flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.08] opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 md:data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100! transition-opacity";
+  "shrink-0 h-7 w-7 [@media(pointer:coarse)]:size-11 rounded-md flex items-center justify-center overflow-hidden text-white/55 hover:text-white hover:bg-white/[0.08] [@media(pointer:fine)]:not-group-hover:not-focus-visible:not-data-[state=open]:w-0 [@media(pointer:fine)]:not-group-hover:not-focus-visible:not-data-[state=open]:opacity-0";
 
 function ProjectRow({
   project,
@@ -930,15 +934,15 @@ function ProjectRow({
   }
   return (
     <div>
-      <div className="group flex items-center gap-1 pl-3 pr-1 py-1 min-h-[40px] rounded-[9px] text-[var(--color-text)] hover:bg-[var(--color-hi)] transition-colors duration-150">
+      <div className="group flex items-center gap-1 pl-[14px] pr-1 min-h-[39px] rounded-[9px] text-[var(--color-text)] hover:bg-[var(--color-hi)] transition-colors duration-150">
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="flex-1 flex items-center gap-3 min-w-0 min-h-[32px] [@media(pointer:coarse)]:min-h-[44px] text-left"
+          className="flex-1 flex items-center gap-[12px] min-w-0 min-h-[39px] [@media(pointer:coarse)]:min-h-[44px] text-left"
         >
           <Folder className="size-[17px] shrink-0" style={{ color }} aria-hidden />
-          <span className="flex-1 text-sm truncate">{project.name}</span>
+          <span className="flex-1 text-[14.5px] truncate">{project.name}</span>
           {children.length > 0 && (
             <span className="text-[12px] text-[var(--color-text-subtle)] tabular-nums">{children.length}</span>
           )}
@@ -1094,9 +1098,9 @@ function ConversationRow({
   return (
     <div
       className={cn(
-        "group w-full flex items-center gap-1 pr-1 py-1 rounded-[9px]",
-        nested ? "pl-2.5" : "pl-3",
-        "transition-colors duration-150 min-h-[40px]",
+        "group w-full flex items-center gap-1 pr-1 rounded-[9px]",
+        nested ? "pl-2.5" : "pl-[14px]",
+        "transition-colors duration-150 min-h-[39px]",
         active
           ? "bg-[var(--color-wash)] text-[var(--color-accent)]"
           : "text-[var(--color-text)] hover:bg-[var(--color-hi)]",
@@ -1104,14 +1108,14 @@ function ConversationRow({
     >
       <button
         onClick={onSelect}
-        className="flex-1 flex items-center gap-3 min-w-0 min-h-[32px] [@media(pointer:coarse)]:min-h-[44px] text-left"
+        className="flex-1 flex items-center gap-[12px] min-w-0 min-h-[39px] [@media(pointer:coarse)]:min-h-[44px] text-left"
       >
         {pinned && !nested ? (
           <Pin className={cn("size-4 shrink-0", !active && "text-[var(--color-text-subtle)]")} aria-hidden />
         ) : (
           <MessageCircle className={cn("size-4 shrink-0", !active && "text-[var(--color-text-subtle)]")} aria-hidden />
         )}
-        <span className="flex-1 text-sm truncate">{title}</span>
+        <span className="flex-1 text-[14.5px] truncate">{title}</span>
       </button>
       <Dropdown
         align="end"

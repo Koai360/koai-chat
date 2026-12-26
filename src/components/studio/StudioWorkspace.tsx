@@ -51,6 +51,7 @@ import {
   addVersion,
   alignRow,
   arrangeGrid,
+  creditsOf,
   duplicatePieces,
   editNote,
   editPiece,
@@ -71,7 +72,7 @@ import { ConsumptionPanel } from "./ConsumptionPanel";
 import { ImageToolDialog, type ImageTask } from "./ImageToolDialog";
 import { MaskDialog } from "./MaskDialog";
 import { NoteDialog, PieceSheet } from "./PieceDialogs";
-import { montagePng, piecePng, turnPiece } from "./pixels";
+import { montagePng, piecePng, strokePng, turnPiece } from "./pixels";
 import { BrandDialog, ImagesDialog, PointDialog, TextFieldDialog, ThreadsDialog } from "./ProjectDialogs";
 import { exportProblem } from "./projectFile";
 import { StudioCanvas } from "./StudioCanvas";
@@ -192,6 +193,7 @@ export function StudioWorkspace({
   const page = activePage(project);
   const layers = useMemo(() => pageAssets(project, page.id), [project, page.id]);
   const shown = useMemo(() => layers.filter((a) => !a.hidden), [layers]);
+  const credits = useMemo(() => creditsOf(project, shown), [project, shown]);
   /** Lo elegido en el tablero, que no es lo mismo que las referencias del hilo. */
   const [picks, setPicks] = useState({ thread: thread.id, page: page.id, ids: thread.selection });
   if (picks.thread !== thread.id || picks.page !== page.id)
@@ -415,6 +417,7 @@ export function StudioWorkspace({
       } else if (key === "m") setTool(markMode ? "select" : "mark");
       else if (key === "v") setTool("select");
       else if (key === "h") setTool("hand");
+      else if (key === "b") setTool(tool === "draw" ? "select" : "draw");
       else if (!picked.length) return;
       else if (key === "delete" || key === "backspace") discard(picked);
       else if (key.startsWith("arrow")) {
@@ -470,6 +473,22 @@ export function StudioWorkspace({
       for (const a of added) assets.push({ ...a, page: pageId, ...nextSlot(pageAssets({ ...p, assets }, pageId)) });
       return { ...p, assets };
     });
+  };
+
+  /**
+   * El trazo del lápiz queda como una pieza más, transparente, donde se dibujó. No cambia las referencias:
+   * lo que se paga sigue siendo lo que estaba elegido. Para enviarlo se elige, como cualquier otra pieza.
+   */
+  const sketch = (path: { x: number; y: number }[], width: number, scale: number) => {
+    setTool("select");
+    try {
+      const { box, ...image } = strokePng(path, { width, scale, color: project.brand.accent });
+      const id = newId("a");
+      track((p) => ({ ...p, assets: [...p.assets, { id, name: "Boceto", sketch: true, page: page.id, ...image, ...box }] }));
+      setPicked([id]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "No se pudo guardar el trazo.");
+    }
   };
 
   /**
@@ -905,11 +924,14 @@ export function StudioWorkspace({
             picked={picked}
             selection={thread.selection}
             points={thread.points}
+            credits={credits}
+            ink={project.brand.accent}
             tool={tool}
             multi={multi}
             top={(compact) => (
               <TopBar
-                compact={compact}
+                // La cabecera del chat, con su propio botón, sólo se ve desde 768 px.
+                compact={compact || !wide}
                 chatOpen={!collapsed && !(markMode && !wide)}
                 onToggleChat={() => (collapsed || (markMode && !wide) ? openChat() : setCollapsed(true))}
                 pages={pagesOf(project)}
@@ -956,6 +978,7 @@ export function StudioWorkspace({
               if (!ids.every((id) => picked.includes(id))) choose(ids);
             }}
             onResize={(id, box) => track((p) => placeBoxes(p, new Map([[id, box]])))}
+            onDraw={sketch}
             onOpenSheet={(id) => setPanel({ piece: id, task: "sheet" })}
             onNote={(kind, at) => setPanel({ newNote: kind, at })}
             onEditNote={(id) => setPanel({ piece: id, task: "note" })}

@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/Button";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/cn";
 import { MAX_POINTS, type StudioAsset, type StudioNote, type StudioPoint } from "@/lib/noa44StudioTypes";
-import { CORNERS, boundsOf, boxOf, overlaps, pieceSrc, resizeBox, versionOf, type Box, type Corner } from "./board";
+import { CORNERS, boundsOf, boxOf, overlaps, pieceSrc, resizeBox, strokePath, versionOf, type Box, type Corner } from "./board";
 import { TapBar, ToolsBar, ZoomBar, type CanvasTool } from "./CanvasBars";
 import { shortcutBlocked } from "./shortcuts";
 
@@ -32,7 +32,8 @@ export interface Picks {
 type Drag =
   | { kind: "move"; ids: string[]; dx: number; dy: number }
   | { kind: "resize"; id: string; box: Box }
-  | { kind: "marquee"; box: Box };
+  | { kind: "marquee"; box: Box }
+  | { kind: "draw"; path: { x: number; y: number }[] };
 
 const MIN_K = 0.08;
 const MAX_K = 8;
@@ -40,6 +41,11 @@ const TOUCH_SLOP = 7;
 const MOUSE_SLOP = 3;
 const DOUBLE_TAP_MS = 320;
 const GRID = 21;
+/** Alto que ocupa la etiqueta de una pieza encima de la imagen, en px de pantalla. */
+const TAG = 49;
+/** Grosor del lápiz en px de pantalla. */
+const PENCIL = 3;
+const CHECKERS = "conic-gradient(#353539 25%, #26262c 0 50%, #353539 0 75%, #26262c 0)";
 const clampK = (k: number) => Math.min(MAX_K, Math.max(MIN_K, k));
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 
@@ -62,6 +68,8 @@ export function StudioCanvas({
   picked,
   selection,
   points,
+  credits,
+  ink,
   tool,
   multi,
   top,
@@ -76,6 +84,7 @@ export function StudioCanvas({
   onEditPoint,
   onMove,
   onResize,
+  onDraw,
   onOpenSheet,
   onNote,
   onEditNote,
@@ -90,6 +99,10 @@ export function StudioCanvas({
   picked: string[];
   selection: string[];
   points: StudioPoint[];
+  /** Con qué se hizo cada pieza y a qué tamaño: segunda línea de su etiqueta. */
+  credits: ReadonlyMap<string, { source: string; detail: string }>;
+  /** Color del lápiz. */
+  ink: string;
   tool: CanvasTool;
   /** Cada toque suma o quita, en vez de reemplazar. */
   multi: boolean;
@@ -107,6 +120,8 @@ export function StudioCanvas({
   onEditPoint: (n: number) => void;
   onMove: (assetIds: string[], dx: number, dy: number) => void;
   onResize: (assetId: string, box: Box) => void;
+  /** Un trazo del lápiz, en coordenadas del tablero, con el grosor y el zoom con que se dibujó. */
+  onDraw: (path: { x: number; y: number }[], width: number, scale: number) => void;
   onOpenSheet: (assetId: string) => void;
   /** Con el centro de lo que se ve, en coordenadas del tablero. */
   onNote: (kind: StudioNote["kind"], at: { x: number; y: number }) => void;
@@ -129,8 +144,11 @@ export function StudioCanvas({
     asset: "",
     corner: "" as Corner | "",
     pan: false,
+    draw: false,
     additive: false,
   });
+  /** Recorrido del lápiz mientras se dibuja. */
+  const stroke = useRef<{ x: number; y: number }[]>([]);
   const lastTap = useRef({ at: 0, x: 0, y: 0, asset: "", picks: { picked: [], selection: [] } as Picks });
   /** Punto que se empezó a tocar. */
   const pressedPoint = useRef("");
@@ -141,6 +159,8 @@ export function StudioCanvas({
   const coarse = useMediaQuery("(pointer: coarse)");
   const compact = size.w < 610;
   const touch = compact || coarse;
+  /** Sin ancho para el zoom al lado de las herramientas (más grandes al tacto): sube a un tercer piso del dock. */
+  const narrow = size.w < (coarse ? 900 : 760);
   /** Con poco alto (teclado o conversación grande) queda lo imprescindible. */
   const short = size.h < 300;
 
@@ -158,8 +178,8 @@ export function StudioCanvas({
     const bounds = boundsOf(list.map(boxOf));
     // Aire para las barras flotantes, sin comerse un lienzo bajo.
     const [w, h] = [el.clientWidth, el.clientHeight];
-    const above = Math.min(touchRef.current ? 138 : 112, h * 0.33);
-    const below = Math.min(touchRef.current ? 116 : 72, h * 0.27);
+    const above = Math.min(touchRef.current ? 176 : 168, h * 0.33);
+    const below = Math.min(touchRef.current ? 128 : 137, h * 0.27);
     const side = 28;
     const k = clampK(Math.min((w - side * 2) / bounds.w, (h - above - below) / bounds.h));
     setView({
@@ -233,6 +253,11 @@ export function StudioCanvas({
     };
   });
 
+  const toWorld = (x: number, y: number, rect: DOMRect) => ({
+    x: (x - rect.left - view.x) / view.k,
+    y: (y - rect.top - view.y) / view.k,
+  });
+
   const down = (e: ReactPointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     if (target.closest("[data-nocanvas]") || (e.pointerType === "mouse" && e.button > 1)) return;
@@ -241,6 +266,8 @@ export function StudioCanvas({
     e.currentTarget.setPointerCapture(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.current.size === 1) {
+      const draw = tool === "draw" && !space.current && e.button === 0;
+      if (draw) stroke.current = [toWorld(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect())];
       gesture.current = {
         startX: e.clientX,
         startY: e.clientY,
@@ -248,7 +275,8 @@ export function StudioCanvas({
         multi: false,
         asset: target.closest<HTMLElement>("[data-asset]")?.dataset.asset ?? "",
         corner: (target.closest<HTMLElement>("[data-corner]")?.dataset.corner ?? "") as Corner | "",
-        pan: tool !== "select" || space.current || e.button === 1,
+        pan: (tool !== "select" && !draw) || space.current || e.button === 1,
+        draw,
         additive: multi || e.shiftKey,
       };
     } else {
@@ -261,6 +289,7 @@ export function StudioCanvas({
   /** Qué hace el arrastre que empezó en `g`, según dónde y con qué. `null`: mover la cámara. */
   const dragFrom = (g: typeof gesture.current, pointerType: string, x: number, y: number, free: boolean, rect: DOMRect): Drag | null => {
     if (g.pan) return null;
+    if (g.draw) return { kind: "draw", path: [...stroke.current, toWorld(x, y, rect)] };
     const [dx, dy] = [(x - g.startX) / view.k, (y - g.startY) / view.k];
     const asset = assets.find((a) => a.id === g.asset);
     if (g.corner) return asset ? { kind: "resize", id: asset.id, box: resizeBox(boxOf(asset), g.corner, dx, dy, free) } : null;
@@ -268,7 +297,7 @@ export function StudioCanvas({
     if (asset && (pointerType !== "touch" || picked.includes(asset.id)))
       return { kind: "move", ids: picked.includes(asset.id) ? picked : [asset.id], dx, dy };
     if (g.asset || pointerType === "touch") return null;
-    const start = { x: (g.startX - rect.left - view.x) / view.k, y: (g.startY - rect.top - view.y) / view.k };
+    const start = toWorld(g.startX, g.startY, rect);
     return {
       kind: "marquee",
       box: { x: Math.min(start.x, start.x + dx), y: Math.min(start.y, start.y + dy), w: Math.abs(dx), h: Math.abs(dy) },
@@ -305,6 +334,7 @@ export function StudioCanvas({
       g.moved = true;
       // El dedo que queda tras un pellizco sigue moviendo la cámara.
       const dragged = g.multi ? null : dragFrom(g, e.pointerType, next.x, next.y, e.shiftKey, rect);
+      if (dragged?.kind === "draw") stroke.current = dragged.path;
       if (dragged) setDrag(dragged);
       else if (!g.corner) {
         autoFit.current = false;
@@ -323,6 +353,13 @@ export function StudioCanvas({
       setDrag(null);
       if (end?.kind === "move") onMove(end.ids, end.dx, end.dy);
       else if (end?.kind === "resize") onResize(end.id, end.box);
+      else if (end?.kind === "draw") {
+        // Escape a mitad del trazo lo cancela.
+        if (tool !== "draw") return;
+        // Quien dibuja sigue en el mismo encuadre.
+        autoFit.current = false;
+        onDraw(end.path, PENCIL / view.k, view.k);
+      }
       else if (end) onPick(assets.filter((a) => overlaps(boxOf(a), end.box)).map((a) => a.id), g.additive);
       return;
     }
@@ -330,7 +367,7 @@ export function StudioCanvas({
     if (pointers.current.size || g.moved || g.multi || cancelled || g.corner) return;
 
     const marking = tool === "mark" || e.ctrlKey || e.metaKey;
-    if (!marking && g.pan) return;
+    if (!marking && (g.pan || g.draw)) return;
     const now = e.timeStamp;
     const last = lastTap.current;
     // Dos marcas seguidas son dos puntos, no un zoom.
@@ -379,6 +416,8 @@ export function StudioCanvas({
       view.y + (chosenBounds.y + chosenBounds.h) * view.k > 0,
   };
 
+  const zoom = <ZoomBar zoom={view.k} onZoom={(k) => zoomTo(() => k)} onStep={(factor) => zoomTo((k) => k * factor)} onFit={fitAll} />;
+
   return (
     <div
       className={cn("relative size-full overflow-hidden bg-black", dropping && "outline-2 -outline-offset-2 outline-[var(--color-brand-cyan)]")}
@@ -410,22 +449,25 @@ export function StudioCanvas({
         role="group"
         data-tool={tool}
         className={cn(
-          "absolute inset-0 touch-none select-none",
-          tool === "mark" ? "cursor-crosshair" : tool === "hand" ? "cursor-grab active:cursor-grabbing" : "cursor-default",
+          "absolute inset-0 touch-none select-none bg-[#0d0d10] max-md:bg-[#0a0b10]",
+          tool === "mark" || tool === "draw" ? "cursor-crosshair" : tool === "hand" ? "cursor-grab active:cursor-grabbing" : "cursor-default",
         )}
         style={{
-          backgroundColor: "#060607",
-          backgroundImage: "radial-gradient(circle, #1c1c1f 0.95px, transparent 1.15px)",
+          backgroundImage: "radial-gradient(circle, #26262b 0.92px, transparent 1.13px)",
           backgroundSize: `${GRID}px ${GRID}px`,
           backgroundPosition: `${view.x % GRID}px ${view.y % GRID}px`,
         }}
       >
         <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
-          {assets.map((a) => {
+          {assets.map((a, i) => {
             const { x, y, w, h } = shown(a);
+            // El damero es opaco: encima de otra pieza taparía lo que el PNG exportado sí deja ver.
+            const checkered = !a.note && !a.sketch && !assets.slice(0, i).some((b) => overlaps(shown(a), shown(b)));
             const order = selection.indexOf(a.id);
             const isPicked = picked.includes(a.id);
-            const outline = isPicked ? "var(--color-brand-cyan)" : order >= 0 ? "var(--color-noa)" : "";
+            const wide = w * view.k;
+            const credit = credits.get(a.id);
+            const outline = isPicked ? "#819cff" : order >= 0 ? "var(--color-noa)" : "";
             return (
               <div
                 key={a.id}
@@ -434,26 +476,38 @@ export function StudioCanvas({
                 style={{ left: x, top: y, width: w, height: h }}
               >
                 {/* El título abre la ficha con el ratón; con teclado está en «Ficha y versiones». */}
-                {w * view.k > 88 && !a.note && (
+                {wide > 88 && !a.note && (
                   <span
                     aria-hidden
                     data-nocanvas
+                    data-tag
                     onClick={() => onOpenSheet(a.id)}
-                    className="absolute bottom-full left-0 flex origin-bottom-left cursor-pointer items-center gap-1.5 pb-1.5 text-[11px] text-[var(--color-text-muted)] hover:text-white"
-                    style={{ transform: `scale(${1 / view.k})`, width: w * view.k }}
+                    className="group/tag absolute bottom-full left-0 flex origin-bottom-left cursor-pointer flex-col justify-end gap-[3px] overflow-hidden pb-[7px] text-[12px] leading-[1.25]"
+                    style={{ transform: `scale(${1 / view.k})`, width: wide }}
                   >
-                    <span
-                      className={cn(
-                        "shrink-0 rounded-[5px] px-1 py-px text-[10px] font-bold tabular-nums",
-                        isPicked ? "bg-[var(--color-noa)] text-black" : "bg-[var(--color-hi)] text-[var(--color-text-body)]",
+                    <span className="flex min-w-0 items-center gap-[7px]">
+                      <b
+                        className={cn(
+                          "shrink-0 rounded-[5px] px-[5px] py-[3px] text-[10px] font-bold tracking-[0.25px] tabular-nums",
+                          isPicked ? "bg-[#d1ff03] text-[#141709]" : "bg-[#252731] text-[#c7d1f4]",
+                        )}
+                      >
+                        V{String(versionOf(a)).padStart(2, "0")}
+                      </b>
+                      <strong className="min-w-0 flex-1 truncate font-semibold text-[#e5e5ed] underline-offset-2 group-hover/tag:text-white group-hover/tag:underline">
+                        {a.name}
+                      </strong>
+                      {wide > 190 && (
+                        <small className={cn("shrink-0 text-[10.5px] tracking-[0.08px] tabular-nums", isPicked ? "text-[#b5c2ff]" : "text-[#a7a9b4]")}>
+                          {a.width} × {a.height}
+                        </small>
                       )}
-                    >
-                      V{versionOf(a)}
                     </span>
-                    <span className="min-w-0 flex-1 truncate font-medium">{a.name}</span>
-                    {w * view.k > 190 && (
-                      <span className="shrink-0 text-[10px] tabular-nums text-[var(--color-text-subtle)]">
-                        {a.width} × {a.height}
+                    {wide > 120 && credit && (
+                      <span className="flex min-w-0 items-center gap-[7px] text-[11.5px] text-[#a9acba] group-hover/tag:text-white">
+                        <span className="min-w-0 truncate">{credit.source}</span>
+                        <i className="size-[3px] shrink-0 rounded-full bg-[#636473]" />
+                        <span className="min-w-0 truncate text-[#c2c6d9]">{credit.detail}</span>
                       </span>
                     )}
                   </span>
@@ -469,11 +523,19 @@ export function StudioCanvas({
                   aria-pressed={isPicked || order >= 0}
                   aria-label={order >= 0 ? `${a.name}, @Imagen ${order + 1}` : a.name}
                   className="block size-full cursor-[inherit] focus-visible:outline-2 focus-visible:outline-white"
-                  style={outline ? { outline: `${2 / view.k}px solid ${outline}`, outlineOffset: `${1 / view.k}px` } : undefined}
+                  style={outline ? { outline: `${1.6 / view.k}px solid ${outline}` } : undefined}
                 >
-                  <img src={pieceSrc(a)} alt="" draggable={false} className="pointer-events-none size-full object-fill" />
+                  {/* Lo transparente se ve sobre un damero del mismo tamaño a cualquier zoom. */}
+                  <img
+                    src={pieceSrc(a)}
+                    alt=""
+                    draggable={false}
+                    className="pointer-events-none size-full object-fill"
+                    style={checkered ? { background: CHECKERS, backgroundSize: `${18 / view.k}px ${18 / view.k}px` } : undefined}
+                  />
                 </button>
-                {order >= 0 && (
+                {/* Con una sola referencia el chat ya dice cuál es; con varias hace falta el número aquí. */}
+                {order >= 0 && selection.length > 1 && (
                   <span
                     className="pointer-events-none absolute left-0 top-0 origin-top-left whitespace-nowrap rounded-br-lg bg-[var(--color-noa)] px-2 py-0.5 text-[11px] font-semibold text-black"
                     style={{ transform: `scale(${1 / view.k})` }}
@@ -508,7 +570,7 @@ export function StudioCanvas({
                       data-corner={corner}
                       // Se ve chico pero se agarra con el dedo: el área alrededor también cuenta.
                       className={cn(
-                        "absolute size-2.5 rounded-[3px] border border-[var(--color-brand-cyan)] bg-white before:absolute before:-inset-2 pointer-coarse:size-3.5 pointer-coarse:rounded-full pointer-coarse:before:-inset-4",
+                        "absolute size-[9px] rounded-[2px] border border-[#819cff] bg-white before:absolute before:-inset-2 pointer-coarse:size-3.5 pointer-coarse:rounded-full pointer-coarse:before:-inset-4",
                         HANDLE[corner],
                       )}
                       style={{ transform: `translate(-50%, -50%) scale(${1 / view.k})` }}
@@ -517,6 +579,11 @@ export function StudioCanvas({
               </div>
             );
           })}
+          {drag?.kind === "draw" && tool === "draw" && (
+            <svg aria-hidden data-stroke className="pointer-events-none absolute left-0 top-0 size-px overflow-visible">
+              <path d={strokePath(drag.path)} fill="none" stroke={ink} strokeWidth={PENCIL / view.k} strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
           {drag?.kind === "marquee" && (
             <div
               data-marquee
@@ -560,22 +627,30 @@ export function StudioCanvas({
       </div>
 
       {anchor?.visible && !drag && tool === "select" && !short && (
-        <ActionDock x={anchor.x} y={anchor.y} width={size.w} height={size.h} below={touch ? 112 : 66}>
-          {action(size.w < 780)}
+        <ActionDock x={anchor.x} y={anchor.y} width={size.w} height={size.h} above={chosen.some((a) => !a.note) ? TAG + 11 : 30} below={touch ? 128 : 135}>
+          {action(size.w < 610)}
         </ActionDock>
       )}
 
-      <div className="pointer-events-none absolute inset-x-2 bottom-2 flex flex-col items-center gap-1.5 md:bottom-3.5">
-        {tool === "mark" && (
+      {/* Dock de dos pisos: arriba qué se hace con las piezas, abajo las herramientas. */}
+      <div
+        className={cn(
+          "pointer-events-none absolute inset-x-2 flex flex-col items-center",
+          compact ? "bottom-2.5 gap-[18px]" : "bottom-5 gap-[13px]",
+          short && "bottom-2",
+        )}
+      >
+        {narrow && !short && <div className="self-end">{zoom}</div>}
+        {(tool === "mark" || tool === "draw") && (
           <p role="status" className="rounded-full bg-[var(--color-bg-elevated)]/95 px-3 py-1 text-[12px] text-white/90">
-            Toca las zonas a cambiar · {points.length}/{MAX_POINTS}
+            {tool === "mark" ? `Toca las zonas a cambiar · ${points.length}/${MAX_POINTS}` : "Dibuja un trazo: queda como una pieza transparente"}
           </p>
         )}
-        {touch && <TapBar tool={tool} multi={multi} onTool={onTool} onMulti={onMulti} onChat={onChat} />}
+        <TapBar tool={tool} multi={multi} onTool={onTool} onMulti={onMulti} onChat={onChat} />
         {!short && (
           <ToolsBar
             tool={tool}
-            touch={touch}
+            compact={compact}
             onTool={onTool}
             onNote={(kind) => onNote(kind, center())}
             onAddImages={onAddImages}
@@ -583,11 +658,7 @@ export function StudioCanvas({
           />
         )}
       </div>
-      {!short && (
-        <div className={cn("pointer-events-none absolute right-2 md:right-3.5", compact ? "bottom-[108px]" : "bottom-2 md:bottom-3.5")}>
-          <ZoomBar zoom={view.k} onZoom={(k) => zoomTo(() => k)} onStep={(factor) => zoomTo((k) => k * factor)} onFit={fitAll} />
-        </div>
-      )}
+      {!short && !narrow && <div className="pointer-events-none absolute bottom-[22px] right-4">{zoom}</div>}
     </div>
   );
 }
@@ -598,6 +669,7 @@ function ActionDock({
   y,
   width,
   height,
+  above,
   below,
   children,
 }: {
@@ -605,6 +677,8 @@ function ActionDock({
   y: number;
   width: number;
   height: number;
+  /** Separación con la pieza: deja a la vista su etiqueta. */
+  above: number;
   below: number;
   children: ReactNode;
 }) {
@@ -625,7 +699,7 @@ function ActionDock({
       style={{
         maxWidth: width - 16,
         left: clamp(x - own.w / 2, 8, Math.max(8, width - own.w - 8)),
-        top: clamp(y - own.h - 30, 62, Math.max(62, height - own.h - below)),
+        top: clamp(y - own.h - above, 62, Math.max(62, height - own.h - below)),
         visibility: own.w ? undefined : "hidden",
       }}
     >

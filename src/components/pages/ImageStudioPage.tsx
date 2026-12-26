@@ -5,7 +5,7 @@ import { ProjectsList } from "@/components/studio/ProjectsList";
 import { StudioWorkspace, type PlanInput, type SubmitPlan } from "@/components/studio/StudioWorkspace";
 import { checkProjectSize, parseProject } from "@/components/studio/projectFile";
 import { importCopy, importPiece, reconcileRetired } from "@/components/studio/retiredSync";
-import { measureImage } from "@/components/studio/studioFiles";
+import { measureImage, readImageFile } from "@/components/studio/studioFiles";
 import { inTime, reservedPieces, retiredTokens, useStudioData } from "@/components/studio/studioStore";
 import { tokenOwner } from "@/hooks/useAuth";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
@@ -37,6 +37,9 @@ export interface ImageStudioPageProps {
   initialAsset?: InitialAsset | null;
   /** Recibe el id atendido: limpiar `initialAsset` solo si sigue siendo ese. */
   onInitialAssetHandled?: (id: string) => void;
+  /** Imágenes del dispositivo elegidas con «Importar» en la Galería: abren un lienzo nuevo. */
+  initialFiles?: readonly File[] | null;
+  onInitialFilesHandled?: (files: readonly File[]) => void;
   onBack?: () => void;
   onOpenGallery?: () => void;
   /** Conector a `/api/noa44/*`. Sin él, la solicitud queda en vista previa. */
@@ -114,6 +117,8 @@ function Studio({
   ownerKey,
   initialAsset,
   onInitialAssetHandled,
+  initialFiles,
+  onInitialFilesHandled,
   onBack,
   onOpenGallery,
   onSubmitPlan,
@@ -313,6 +318,42 @@ function Studio({
     };
     void open();
   }, [initialAsset, ready, isUnlocked, ownerKey, projects, addProject, updateProject, saveNow, reload, onInitialAssetHandled]);
+
+  const openNow = useRef(openId);
+  useEffect(() => {
+    openNow.current = openId;
+  }, [openId]);
+  const filesHandled = useRef<readonly File[] | null>(null);
+  useEffect(() => {
+    if (!ready || !initialFiles?.length || filesHandled.current === initialFiles) return;
+    filesHandled.current = initialFiles;
+    const open = async () => {
+      const reading = toast.loading(initialFiles.length === 1 ? "Abriendo la imagen…" : `Abriendo ${initialFiles.length} imágenes…`);
+      const images: Awaited<ReturnType<typeof readImageFile>>[] = [];
+      for (const file of initialFiles) {
+        try {
+          images.push(await readImageFile(file));
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : "No se pudo importar la imagen.");
+        }
+      }
+      toast.dismiss(reading);
+      onInitialFilesHandled?.(initialFiles);
+      // Se salió de la página o entró otra cuenta mientras se leían los archivos.
+      if (!images.length || !mounted.current || tokenOwner() !== ownerKey) return;
+      const blank = newProject(images[0].name.slice(0, 60) || "Imágenes importadas", "", "general", Date.now());
+      const page = activePage(blank).id;
+      const assets: StudioProject["assets"] = [];
+      for (const image of images) assets.push({ id: newId("a"), ...image, page, ...nextSlot(assets) });
+      const project = { ...blank, assets };
+      addProject(project);
+      // Si mientras tanto se abrió otro proyecto, no se lo cierra.
+      if (openNow.current) toast.success(`«${project.name}» quedó en tus proyectos.`);
+      else setOpenId(project.id);
+      await inTime(saveNow(project.id)).catch(() => {});
+    };
+    void open();
+  }, [ready, initialFiles, onInitialFilesHandled, ownerKey, addProject, saveNow]);
 
   /** Abre una copia JSON como proyecto nuevo. Falla con un motivo legible, sin crear nada. */
   const importProject = async (file: File) => {

@@ -95,6 +95,8 @@ export interface StudioAsset {
   version?: number;
   /** Qué se hizo para obtener esta versión. */
   operation?: string;
+  /** Trazo del lápiz, o una versión o copia suya. */
+  sketch?: boolean;
   /** Id de la imagen en el servidor del estudio (subida o generada) y huella del `src` al que corresponde. */
   serverAssetId?: string;
   serverAssetKey?: string;
@@ -327,8 +329,12 @@ export const pageOf = (p: Pick<StudioProject, "pages">, a: Pick<StudioAsset, "pa
 export const pageAssets = (p: StudioProject, pageId: string): StudioAsset[] =>
   p.assets.filter((a) => pageOf(p, a) === pageId);
 
-/** Portada: la imagen más al frente (una nota no lo es). */
-export const coverOf = (p: Pick<StudioProject, "assets">): StudioAsset | undefined => p.assets.filter((a) => !a.note).at(-1);
+
+/** Portada: la imagen más al frente (una nota no lo es; un trazo, sólo si no hay otra). */
+export const coverOf = (p: Pick<StudioProject, "assets">): StudioAsset | undefined => {
+  const images = p.assets.filter((a) => !a.note);
+  return images.filter((a) => !a.sketch).at(-1) ?? images.at(-1);
+};
 
 /* ------------------------------------------------------------ referencias */
 

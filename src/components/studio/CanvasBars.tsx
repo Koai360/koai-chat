@@ -18,23 +18,23 @@ import {
   Layers,
   LayoutGrid,
   AlignStartHorizontal,
+  Image as ImageIcon,
+  Maximize,
   Maximize2,
-  MapPin,
-  MessageSquare,
+  MessageCircle,
   Minus,
   MoreHorizontal,
   MousePointer2,
   PanelLeft,
   PenLine,
+  Pencil,
   Pin,
   Plus,
   Redo2,
   RotateCw,
-  Scan,
   Shuffle,
   SlidersHorizontal,
   Sparkles,
-  SquareStack,
   StickyNote,
   Trash2,
   Type,
@@ -46,13 +46,34 @@ import { cn } from "@/lib/cn";
 import type { StudioAsset, StudioNote, StudioPage } from "@/lib/noa44StudioTypes";
 import { pieceSrc } from "./board";
 
-export type CanvasTool = "select" | "hand" | "mark";
+export type CanvasTool = "select" | "hand" | "mark" | "draw";
 
 /** Caja flotante del lienzo 4.4. */
-export const FLOATING =
-  "pointer-events-auto flex items-center gap-0.5 rounded-[13px] border border-[var(--color-border-hi)] bg-[var(--color-bg-elevated)]/95 p-1 shadow-[0_5px_20px_rgba(0,0,0,0.27)]";
+const BOX = "pointer-events-auto flex items-center border";
+const FLOATING = `${BOX} gap-[2px] rounded-[13px] border-[#303036] bg-[#17171a]/[0.98] shadow-[0_5px_20px_#0004]`;
+/** Las de arriba (páginas e historial): sin sombra y más bajas. */
+const FLAT = `${BOX} gap-[2px] rounded-[11px] border-[#25252b] bg-[#111114]/90 p-[4px]`;
 
-const Separator = () => <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-[var(--color-border-hi)]" />;
+/**
+ * Medidas de cada barra en el prototipo, con ratón; con el dedo todas dan 40 px o más.
+ * `cn` no fusiona clases: cada botón usa UNA de estas y no se le pisa el tamaño después.
+ */
+const TOUCH = "max-md:h-[40px] max-md:min-w-[40px] md:pointer-coarse:h-[40px] md:pointer-coarse:min-w-[40px]";
+const SIZES = {
+  action: `${TOUCH} md:pointer-fine:h-[31px] md:pointer-fine:min-w-[31px] gap-[6px] rounded-[8px] px-[8px] [&_svg]:size-[16px]`,
+  flat: `${TOUCH} md:pointer-fine:h-[29px] md:pointer-fine:min-w-[31px] gap-[7px] rounded-[8px] px-[7px] [&_svg]:size-[17px]`,
+  tool: `${TOUCH} md:pointer-fine:h-[36px] md:pointer-fine:min-w-[36px] gap-[8px] rounded-[8px] px-[8px] [&_svg]:size-[18px]`,
+  // 34 px a la vista y 44 para el dedo.
+  tap: "relative h-[34px] gap-[7px] rounded-[8px] px-[10px] before:absolute before:-inset-y-[5px] before:inset-x-0 [&_svg]:size-[17px]",
+  zoom: `${TOUCH} md:pointer-fine:h-[33px] md:pointer-fine:min-w-[27px] rounded-[8px] px-[5px] [&_svg]:size-[15px]`,
+};
+const TONES = {
+  idle: "text-[#e4e4eb] hover:bg-white/[0.07] hover:text-white",
+  lime: "bg-[#d1ff03]/[0.08] text-[#d1ff03]",
+  white: "bg-[#dee6ff] text-[#10101a]",
+};
+
+const Separator = () => <span aria-hidden className="mx-[5px] h-[19px] w-px shrink-0 bg-[#303034]" />;
 
 interface BarButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   /** Nombre accesible y ayuda; con `text` visible, solo ayuda. */
@@ -60,10 +81,13 @@ interface BarButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: ReactNode;
   text?: string;
   active?: boolean;
+  size?: keyof typeof SIZES;
+  /** Color de lo que está activo. */
+  tone?: "lime" | "white";
 }
 
 /** `ref` y el resto de props pasan al botón: sirve de disparador de menús. */
-export function BarButton({ label, icon, text, active, className, ...rest }: BarButtonProps) {
+export function BarButton({ label, icon, text, active, size = "action", tone = "lime", className, ...rest }: BarButtonProps) {
   return (
     <button
       type="button"
@@ -71,9 +95,9 @@ export function BarButton({ label, icon, text, active, className, ...rest }: Bar
       aria-label={text ? undefined : label}
       aria-pressed={active}
       className={cn(
-        "inline-flex h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-[9px] px-2 text-[12px] font-medium whitespace-nowrap max-md:h-10 max-md:min-w-10",
-        "text-[var(--color-text-body)] transition-colors hover:bg-white/[0.07] hover:text-white disabled:pointer-events-none disabled:opacity-35 [&_svg]:size-4 [&_svg]:shrink-0",
-        active && "bg-[var(--color-noa)]/[0.12] text-[var(--color-noa)] hover:bg-[var(--color-noa)]/[0.18] hover:text-[var(--color-noa)]",
+        "inline-flex shrink-0 items-center justify-center whitespace-nowrap text-[12px] transition-colors disabled:pointer-events-none disabled:opacity-35 [&_svg]:shrink-0",
+        SIZES[size],
+        TONES[active ? tone : "idle"],
         className,
       )}
       {...rest}
@@ -118,15 +142,25 @@ export function TopBar({
   const page = pages.find((p) => p.id === activeId) ?? pages[0];
   const pieces = (id: string) => `${counts.get(id) ?? 0} ${counts.get(id) === 1 ? "pieza" : "piezas"}`;
   return (
-    <div role="toolbar" aria-label="Páginas y capas" className={FLOATING}>
-      <BarButton label={chatOpen ? "Ocultar chat" : "Abrir chat"} aria-expanded={chatOpen} icon={<PanelLeft />} onClick={onToggleChat} />
+    <div role="toolbar" aria-label="Páginas y capas" className={FLAT}>
+      {/* Con el chat a la vista se oculta desde su propia cabecera; el teléfono no la muestra. */}
+      {(compact || !chatOpen) && (
+        <BarButton
+          label={chatOpen ? "Ocultar chat" : "Abrir chat"}
+          aria-expanded={chatOpen}
+          size="flat"
+          icon={<PanelLeft />}
+          onClick={onToggleChat}
+        />
+      )}
       <Dropdown
         align="start"
         trigger={
           <BarButton
             label="Páginas"
             aria-label={`Páginas: ${page.name}`}
-            className="min-w-0 shrink"
+            size="flat"
+            className="!shrink min-w-0"
             icon={
               <>
                 {!compact && <FileText />}
@@ -162,11 +196,12 @@ export function TopBar({
           </DropdownItem>
         )}
       </Dropdown>
-      <BarButton label="Nueva página" icon={<Plus />} onClick={onNewPage} />
+      <BarButton label="Nueva página" size="flat" icon={<Plus />} onClick={onNewPage} />
       {!compact && <Separator />}
       {layers}
       <BarButton
         label="Ordenar en cuadrícula"
+        size="flat"
         icon={<LayoutGrid />}
         text={compact ? undefined : "Ordenar"}
         disabled={!canArrange}
@@ -196,7 +231,7 @@ export function LayersPopover({
   return (
     <Popover.Root modal>
       <Popover.Trigger asChild>
-        <BarButton label="Capas" icon={<Layers />} />
+        <BarButton label="Capas" size="flat" icon={<Layers />} />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
@@ -261,9 +296,9 @@ export function HistoryBar({
   onRedo: () => void;
 }) {
   return (
-    <div role="toolbar" aria-label="Historial del lienzo" className={FLOATING}>
-      <BarButton label="Deshacer" icon={<Undo2 />} disabled={!canUndo} onClick={onUndo} />
-      <BarButton label="Rehacer" icon={<Redo2 />} disabled={!canRedo} onClick={onRedo} />
+    <div role="toolbar" aria-label="Historial del lienzo" className={FLAT}>
+      <BarButton label="Deshacer" size="flat" icon={<Undo2 />} disabled={!canUndo} onClick={onUndo} />
+      <BarButton label="Rehacer" size="flat" icon={<Redo2 />} disabled={!canRedo} onClick={onRedo} />
     </div>
   );
 }
@@ -319,7 +354,7 @@ export function ActionBar({
     <div
       role="toolbar"
       aria-label={single ? "Acciones de la pieza" : `Acciones de ${picked.length} piezas`}
-      className={cn(FLOATING, "max-w-full overflow-x-auto [scrollbar-width:none]")}
+      className={cn(FLOATING, "p-[4px] max-w-full overflow-x-auto [scrollbar-width:none]")}
     >
       {single ? (
         <>
@@ -367,51 +402,54 @@ export function ActionBar({
 
 /* --------------------------------------------------------- herramientas y zoom */
 
-const markButton = (tool: CanvasTool, onTool: (tool: CanvasTool) => void) => (
-  <BarButton
-    label="Marcar zonas (M)"
-    icon={<MapPin />}
-    text={tool === "mark" ? "Listo" : "Marcar"}
-    active={tool === "mark"}
-    onClick={() => onTool(tool === "mark" ? "select" : "mark")}
-  />
-);
-
-/** Con `touch`, marcar y elegir varias están en `TapBar`. */
+/** Piso de abajo: herramientas. Lo que se hace sobre las piezas (varias, marcar, chat) va en `TapBar`. */
 export function ToolsBar({
   tool,
-  touch,
+  compact,
   onTool,
   onNote,
   onAddImages,
   onCreate,
 }: {
   tool: CanvasTool;
-  touch: boolean;
+  compact: boolean;
   onTool: (tool: CanvasTool) => void;
   onNote: (kind: StudioNote["kind"]) => void;
   onAddImages: () => void;
   onCreate: () => void;
 }) {
+  const pick = (name: CanvasTool, label: string, icon: ReactNode) => (
+    <BarButton
+      label={label}
+      icon={icon}
+      active={tool === name}
+      size="tool"
+      tone="white"
+      onClick={() => onTool(tool === name ? "select" : name)}
+    />
+  );
   return (
-    <div role="toolbar" aria-label="Herramientas del lienzo" className={FLOATING}>
-      <BarButton label="Seleccionar (V)" icon={<MousePointer2 />} active={tool === "select"} onClick={() => onTool("select")} />
-      <BarButton label="Desplazar (H)" icon={<Hand />} active={tool === "hand"} onClick={() => onTool("hand")} />
-      {!touch && markButton(tool, onTool)}
+    <div role="toolbar" aria-label="Herramientas del lienzo" className={cn(FLOATING, "p-[5px]")}>
+      {pick("select", "Seleccionar (V)", <MousePointer2 />)}
+      {pick("hand", "Desplazar (H)", <Hand />)}
       <Separator />
-      <BarButton label="Texto (T)" icon={<Type />} onClick={() => onNote("text")} />
-      <BarButton label="Nota rápida" icon={<StickyNote />} onClick={() => onNote("note")} />
-      <BarButton label="Añadir imagen" icon={<ImagePlus />} onClick={onAddImages} />
-      {!touch && (
-        <>
-          <Separator />
-          <BarButton label="Describir una imagen nueva en el chat" icon={<Sparkles />} text="Crear" onClick={onCreate} />
-        </>
-      )}
+      <BarButton label="Subir imágenes" size="tool" icon={<ImagePlus />} onClick={onAddImages} />
+      <BarButton label="Texto (T)" size="tool" icon={<Type />} onClick={() => onNote("text")} />
+      <BarButton label="Nota rápida" size="tool" icon={<StickyNote />} onClick={() => onNote("note")} />
+      {pick("draw", "Lápiz (B)", <Pencil />)}
+      <Separator />
+      <BarButton
+        label={compact ? "Crear imagen" : "Describir una imagen nueva en el chat"}
+        size="tool"
+        icon={<ImageIcon />}
+        text={compact ? undefined : "Crear imagen"}
+        onClick={onCreate}
+      />
     </div>
   );
 }
 
+/** Piso de arriba: qué se hace con las piezas. */
 export function TapBar({
   tool,
   multi,
@@ -426,10 +464,21 @@ export function TapBar({
   onChat: () => void;
 }) {
   return (
-    <div role="toolbar" aria-label="Selección táctil" className={FLOATING}>
-      <BarButton label="Elegir varias piezas" icon={<SquareStack />} text="Varias" active={multi} onClick={onMulti} />
-      {markButton(tool, onTool)}
-      <BarButton label="Escribir en el chat" icon={<MessageSquare />} text="Chat" onClick={onChat} />
+    <div
+      role="toolbar"
+      aria-label="Selección"
+      className={`${BOX} gap-[3px] rounded-[14px] border-[#303037] bg-[#151519]/[0.98] p-[4px] shadow-[0_3px_18px_#0006]`}
+    >
+      <BarButton label="Elegir varias piezas" icon={<Layers />} text="Varias" active={multi} size="tap" onClick={onMulti} />
+      <BarButton
+        label="Marcar zonas (M)"
+        icon={<Pin />}
+        text={tool === "mark" ? "Listo" : "Marcar"}
+        active={tool === "mark"}
+        size="tap"
+        onClick={() => onTool(tool === "mark" ? "select" : "mark")}
+      />
+      <BarButton label="Escribir en el chat" icon={<MessageCircle />} text="Chat" size="tap" onClick={onChat} />
     </div>
   );
 }
@@ -448,16 +497,16 @@ export function ZoomBar({
   onFit: () => void;
 }) {
   return (
-    <div role="toolbar" aria-label="Zoom" className={FLOATING}>
-      <BarButton label="Alejar" icon={<Minus />} onClick={() => onStep(1 / 1.25)} />
+    <div role="toolbar" aria-label="Zoom" className={cn(FLOATING, "p-[4px]")}>
+      <BarButton label="Alejar" size="zoom" icon={<Minus />} onClick={() => onStep(1 / 1.25)} />
       <Dropdown
         side="top"
         trigger={
           <BarButton
             label="Elegir zoom"
             aria-label={`Zoom ${Math.round(zoom * 100)}%`}
-            className="px-1"
-            icon={<span className="min-w-[42px] text-center tabular-nums">{Math.round(zoom * 100)}%</span>}
+            size="zoom"
+            icon={<span className="min-w-[32px] text-center tabular-nums">{Math.round(zoom * 100)}%</span>}
           />
         }
       >
@@ -467,9 +516,9 @@ export function ZoomBar({
           </DropdownItem>
         ))}
       </Dropdown>
-      <BarButton label="Acercar" icon={<Plus />} onClick={() => onStep(1.25)} />
+      <BarButton label="Acercar" size="zoom" icon={<Plus />} onClick={() => onStep(1.25)} />
       <Separator />
-      <BarButton label="Ver todo" icon={<Scan />} onClick={onFit} />
+      <BarButton label="Ver todo" size="zoom" icon={<Maximize />} onClick={onFit} />
     </div>
   );
 }

@@ -1,0 +1,851 @@
+/*
+ * Páginas de imágenes de NOA 4.4: Galería y Creación de imágenes. Medidas del prototipo
+ * (NOA-Canvas-4.4, #artPage). La página entera se desplaza y la cabecera queda fija arriba.
+ */
+.art-page {
+  --gpad: clamp(20px, 3vw, 52px);
+  --bar: 1700px;
+  position: relative;
+  isolation: isolate;
+  height: 100%;
+  overflow: hidden auto;
+  background: linear-gradient(180deg, #030304 0%, #07080d 75%, #050c1b 100%);
+  color: #f7f7fb;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-color: #32343a transparent;
+  scroll-padding-top: calc(90px + var(--sat));
+}
+.art-page[data-page="library"] {
+  --bar: 1460px;
+}
+.art-header {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  background: #040406f2;
+  backdrop-filter: blur(22px);
+}
+@media (max-width: 767px) {
+  .art-header {
+    padding-top: var(--sat);
+  }
+}
+.art-bar,
+.art-content {
+  width: 100%;
+  max-width: var(--bar);
+  min-width: 0;
+  margin-inline: auto;
+  padding-inline: var(--gpad);
+}
+.art-bar {
+  display: flex;
+  min-height: 82px;
+  align-items: center;
+  gap: 12px;
+  padding-block: 12px;
+}
+.art-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+  padding-top: 6px;
+  padding-bottom: calc(38px + env(safe-area-inset-bottom));
+}
+.art-bar h1 {
+  min-width: 0;
+  overflow: hidden;
+  padding-block: 2px;
+  font-size: clamp(23px, 2.1vw, 31px);
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1.12;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.art-back {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: #15161b;
+  color: #f7f7f9;
+}
+.art-back svg {
+  width: 21px;
+  height: 21px;
+}
+.art-count {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 20px;
+  background: #19191f;
+  color: #a9aab3;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------- botones */
+.art-tools {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.art-pill {
+  display: inline-flex;
+  min-height: 43px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 15px;
+  border: 1px solid #28292e;
+  border-radius: 25px;
+  background: #17181d;
+  color: #ececf0;
+  font-size: 13.44px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background 0.2s;
+}
+.art-pill:hover {
+  background: #24252b;
+}
+.art-pill svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.art-pill:disabled,
+.art-lime:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+.art-lime {
+  border: 0;
+  background: #d1ff03;
+  color: #0b0d08;
+  font-weight: 600;
+}
+.art-lime:hover {
+  background: #dfff51;
+}
+.art-soft {
+  min-height: 40px;
+  padding: 0 13px;
+  border-color: #ffffff08;
+  background: #1a1a1f;
+  font-size: 14px;
+}
+.art-select {
+  min-height: 44px;
+  padding: 0 14px;
+  border-color: #2b2d36;
+  border-radius: 26px;
+  background: #191a20;
+  font-size: 14px;
+}
+
+/* ------------------------------------------------------------ buscar y ordenar */
+.art-search {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+.art-query {
+  display: flex;
+  min-width: 0;
+  min-height: 46px;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  padding: 0 15px;
+  border: 1px solid #27282d;
+  border-radius: 30px;
+  background: #15161b;
+  color: #999aa4;
+}
+.art-query:focus-within {
+  border-color: #9da969;
+  box-shadow: 0 0 0 1px #d1ff0350;
+}
+.art-query svg {
+  width: 19px;
+  height: 19px;
+  flex: none;
+}
+.art-query input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  border: 0;
+  background: none;
+  color: #f4f5f8;
+  font-size: 14.72px;
+  outline: none;
+  text-overflow: ellipsis;
+}
+.art-query input::placeholder {
+  color: #999aa4;
+}
+.art-query input::-webkit-search-cancel-button {
+  filter: invert(1) grayscale(1);
+}
+.art-order {
+  position: relative;
+  display: flex;
+  width: 150px;
+  min-height: 46px;
+  flex: none;
+  align-items: center;
+  border: 1px solid #282930;
+  border-radius: 24px;
+  background: #15161b;
+  color: #ededf2;
+}
+.art-order:focus-within {
+  outline: 2px solid #acbd41;
+}
+.art-order svg {
+  position: absolute;
+  left: 15px;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+}
+.art-order select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px 0 40px;
+  border: 0;
+  border-radius: inherit;
+  appearance: none;
+  background: none;
+  cursor: pointer;
+  font-size: 14px;
+  outline: none;
+  text-overflow: ellipsis;
+}
+.art-order option {
+  background: #15161b;
+}
+.art-page[data-page="library"] .art-search {
+  gap: 12px;
+}
+.art-page[data-page="library"] .art-query {
+  gap: 3px;
+  padding-left: 12px;
+}
+.art-page[data-page="library"] .art-order {
+  width: 145px;
+}
+.art-page[data-page="library"] .art-order select {
+  padding-left: 13px;
+}
+
+/* -------------------------------------------------------------------- filtros */
+.art-filter {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.art-rail {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 1px 0;
+  scrollbar-width: none;
+}
+.art-rail::-webkit-scrollbar {
+  display: none;
+}
+.art-chip {
+  position: relative;
+  display: inline-flex;
+  min-height: 36px;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 24px;
+  background: #16171c;
+  color: #c3c4cc;
+  font-size: 14px;
+  line-height: 20px;
+  transition: background 0.2s;
+}
+.art-chip:hover {
+  background: #28292e;
+}
+.art-chip[aria-pressed="true"] {
+  background: #fafafa;
+  color: #0a0a0c;
+}
+.art-chip svg {
+  width: 16px;
+  height: 16px;
+}
+.art-zone {
+  margin-left: auto;
+}
+.art-zone .art-chip[aria-pressed="true"] {
+  background: #d1ff03;
+}
+
+/* -------------------------------------------------------------------- mosaico */
+.art-wall {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.art-wall > div {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+}
+.art-tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #16171b;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.art-tile > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.art-tile:focus-visible {
+  outline: 2px solid #d1ff03;
+  outline-offset: 2px;
+}
+.art-size {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: #05060bd4;
+  color: #fff;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s;
+}
+.art-mark {
+  position: absolute;
+  top: 9px;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid #ffffff1c;
+  border-radius: 50%;
+  background: #09090abe;
+  backdrop-filter: blur(10px);
+}
+.art-mark svg {
+  width: 17px;
+  height: 17px;
+}
+.art-check {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #090a0c72;
+  box-shadow: 0 1px 6px #0005;
+}
+.art-tile[aria-pressed="true"]::before {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border-radius: inherit;
+  background: #0002;
+  box-shadow: inset 0 0 0 3px #d1ff03;
+  content: "";
+}
+.art-tile[aria-pressed="true"] .art-check {
+  z-index: 2;
+  border-color: #d1ff03;
+  background: #d1ff03;
+  color: #111507;
+}
+@media (hover: hover) and (pointer: fine) {
+  .art-back:hover {
+    background: #24252b;
+  }
+  .art-tile:is(:hover, :focus-visible) .art-size {
+    opacity: 1;
+  }
+  .art-tile:hover {
+    box-shadow: 0 0 0 1px #ffffff38;
+  }
+}
+@media (max-width: 1023px) {
+  .art-wall,
+  .art-wall > div {
+    gap: 12px;
+  }
+}
+
+/* ----------------------------------------------------------------- estantería */
+.art-sub {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.art-sub h2 {
+  min-width: 0;
+  font-size: 16.32px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.art-sub .art-lime {
+  min-height: 44px;
+  padding: 0 17px;
+  color: #101407;
+  font-size: 14px;
+}
+.art-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: end;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #2d3039;
+  border-radius: 18px;
+  background: #121318;
+}
+.art-form label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  font-size: 14px;
+}
+.art-form input {
+  width: 100%;
+  min-width: 0;
+  height: 45.6px;
+  padding: 0 12px;
+  border: 1px solid #29292c;
+  border-radius: 10px;
+  background: #060607;
+  font-size: 16px;
+}
+.art-form > div {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.art-shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(206px, 1fr));
+  gap: 20px 14px;
+}
+.art-project {
+  position: relative;
+  min-width: 0;
+}
+.art-project > button:first-child {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+.art-cover {
+  display: grid;
+  overflow: hidden;
+  aspect-ratio: 1;
+  place-items: center;
+  border: 1px solid #ffffff0d;
+  border-radius: 16px;
+  background: #15161c;
+  color: #ffffff4d;
+  transition: border-color 0.2s;
+}
+.art-cover img {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+.art-project:hover .art-cover {
+  border-color: #ffffff38;
+}
+.art-project > button:focus-visible {
+  outline: none;
+}
+.art-project > button:focus-visible .art-cover {
+  outline: 2px solid #d1ff03;
+  outline-offset: 2px;
+}
+.art-project strong {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-right: 26px;
+  padding: 8px 1px 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: #f7f7fb;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.art-project small {
+  margin-right: 26px;
+  display: block;
+  overflow: hidden;
+  padding-inline: 1px;
+  color: #a5a5ae;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.art-round {
+  position: absolute;
+  top: 6px;
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid #ffffff1e;
+  border-radius: 50%;
+  background: #08080cce;
+  backdrop-filter: blur(10px);
+  color: #fff;
+  transition: opacity 0.18s;
+}
+/* En pantalla táctil el círculo es chico pero el dedo tiene 44 px. */
+.art-round::after {
+  position: absolute;
+  inset: -6px;
+  content: "";
+}
+.art-round svg {
+  width: 17px;
+  height: 17px;
+}
+.art-pin {
+  right: 6px;
+}
+.art-pin[aria-pressed="true"] {
+  border-color: #d1ff0380;
+  background: #181d08e8;
+  color: #d1ff03;
+}
+.art-pin[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+/* Menú de la tarjeta: sin fondo, al final del título. */
+.art-more {
+  position: absolute;
+  right: -2px;
+  bottom: 0;
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border-radius: 50%;
+  color: #a5a5ae;
+  transition: opacity 0.18s;
+}
+.art-more::after {
+  position: absolute;
+  inset: -4px -8px -12px;
+  content: "";
+}
+.art-more:hover,
+.art-more[data-state="open"] {
+  background: #1b1b1e;
+  color: #fff;
+}
+.art-more svg {
+  width: 18px;
+  height: 18px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .art-project:not(:hover, :focus-within) .art-more:not([data-state="open"]) {
+    opacity: 0;
+  }
+}
+.art-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding-top: 13px;
+  border-top: 1px solid #26262d;
+}
+.art-foot small {
+  flex: 1 1 180px;
+  color: #a5a5ae;
+  font-size: 12.64px;
+}
+.art-link {
+  color: #c3c4cc;
+  text-decoration: underline;
+  text-decoration-color: #ffffff38;
+  text-underline-offset: 3px;
+}
+.art-link:hover {
+  color: #fff;
+}
+
+/* ---------------------------------------------------------------- selección */
+.art-batch {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.art-batch button {
+  display: inline-flex;
+  min-height: 44px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 14px;
+  border-radius: 25px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.art-batch button:disabled {
+  opacity: 0.48;
+}
+.art-batch svg {
+  width: 18px;
+  height: 18px;
+}
+.art-batch .cancel {
+  padding-inline: 4px 8px;
+  color: #d1ff03;
+}
+.art-batch .all {
+  background: #1c1d23;
+  color: #ececf0;
+}
+.art-batch .move {
+  margin-left: auto;
+  background: #d1ff03;
+  color: #111409;
+}
+.art-batch .erase {
+  background: #36191e;
+  color: #ff9296;
+}
+.art-batch .erase:not(:disabled):hover {
+  background: #532028;
+}
+
+/* -------------------------------------------------------------------- teléfono */
+@media (max-width: 680px) {
+  .art-page {
+    --gpad: 10px;
+    scroll-padding-top: calc(66px + var(--sat));
+  }
+  .art-bar {
+    min-height: 65px;
+    gap: 5px;
+    padding-block: 10px;
+  }
+  .art-back {
+    width: 41px;
+    margin-left: -5px;
+    background: transparent;
+    color: #d1ff03;
+  }
+  .art-back svg {
+    width: 23px;
+    height: 23px;
+  }
+  .art-bar h1 {
+    font-size: clamp(19px, 5.7vw, 23px);
+  }
+  .art-page[data-page="library"] .art-bar h1 {
+    font-size: clamp(17px, 5.15vw, 22px);
+  }
+  .art-content {
+    gap: 10px;
+    padding-top: 2px;
+  }
+  .art-tools {
+    gap: 5px;
+  }
+  .art-tools .art-pill {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: 50%;
+  }
+  .art-tools .art-pill svg {
+    width: 20px;
+    height: 20px;
+  }
+  .art-tools .art-pill span {
+    display: none;
+  }
+  .art-search {
+    gap: 6px;
+  }
+  .art-query {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+  .art-query input {
+    min-height: 42px;
+    font-size: 16px;
+  }
+  .art-page[data-page="gallery"] .art-order {
+    width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+  .art-page[data-page="gallery"] .art-order svg {
+    position: static;
+  }
+  .art-page[data-page="gallery"] .art-order select {
+    position: absolute;
+    inset: 0;
+    padding: 0;
+    font-size: 16px;
+    opacity: 0.001;
+  }
+  .art-page[data-page="library"] .art-order {
+    width: 112px;
+  }
+  .art-page[data-page="library"] .art-order select {
+    padding-inline: 9px;
+    font-size: 16px;
+  }
+  .art-select {
+    padding-inline: 11px;
+    font-size: 13px;
+  }
+  .art-filter {
+    margin-bottom: 2px;
+  }
+  .art-chip {
+    padding-inline: 13px;
+    font-size: 13px;
+  }
+  .art-wall,
+  .art-wall > div {
+    gap: 6px;
+  }
+  .art-mark {
+    top: 4px;
+    width: 26px;
+    height: 26px;
+  }
+  .art-mark svg {
+    width: 14px;
+    height: 14px;
+  }
+  .art-sub h2 {
+    font-size: clamp(13px, 3.85vw, 16px);
+  }
+  .art-sub .art-lime {
+    gap: 5px;
+    padding-inline: 13px;
+    font-size: 13px;
+  }
+  .art-form {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+  }
+  .art-shelf {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px 7px;
+  }
+  .art-cover {
+    border-radius: 11px;
+  }
+  .art-project strong {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .art-project small {
+    font-size: 11px;
+  }
+  .art-round {
+    top: 4px;
+    width: 31px;
+    height: 31px;
+  }
+  .art-round svg {
+    width: 15px;
+    height: 15px;
+  }
+  .art-pin {
+    right: 4px;
+  }
+  .art-batch {
+    gap: 5px;
+  }
+  .art-batch button {
+    padding-inline: 11px;
+    font-size: 13px;
+  }
+  .art-batch svg {
+    display: none;
+  }
+}
+@media (max-width: 370px) {
+  .art-count {
+    display: none;
+  }
+}
+/* El dedo necesita 44 px de alto aunque la píldora mida 36. */
+@media (pointer: coarse) {
+  .art-chip::after {
+    position: absolute;
+    inset: -4px 0;
+    content: "";
+  }
+}
+
+/* Con todo elegido, «Eliminar (24)» cabe entero en los teléfonos más angostos. */
+@media (max-width: 359px) {
+  .art-batch {
+    gap: 4px;
+  }
+  .art-batch button {
+    padding: 0 8px;
+    font-size: 12.5px;
+  }
+}

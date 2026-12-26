@@ -15,13 +15,13 @@ import { useKeyboardViewport } from "@/hooks/useKeyboardViewport";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { useMediaQuery, XL_QUERY } from "@/hooks/useMediaQuery";
 import { onPrivateLock } from "@/hooks/usePrivateMode";
-import { getPanel, listImages, listInbox, listStudioCharges, submitStudioPlan, type PanelData } from "@/lib/api";
+import { getPanel, listInbox, listStudioCharges, submitStudioPlan, type PanelData } from "@/lib/api";
 import { useChatOrganization } from "@/lib/chatProjects";
 import { CommandPalette } from "./CommandPalette";
 import { ContextPanel } from "./ContextPanel";
 import { goBackTo, navigate } from "@/lib/routing";
 import { cn } from "@/lib/cn";
-import type { AuthUser, ChatImage } from "@/types/api";
+import type { AuthUser } from "@/types/api";
 import type { GalleryImage } from "@/components/gallery/types";
 import type { InitialAsset } from "@/lib/noa44StudioTypes";
 
@@ -81,7 +81,6 @@ const DAY_REFRESH_MS = 5 * 60_000;
 /** Datos de «Hoy en KOAI», mientras se está en el chat. */
 function useDay(active: boolean) {
   const [data, setData] = useState<PanelData | null>(null);
-  const [images, setImages] = useState<ChatImage[]>([]);
   const [error, setError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   /** `force` salta la caché del servidor; un objeto nuevo pide otra lectura. */
@@ -101,16 +100,16 @@ function useDay(active: boolean) {
     let turn = 0;
     const load = (force: boolean) => {
       const mine = ++turn;
-      void Promise.allSettled([getPanel(force), listImages({ limit: 6 })]).then(([panel, recent]) => {
-        if (mine !== turn) return;
-        // Una respuesta sin bandeja no es el resumen (servidor viejo o a medias): cuenta como falla.
-        const ok = panel.status === "fulfilled" && Boolean(panel.value?.bandeja);
-        setError(!ok);
-        if (ok) setData({ ...panel.value, partial_errors: panel.value.partial_errors ?? [] });
-        // Sin lista confirmada no queda a la vista la anterior: alguna pudo pasar a privada.
-        setImages(recent.status === "fulfilled" ? recent.value.items.slice(0, 6) : []);
-        setRefreshing(false);
-      });
+      void getPanel(force)
+        .catch(() => null)
+        .then((panel) => {
+          if (mine !== turn) return;
+          // Una respuesta sin bandeja no es el resumen (servidor viejo o a medias): cuenta como falla.
+          const ok = Boolean(panel?.bandeja);
+          setError(!ok);
+          if (panel && ok) setData({ ...panel, partial_errors: panel.partial_errors ?? [] });
+          setRefreshing(false);
+        });
     };
     load(request.force || stale.current);
     stale.current = false;
@@ -124,9 +123,8 @@ function useDay(active: boolean) {
     };
   }, [active, request]);
 
-  // Fuera del chat no se guardan imágenes: en la galería alguna puede volverse privada.
-  if (!active && (images.length > 0 || request.force || refreshing)) {
-    setImages([]);
+  // Al salir del chat se suelta el pedido en curso: la vuelta hace su propia lectura.
+  if (!active && (request.force || refreshing)) {
     setRequest({ force: false });
     setRefreshing(false);
   }
@@ -135,7 +133,7 @@ function useDay(active: boolean) {
     setRefreshing(true);
     setRequest({ force: true });
   };
-  return { data, images, error, refreshing, reload };
+  return { data, error, refreshing, reload };
 }
 
 const DAY_OPEN_KEY = "noa.panel.open";
@@ -351,9 +349,24 @@ export function AppShell({ user, onLogout }: AppShellProps) {
     setPendingAsset((asset) => (asset?.id === id ? null : asset));
   }, []);
 
+  // «Importar» de la Galería: los archivos esperan acá hasta que el lienzo los lee.
+  const [pendingFiles, setPendingFiles] = useState<readonly File[] | null>(null);
+  const importToStudio = useCallback((files: File[]) => {
+    setPendingFiles(files);
+    navigate({ kind: "creacion-imagenes" });
+  }, []);
+  const handleFilesHandled = useCallback((files: readonly File[]) => {
+    setPendingFiles((now) => (now === files ? null : now));
+  }, []);
+  if (pendingFiles && route.kind !== "creacion-imagenes") setPendingFiles(null);
+
   // La pieza solo espera mientras se está en el lienzo: si se sale antes de que la atienda,
   // no queda retenida (una privada sobreviviría al bloqueo).
   if (pendingAsset && route.kind !== "creacion-imagenes") setPendingAsset(null);
+
+  const artPage = route.kind === "galeria" || route.kind === "creacion-imagenes";
+  /** «Volver» regresa al chat que estaba abierto, no a uno vacío. */
+  const backToChat = () => goBackTo({ kind: "chat", conversationId: activeId ?? undefined });
 
   // S332 F1 — teclado de escritorio: ⌘K buscador · ⌘⇧O nuevo chat · `/` foco al input.
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -476,6 +489,9 @@ export function AppShell({ user, onLogout }: AppShellProps) {
         {/* justify-end: si con teclado y adjuntos no cabe todo, sobra por ARRIBA (encabezado)
             y la fila de «Enviar» sigue a la vista. Con espacio no cambia nada: main crece. */}
         <div className="flex-1 flex flex-col justify-end min-w-0 h-full">
+          {/* Las páginas de imágenes traen su propia cabecera con «Volver»: en el teléfono ocupan
+              toda la pantalla. La barra sigue montada: el selector de modelo depende de ella. */}
+          <div className={cn("contents", artPage && "max-md:hidden")}>
           <TopBar
             onMenu={() => setDrawerOpen(true)}
             onNewChat={handleNewChat}
@@ -487,6 +503,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
             dayOpen={dayOpen}
             onToggleDay={() => showDay(!dayOpen)}
           />
+          </div>
 
           {/* En móvil esta caja no existe (`contents`): el teclado reparte el alto como siempre. */}
           <div
@@ -514,7 +531,12 @@ export function AppShell({ user, onLogout }: AppShellProps) {
             )}
             {route.kind === "galeria" && (
               <Suspense fallback={<PageFallback />}>
-                <GalleryPage ownerKey={user.id} onOpenInStudio={openInStudio} />
+                <GalleryPage
+                  ownerKey={user.id}
+                  onBack={backToChat}
+                  onImport={importToStudio}
+                  onOpenInStudio={openInStudio}
+                />
               </Suspense>
             )}
             {route.kind === "creacion-imagenes" && (
@@ -523,10 +545,11 @@ export function AppShell({ user, onLogout }: AppShellProps) {
                   ownerKey={user.id}
                   initialAsset={pendingAsset}
                   onInitialAssetHandled={handleAssetHandled}
+                  initialFiles={pendingFiles}
+                  onInitialFilesHandled={handleFilesHandled}
                   onSubmitPlan={submitStudioPlan}
                   onLoadCharges={listStudioCharges}
-                  // «Volver» regresa al chat que estaba abierto, no a uno vacío
-                  onBack={() => goBackTo({ kind: "chat", conversationId: activeId ?? undefined })}
+                  onBack={backToChat}
                 />
               </Suspense>
             )}
@@ -585,7 +608,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
 
         {/* «Hoy en KOAI»: acoplado desde 1280 px, sólo en el chat */}
         {route.kind === "chat" && wide && dayDocked && (
-          <ContextPanel {...day} onRefresh={day.reload} onClose={() => showDay(false)} />
+          <ContextPanel {...day} onRefresh={day.reload} onPrompt={compose} onClose={() => showDay(false)} />
         )}
         <Sheet
           open={!wide && daySheet}
@@ -593,7 +616,7 @@ export function AppShell({ user, onLogout }: AppShellProps) {
           side={tablet ? "right" : "bottom"}
           className="bg-[var(--color-bg-overlay)]"
         >
-          <ContextPanel sheet {...day} onRefresh={day.reload} onClose={() => setDaySheet(false)} />
+          <ContextPanel sheet {...day} onRefresh={day.reload} onPrompt={compose} onClose={() => setDaySheet(false)} />
         </Sheet>
       </div>
     </>

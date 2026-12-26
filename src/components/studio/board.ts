@@ -6,7 +6,9 @@ import {
   MAX_REFS,
   activePage,
   boardSize,
+  engineLabel,
   galleryOrigin,
+  isEngineId,
   mentionedReferences,
   newId,
   pageAssets,
@@ -178,6 +180,53 @@ function besides(from: Box, size: { w: number; h: number }, taken: readonly Box[
 
 const rootOf = (a: StudioAsset) => a.root ?? a.id;
 export const versionOf = (a: StudioAsset): number => a.version ?? 1;
+
+const sizeName = (width: number, height: number) => {
+  const side = Math.max(width, height);
+  return side <= 1376 ? "1K" : side <= 2752 ? "2K" : "4K";
+};
+
+/**
+ * Segunda línea de la etiqueta de cada pieza: con qué se hizo y a qué tamaño quedó. El motor es el que
+ * contestó el servidor o, si no se reconoce, el del pedido; una versión hereda el de su original y dice qué se le hizo.
+ */
+export function creditsOf(p: StudioProject, assets: readonly StudioAsset[]): Map<string, { source: string; detail: string }> {
+  const messages = p.threads.flatMap((t) => t.messages);
+  const asked = new Map(messages.flatMap((m) => (m.plan?.requestId ? [[m.plan.requestId, m.plan.engine] as const] : [])));
+  const engines = new Map<string, string>();
+  for (const { result, replyTo } of messages) {
+    if (!result) continue;
+    const used = result.detail.split(" · ")[0];
+    const engine = isEngineId(used) ? used : asked.get(replyTo ?? "");
+    if (engine) engines.set(result.assetId, engineLabel(engine));
+  }
+  const byId = new Map(p.assets.map((a) => [a.id, a]));
+  return new Map(
+    assets.map((a) => {
+      // El original pudo borrarse del tablero: su respuesta sigue en la conversación.
+      const first = byId.get(rootOf(a)) ?? a;
+      const source =
+        engines.get(a.id) ??
+        engines.get(rootOf(a)) ??
+        (a.sketch ? "Dibujo a mano" : first.operation === "Generada" ? "Imagen generada" : galleryOrigin(a) ? "Imagen de galería" : "Archivo");
+      const made = versionOf(a) > 1 && a.operation ? `${a.operation} · ` : "";
+      return [a.id, { source, detail: made + sizeName(a.width, a.height) }];
+    }),
+  );
+}
+
+/** Trazo suave que pasa por el medio de cada par de puntos. Sirve para el SVG y para el lienzo. */
+export function strokePath(points: readonly { x: number; y: number }[]): string {
+  const [first, ...rest] = points;
+  if (!first) return "";
+  const n = (v: number) => v.toFixed(2);
+  let d = `M${n(first.x)} ${n(first.y)}`;
+  rest.forEach((p, i) => {
+    const next = rest[i + 1];
+    d += next ? ` Q${n(p.x)} ${n(p.y)} ${n((p.x + next.x) / 2)} ${n((p.y + next.y) / 2)}` : ` L${n(p.x)} ${n(p.y)}`;
+  });
+  return d;
+}
 
 /** Todas las versiones de una pieza, de la primera a la última. */
 export const familyOf = (assets: readonly StudioAsset[], a: StudioAsset): StudioAsset[] =>

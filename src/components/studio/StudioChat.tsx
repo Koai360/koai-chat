@@ -421,8 +421,16 @@ export function StudioChat(props: StudioChatProps) {
             </button>
             <span className="flex-1" />
             <StudioEnginePicker value={thread.engine} resolved={plan.engine} onChange={props.onEngine} />
-            <button type="button" id="nxGo" aria-label="Crear (se cobra)" disabled={!ready} onClick={props.onSend}>
-              {busy ? "Creando…" : "Crear (se cobra)"}
+            <button
+              type="button"
+              id="nxGo"
+              aria-label="Crear imagen (se cobra)"
+              title="Crear imagen (se cobra)"
+              aria-describedby="nxCharge"
+              aria-busy={busy}
+              disabled={!ready}
+              onClick={props.onSend}
+            >
               {busy ? <Clock /> : <ArrowUp />}
             </button>
           </div>
@@ -473,8 +481,9 @@ export function StudioChat(props: StudioChatProps) {
               onSelect: () => props.onOutput({ count: n }),
             }))}
           />
-          <small id="nxConnection" title="Motor que se usará">
-            {engineLabel(plan.engine)}
+          <small id="nxConnection" title={`Se cobra al crear, con ${engineLabel(plan.engine)}`}>
+            <b id="nxCharge">Se cobra al crear</b>
+            <span>{engineLabel(plan.engine)}</span>
           </small>
           <small id="nxThreadStatus">{saved}</small>
         </div>

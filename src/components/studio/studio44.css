@@ -39,9 +39,12 @@
   height: 17px;
   flex: none;
 }
+/* El trazo mide 42 × 21 px como en la referencia; lo demás del lienzo es aire para su luz. */
 .nx-head #studioLogo {
+  width: 73px;
+  height: 48px;
   flex: none;
-  margin: -13px -28px;
+  margin: -6px -8px;
   pointer-events: none;
 }
 .nx-head > b {
@@ -626,22 +629,22 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Círculo de 34 px en el prototipo; aquí dice que cobra, así que se estira a píldora. */
-#nxGo {
+/* Que cobra lo dicen su nombre accesible, su ayuda y «Se cobra al crear», debajo. */
+.nx-line #nxGo {
+  width: 34px;
+  min-width: 34px;
   height: 34px;
   flex: none;
   margin-left: 3px;
-  padding: 0 9px 0 13px;
-  border-radius: 17px;
+  padding: 0;
+  border-radius: 50%;
   background: #d1ff03;
   color: #0b0b0c;
-  font-weight: 700;
-  white-space: nowrap;
 }
-#nxGo:hover {
+.nx-line #nxGo:hover {
   background: #e0ff4d;
 }
-#nxGo svg {
+.nx-line #nxGo svg {
   width: 17px;
   height: 17px;
 }
@@ -682,15 +685,39 @@
   font-size: 11px;
   white-space: nowrap;
 }
+/* El aviso de cobro (86 px) nunca se recorta: ceden el nombre del motor y, después, «Guardado». */
 #nxConnection {
-  max-width: 48%;
-  overflow: hidden;
+  display: grid;
+  min-width: 88px;
+  flex-shrink: 1000;
+  grid-template-columns: minmax(0, 1fr);
   margin-left: auto;
+  line-height: 13px;
+  text-align: right;
+}
+#nxConnection b {
+  color: #dddde6;
+  font-weight: 500;
+}
+#nxConnection span {
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 #nxThreadStatus {
-  margin-left: auto;
+  overflow: hidden;
+  min-width: 0;
+  margin-left: 8px;
   color: #a4a4af;
+  text-overflow: ellipsis;
+}
+@media (min-width: 768px) and (max-width: 1300px) {
+  .nx-hint button {
+    gap: 3px;
+    padding: 0 6px;
+  }
+  #nxThreadStatus {
+    margin-left: 4px;
+  }
 }
 
 /* ----------------------------------------------------------------------- menús */
@@ -796,9 +823,7 @@
   }
   /* El teléfono del prototipo no trae el logotipo animado: aquí va reducido, junto a «Volver». */
   .nx-head #studioLogo {
-    width: 86px;
-    height: 57px;
-    margin: -5px -20px;
+    margin: -4px -14px;
   }
   .nx-head .nx-project {
     max-width: none;
@@ -870,9 +895,10 @@
     min-width: 35px;
     height: 37px;
   }
-  #nxGo {
+  .nx-line #nxGo {
+    width: 37px;
+    min-width: 37px;
     height: 37px;
-    border-radius: 19px;
   }
   .nx-hint {
     margin-top: 5px;
@@ -910,11 +936,15 @@
     --around: 178px;
   }
 }
-html[data-keyboard="open"] :is(#nxThreads44, #nxPlan44, .nx-hint) {
+html[data-keyboard="open"] :is(#nxThreads44, #nxPlan44, .nx-hint > :not(#nxConnection), #nxConnection span) {
   display: none;
 }
+/* Escribiendo con el teclado abierto también se ve que cobra. */
+html[data-keyboard="open"] .nx-hint {
+  margin-top: 3px;
+}
 html[data-keyboard="open"] #nxPrompt {
-  --around: 158px;
+  --around: 174px;
 }
 @media (prefers-reduced-motion: reduce) {
   #nxComposer:focus-within::before {

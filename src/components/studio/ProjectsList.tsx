@@ -1,24 +1,38 @@
 import { useLayoutEffect, useRef, useState, type SyntheticEvent } from "react";
-import { ArrowLeft, BarChart3, FileUp, Image as ImageIcon, Images, Plus, Search, Star, Trash2 } from "lucide-react";
+import { ArrowLeft, Folder, Image as ImageIcon, MoreHorizontal, Plus, Search, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/Button";
-import { IconButton } from "@/components/ui/IconButton";
+import { Dropdown, DropdownItem } from "@/components/ui/Dropdown";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { cn } from "@/lib/cn";
 import { coverOf, filterProjects, type StudioProject } from "@/lib/noa44StudioTypes";
-import { FIELD, LABEL } from "./fieldStyles";
 import { StudioDialog } from "./StudioDialog";
+import "@/components/gallery/artPage.css";
 
-/** Búsqueda y posición de la visita: se recuperan al volver (solo en memoria de la sesión). */
-const views = new Map<string, { query: string; scroll: number }>();
+type Order = "recent" | "pinned" | "name";
+
+interface ShelfView {
+  query: string;
+  order: Order;
+  scroll: number;
+}
+
+/** Búsqueda, orden y posición de la visita: se recuperan al volver (solo en memoria de la sesión). */
+const views = new Map<string, ShelfView>();
 
 function viewFor(key: string) {
   let view = views.get(key);
-  if (!view) views.set(key, (view = { query: "", scroll: 0 }));
+  if (!view) views.set(key, (view = { query: "", order: "recent", scroll: 0 }));
   return view;
 }
 
-const keepView = (key: string, patch: Partial<{ query: string; scroll: number }>) => Object.assign(viewFor(key), patch);
+const keepView = (key: string, patch: Partial<ShelfView>) => Object.assign(viewFor(key), patch);
+
+/** La búsqueda ya viene con los fijados arriba y lo último primero. */
+function arrange(projects: StudioProject[], order: Order): StudioProject[] {
+  if (order === "pinned") return projects.filter((p) => p.pinned);
+  if (order === "name") return [...projects].sort((a, b) => a.name.localeCompare(b.name, "es"));
+  return projects;
+}
 
 export function ProjectsList({
   viewKey,
@@ -49,6 +63,7 @@ export function ProjectsList({
 }) {
   const lastView = viewFor(viewKey);
   const [query, setQuery] = useState(lastView.query);
+  const [order, setOrder] = useState(lastView.order);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [client, setClient] = useState("");
@@ -58,7 +73,7 @@ export function ProjectsList({
   const deleting = projects.find((p) => p.id === deletingId);
   const fileInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const visible = filterProjects(projects, query);
+  const visible = arrange(filterProjects(projects, query), order);
 
   useLayoutEffect(() => {
     if (ready && scroller.current) scroller.current.scrollTop = lastView.scroll;
@@ -89,21 +104,64 @@ export function ProjectsList({
     <div
       ref={scroller}
       onScroll={(e) => keepView(viewKey, { scroll: e.currentTarget.scrollTop })}
-      className="h-full overflow-y-auto overscroll-contain"
+      className="art-page"
+      data-page="library"
     >
-      <div className="mx-auto w-full max-w-[1180px] px-3 sm:px-6 py-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
-        <div className="flex items-center gap-2">
-          <IconButton label="Volver" icon={<ArrowLeft className="size-5" />} onClick={onBack} />
-          <h1 className="flex-1 min-w-0 truncate font-[family-name:var(--font-display)] text-xl font-semibold">
-            Creación de imágenes
-          </h1>
-          <IconButton label="Consumo" icon={<BarChart3 className="size-5" />} onClick={onOpenConsumption} />
-          <IconButton label="Ir a Galería" icon={<Images className="size-5" />} onClick={onOpenGallery} />
+      <header className="art-header">
+        <div className="art-bar">
+          <button type="button" className="art-back" aria-label="Volver" title="Volver" onClick={onBack}>
+            <ArrowLeft aria-hidden />
+          </button>
+          <h1 className="display">Creación de imágenes</h1>
+          <div className="art-tools">
+            <button type="button" className="art-pill" aria-label="Galería" title="Ir a Galería" onClick={onOpenGallery}>
+              <ImageIcon aria-hidden />
+              <span>Galería</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="art-content">
+        <div className="art-sub">
+          <h2>Proyectos recientes</h2>
+          <button
+            type="button"
+            className="art-pill art-lime"
+            aria-expanded={creating}
+            data-new-project
+            onClick={() => setCreating((v) => !v)}
+            disabled={!ready}
+          >
+            <Plus aria-hidden />
+            Nuevo proyecto
+          </button>
         </div>
 
-        <div className="mt-3 flex flex-col sm:flex-row gap-2">
-          <label className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-white/40" />
+        {creating && (
+          <form onSubmit={submit} onKeyDown={(e) => e.key === "Escape" && setCreating(false)} className="art-form">
+            <label>
+              Nombre
+              <input autoFocus required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <label>
+              Cliente
+              <input maxLength={100} value={client} onChange={(e) => setClient(e.target.value)} />
+            </label>
+            <div>
+              <button type="button" className="art-pill" onClick={() => setCreating(false)}>
+                Cancelar
+              </button>
+              <button type="submit" className="art-pill art-lime">
+                Abrir lienzo
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="art-search">
+          <label className="art-query">
+            <Search aria-hidden />
             <input
               type="search"
               value={query}
@@ -111,34 +169,103 @@ export function ProjectsList({
                 setQuery(e.target.value);
                 keepView(viewKey, { query: e.target.value });
               }}
-              placeholder="Buscar proyecto, hilo o mensaje"
+              placeholder="Buscar proyecto o mensaje"
               aria-label="Buscar proyectos"
-              className={cn(FIELD, "pl-9")}
             />
           </label>
-          <div className="grid grid-cols-2 gap-2 sm:flex">
-            <Button
-              variant="primary"
-              size="md"
-              type="button"
-              aria-expanded={creating}
-              data-new-project
-              leadingIcon={<Plus className="size-4" />}
-              onClick={() => setCreating((v) => !v)}
-              disabled={!ready}
+          <div className="art-order">
+            <select
+              value={order}
+              onChange={(e) => {
+                const next = e.target.value as Order;
+                setOrder(next);
+                keepView(viewKey, { order: next });
+              }}
+              aria-label="Orden"
             >
-              Nuevo proyecto
-            </Button>
-            <Button
-              type="button"
-              leadingIcon={<FileUp className="size-4" />}
-              loading={importing}
-              disabled={!ready}
-              onClick={() => fileInput.current?.click()}
-            >
-              Importar copia
-            </Button>
+              <option value="recent">Recientes</option>
+              <option value="pinned">Fijados</option>
+              <option value="name">Nombre</option>
+            </select>
           </div>
+        </div>
+
+        {!ready ? (
+          <div className="art-shelf">
+            {Array.from({ length: 5 }, (_, i) => (
+              <Skeleton key={i} className="aspect-square w-full rounded-[16px]" />
+            ))}
+          </div>
+        ) : visible.length === 0 ? (
+          <p className="py-10 text-center text-[14px] text-[#a5a5ae]">
+            {query
+              ? "No hay proyectos con esa búsqueda."
+              : projects.length
+                ? "Todavía no fijaste ningún proyecto: toca la estrella de una tarjeta."
+                : "Tu primer proyecto aparecerá aquí. Crea uno para empezar."}
+          </p>
+        ) : (
+          <ul className="art-shelf">
+            {visible.map((p) => {
+              const cover = coverOf(p);
+              return (
+                <li key={p.id} className="art-project">
+                  <button type="button" data-project-tile={p.id} onClick={() => onOpen(p.id)} title={p.name}>
+                    <span className="art-cover">
+                      {cover ? <img src={cover.src} alt="" loading="lazy" decoding="async" /> : <ImageIcon className="size-7" aria-hidden />}
+                    </span>
+                    <strong>{p.name}</strong>
+                    {(p.client || p.zone === "private") && (
+                      <small>{p.zone === "private" ? "Privado · se descarta al salir" : p.client}</small>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="art-round art-pin"
+                    onClick={() => onTogglePin(p.id)}
+                    aria-pressed={p.pinned}
+                    aria-label={`${p.pinned ? "Desfijar" : "Fijar arriba"} · ${p.name}`}
+                    title={p.pinned ? "Desfijar" : "Fijar arriba"}
+                  >
+                    <Star aria-hidden />
+                  </button>
+                  <Dropdown
+                    trigger={
+                      <button type="button" className="art-more" aria-label={`Opciones · ${p.name}`} title="Opciones">
+                        <MoreHorizontal aria-hidden />
+                      </button>
+                    }
+                  >
+                    <DropdownItem icon={<Star className="size-4" />} onClick={() => onTogglePin(p.id)}>
+                      {p.pinned ? "Desfijar" : "Fijar arriba"}
+                    </DropdownItem>
+                    <DropdownItem icon={<Trash2 className="size-4" />} variant="danger" onClick={() => setDeletingId(p.id)}>
+                      Borrar proyecto
+                    </DropdownItem>
+                  </Dropdown>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        <footer className="art-foot">
+          <small>
+            Guardado local en este navegador.{" "}
+            <button type="button" className="art-link" aria-label="Consumo" onClick={onOpenConsumption}>
+              Ver consumo
+            </button>
+          </small>
+          <button
+            type="button"
+            className="art-pill art-soft"
+            title="Abrir una copia guardada en JSON"
+            disabled={!ready || importing}
+            onClick={() => fileInput.current?.click()}
+          >
+            <Folder aria-hidden />
+            {importing ? "Abriendo…" : "Abrir copia"}
+          </button>
           <input
             ref={fileInput}
             type="file"
@@ -149,83 +276,7 @@ export function ProjectsList({
               e.target.value = "";
             }}
           />
-        </div>
-
-        {creating && (
-          <form
-            onSubmit={submit}
-            onKeyDown={(e) => e.key === "Escape" && setCreating(false)}
-            className="mt-3 grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end rounded-[16px] border border-[var(--color-border-hi)] bg-[var(--color-bg-elevated)] p-4"
-          >
-            <label className={LABEL}>
-              Nombre
-              <input autoFocus required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} className={FIELD} />
-            </label>
-            <label className={LABEL}>
-              Cliente
-              <input maxLength={100} value={client} onChange={(e) => setClient(e.target.value)} className={FIELD} />
-            </label>
-            <Button type="submit" variant="primary">
-              Abrir lienzo
-            </Button>
-          </form>
-        )}
-
-        {!ready ? (
-          <div className="mt-4 grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2 sm:gap-4">
-            {Array.from({ length: 6 }, (_, i) => (
-              <Skeleton key={i} className="aspect-square w-full rounded-[12px]" />
-            ))}
-          </div>
-        ) : visible.length === 0 ? (
-          <p className="mt-10 text-center text-sm text-white/55">
-            {query
-              ? "No hay proyectos con esa búsqueda."
-              : "Tu primer proyecto aparecerá aquí. Crea uno para empezar."}
-          </p>
-        ) : (
-          <ul className="mt-4 grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2 sm:gap-4">
-            {visible.map((p) => {
-              const cover = coverOf(p);
-              return (
-                <li key={p.id} className="group/card relative min-w-0">
-                  <button type="button" data-project-tile={p.id} onClick={() => onOpen(p.id)} title={p.name} className="group block w-full text-left">
-                    <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px] border border-[var(--color-border-hi)] bg-[#060607] transition-colors group-hover:border-[var(--color-border-strong)] group-focus-visible:border-[var(--color-noa)]">
-                      {cover ? (
-                        <img src={cover.src} alt="" loading="lazy" decoding="async" className="size-full object-contain" />
-                      ) : (
-                        <ImageIcon className="size-6 text-white/30" />
-                      )}
-                    </span>
-                    <span className="mt-1.5 block truncate text-[13px] text-white/90">{p.name}</span>
-                    {(p.client || p.zone === "private") && (
-                      <span className="block truncate text-[11px] text-white/50">
-                        {p.zone === "private" ? "Privado · se descarta al salir" : p.client}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onTogglePin(p.id)}
-                    aria-pressed={p.pinned}
-                    aria-label={`${p.pinned ? "Desfijar" : "Fijar arriba"} · ${p.name}`}
-                    className="absolute right-1 top-1 flex size-8 items-center justify-center rounded-full bg-black/55 backdrop-blur max-md:size-10"
-                  >
-                    <Star className={cn("size-4", p.pinned ? "fill-[var(--color-noa)] text-[var(--color-noa)]" : "text-white/70")} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeletingId(p.id)}
-                    aria-label={`Borrar proyecto · ${p.name}`}
-                    className="absolute left-1 top-1 flex size-8 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur transition-opacity hover:text-[var(--color-danger)] focus-visible:opacity-100 group-hover/card:opacity-100 max-md:size-10 pointer-fine:opacity-0"
-                  >
-                    <Trash2 className="size-4" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+        </footer>
       </div>
       {deleting && <DeleteDialog key={deleting.id} project={deleting} onDelete={onDelete} onClose={() => setDeletingId(null)} />}
     </div>

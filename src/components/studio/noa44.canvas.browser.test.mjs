@@ -62,6 +62,16 @@ after(async () => {
   if (outDir) await rm(outDir, { recursive: true, force: true });
 });
 
+const PANEL = {
+  user: "u", view: { operations: true, finance: true }, updated_at: "", business_date: "2026-12-25", partial_errors: [],
+  operations: { ventana_dias: 3, vencidos: [], proximos: [], bloqueados: [], en_hold: [], activos: 12 },
+  finance: { mora_dias: 30, mora_count: 0, mora_total: 0, merchants_sin_categorizar: 0 },
+  bandeja: {
+    count: 6, quote: 0, pedido: 0, nuevo: 0,
+    top: ["uno", "dos", "tres", "cuatro"].map((n) => ({ id: n, contact_name: n, question: `Consulta ${n}`, waiting: "hace 1 h" })),
+  },
+};
+
 async function start(names, device = { viewport: { width: 1280, height: 800 } }) {
   const ctx = await browser.newContext({ ...device, serviceWorkers: "block", acceptDownloads: true });
   ctx.setDefaultTimeout(8000);
@@ -88,6 +98,7 @@ async function start(names, device = { viewport: { width: 1280, height: 800 } })
     if (one && req.method() === "DELETE") api.images = api.images.filter((i) => i.id !== one[1]);
     if (url.pathname === "/api/chat/images" && req.method() === "GET")
       return json({ items: url.searchParams.get("hidden") === "true" ? [] : api.images, next_cursor: null });
+    if (url.pathname === "/api/noa/panel") return json(PANEL);
     return json({ items: [], conversations: [] });
   });
   await ctx.addInitScript((user) => {
@@ -342,12 +353,15 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     await piece(canvas(B, "Viejo"), "uno").waitFor();
 
     await page.bringToFront();
-    const trash = page.getByRole("button", { name: "Borrar proyecto · Viejo" });
-    await trash.click();
+    const trash = async () => {
+      await page.getByRole("button", { name: "Opciones · Viejo" }).click();
+      await page.getByRole("menuitem", { name: "Borrar proyecto" }).click();
+    };
+    await trash();
     const modal = page.getByRole("dialog", { name: "Borrar proyecto" });
     await modal.getByRole("button", { name: "Cancelar" }).click();
     await page.getByTitle("Viejo").waitFor();
-    await trash.click();
+    await trash();
     await modal.getByRole("button", { name: "Borrar para siempre" }).click();
     await page.getByTitle("Viejo").waitFor({ state: "detached" });
 
@@ -415,7 +429,7 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     assert.ok((await middle(piece(work, "uno"))).y - (await middle(piece(work, "dos"))).y > 12);
     await shot(page, "movil-lienzo-una-pieza");
 
-    const tap = bar(work, "Selección táctil");
+    const tap = bar(work, "Selección");
     await tap.getByRole("button", { name: "Varias" }).tap();
     await page.waitForTimeout(350);
     await piece(work, "dos").tap();
@@ -436,6 +450,137 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     for (const [i, [n1, a]] of boxes.entries())
       for (const [n2, b] of boxes.slice(i + 1))
         assert.ok(a.x + a.width <= b.x + 1 || b.x + b.width <= a.x + 1 || a.y + a.height <= b.y + 1 || b.y + b.height <= a.y + 1, `${n1} tapa ${n2}`);
+    await ctx.close();
+  });
+
+  test("lápiz: el trazo queda como pieza transparente y se deshace", async () => {
+    const { ctx, page, api } = await start([]);
+    const work = await project(page, "Bocetos", ["uno"]);
+    await piece(work, "uno").click();
+    const tools = bar(work, "Herramientas");
+    await tools.getByRole("button", { name: /^Lápiz/ }).click();
+    const one = await middle(piece(work, "uno"));
+    const refs = work.getByRole("list", { name: "Referencias" });
+    const before = await refs.innerText();
+    // Empieza encima de una pieza: dibuja, no la mueve.
+    await drag(page, one, 160, 90);
+    const made = piece(work, "Boceto");
+    await made.waitFor();
+    near((await middle(piece(work, "uno"))).x, one.x);
+    await saved(page, "Bocetos", (p) => p.assets.length === 2 && at(p, "Boceto").src);
+    // Dibujar no cambia lo que se paga, y el trazo deja ver la foto de abajo.
+    assert.equal(await refs.innerText(), before);
+    assert.match(before, /@Imagen 1/);
+    assert.equal(await made.locator("img").evaluate((e) => getComputedStyle(e).backgroundImage), "none");
+    assert.match(await piece(work, "uno").locator("img").evaluate((e) => getComputedStyle(e).backgroundImage), /conic/);
+    // Tras el trazo vuelve a Seleccionar.
+    assert.equal(await tools.getByRole("button", { name: /^Seleccionar/ }).getAttribute("aria-pressed"), "true");
+    await page.keyboard.press("Control+z");
+    await made.waitFor({ state: "detached" });
+    // Escape a mitad del trazo lo cancela.
+    await page.keyboard.press("b");
+    await page.mouse.move(one.x, one.y);
+    await page.mouse.down();
+    await page.mouse.move(one.x + 60, one.y + 40, { steps: 4 });
+    await page.keyboard.press("Escape");
+    await page.mouse.move(one.x + 90, one.y + 60, { steps: 2 });
+    await page.mouse.up();
+    assert.equal(await work.locator("[data-asset]").count(), 1);
+    // Un clic sin arrastrar no deja nada; Escape sale del lápiz.
+    await page.mouse.click(one.x, one.y);
+    await page.keyboard.press("b");
+    await page.keyboard.press("Escape");
+    assert.equal(await tools.getByRole("button", { name: /^Lápiz/ }).getAttribute("aria-pressed"), "false");
+    assert.equal(await work.locator("[data-asset]").count(), 1);
+    assert.deepEqual(api.writes, []);
+    // El encuadre no salta al soltar, aunque sea lo primero del tablero.
+    await work.getByRole("button", { name: "Volver" }).click();
+    const blank = await project(page, "Vacío");
+    const zoom = () => bar(blank, "Zoom").innerText();
+    const k = await zoom();
+    await page.keyboard.press("b");
+    await drag(page, { x: 700, y: 330 }, 60, 40);
+    await piece(blank, "Boceto").waitFor();
+    await page.waitForTimeout(150);
+    assert.equal(await zoom(), k);
+    near((await middle(piece(blank, "Boceto"))).x, 730, 4);
+    await ctx.close();
+  });
+
+  for (const [width, height, touch] of [[390, 844, true], [667, 760, true], [740, 1000, true], [1024, 768, true], [1100, 800, false], [1280, 800, false]])
+    test(`las barras del lienzo no se tapan a ${width} px${touch ? " (táctil)" : ""}`, async () => {
+      const { ctx, page } = await start([], { viewport: { width, height }, hasTouch: touch, isMobile: touch });
+      const work = await project(page, "Barras", ["uno"]);
+      for (const mode of ["Lápiz", "Marcar"]) {
+        await work.getByRole("button", { name: new RegExp(`^${mode}`) }).first().click();
+        await work.getByRole("status").filter({ hasText: /trazo|zonas/ }).waitFor();
+        const boxes = [["aviso", await work.getByRole("status").filter({ hasText: /trazo|zonas/ }).boundingBox()]];
+        for (const el of await work.getByRole("toolbar").all()) boxes.push([await el.getAttribute("aria-label"), await el.boundingBox()]);
+        for (const [i, [n1, a]] of boxes.entries())
+          for (const [n2, b] of boxes.slice(i + 1))
+            assert.ok(a.x + a.width <= b.x + 1 || b.x + b.width <= a.x + 1 || a.y + a.height <= b.y + 1 || b.y + b.height <= a.y + 1, `${mode}: ${n1} tapa ${n2}`);
+        await work.getByRole("button", { name: mode === "Lápiz" ? /^Lápiz/ : /^(Listo|Marcar)$/ }).first().click();
+      }
+      await ctx.close();
+    });
+
+  test("galería: filtros, orden, columnas e importar a un lienzo nuevo", async () => {
+    const { ctx, page, api } = await start(["vela", "bolso", "taza"], { viewport: { width: 1440, height: 900 } });
+    await page.evaluate(() => (location.hash = "#/galeria"));
+    const tiles = page.locator(".art-tile");
+    await tiles.nth(2).waitFor();
+    await page.getByText("3 imágenes", { exact: true }).waitFor();
+    const names = () => tiles.evaluateAll((all) => all.map((t) => [t.getBoundingClientRect(), t.querySelector("[aria-label]")?.getAttribute("aria-label") ?? t.getAttribute("aria-label")]).sort((a, b) => a[0].x - b[0].x).map((x) => x[1]));
+    const before = await names();
+    await page.getByRole("combobox", { name: /Orden/ }).selectOption({ label: "Nombre" });
+    const sorted = await names();
+    assert.notDeepEqual(sorted, before);
+    assert.match(sorted[0], /bolso/);
+    // Seis columnas en escritorio ancho.
+    const { width } = await tiles.first().boundingBox();
+    assert.ok(width > 150 && width < 190, `ancho ${width}`);
+    // Sin lienzos con esas imágenes, «Chat» las trae todas y «Diseños» ninguna.
+    await page.getByRole("button", { name: "Diseños", exact: true }).click();
+    await tiles.first().waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await tiles.nth(2).waitFor();
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "Importar", exact: true }).click()]);
+    await chooser.setFiles([file("llavero")]);
+    const work = page.getByRole("dialog", { name: /^Lienzo de / });
+    await piece(work, "llavero").waitFor();
+    assert.deepEqual(api.writes, []);
+    await ctx.close();
+  });
+
+  test("galería a 320 px: con todo elegido, «Eliminar» se ve entero", async () => {
+    const { ctx, page } = await start(Array.from({ length: 24 }, (_, i) => `n${i}`), { viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
+    await page.evaluate(() => (location.hash = "#/galeria"));
+    await page.getByRole("button", { name: "Seleccionar" }).tap();
+    await page.getByRole("button", { name: "Todas", exact: true }).tap();
+    const erase = await page.getByRole("button", { name: /Eliminar/ }).boundingBox();
+    assert.ok(erase.x >= 0 && erase.x + erase.width <= 320.5, `termina en ${erase.x + erase.width}`);
+    await ctx.close();
+  });
+
+  test("barra lateral: seis entradas, Historial en «Más opciones», y «Hoy en KOAI» escribe en el chat", async () => {
+    const { ctx, page } = await start([], { viewport: { width: 1440, height: 900 } });
+    await page.evaluate(() => (location.hash = "#/"));
+    await page.getByRole("button", { name: "Nuevo chat" }).first().waitFor();
+    assert.equal(await page.getByRole("button", { name: "Historial", exact: true }).count(), 0);
+    await page.getByRole("button", { name: "Más opciones" }).click();
+    await page.getByRole("menuitem", { name: "Historial" }).click();
+    await page.waitForFunction(() => location.hash === "#/historial");
+    await page.getByRole("button", { name: "Más opciones" }).click();
+    await page.getByRole("menuitem", { name: "Hoy en KOAI" }).click();
+    const panel = page.getByRole("complementary", { name: "Hoy en KOAI" });
+    await panel.waitFor();
+    assert.equal(await panel.getByRole("button", { name: /Actualizar|Refrescar/ }).count(), 0);
+    await panel.getByText("Próximas acciones").waitFor();
+    assert.equal(await panel.getByRole("button", { name: /^Consulta / }).count(), 3);
+    await panel.getByRole("button", { name: /pedidos/i }).first().click();
+    await page.waitForFunction(() => [...document.querySelectorAll("textarea")].some((t) => t.value === "¿Qué pedidos tenemos hoy en producción?"));
+    await panel.getByRole("button", { name: "Cerrar panel" }).click();
+    await panel.waitFor({ state: "detached" });
     await ctx.close();
   });
 
@@ -477,7 +622,8 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
       await list(page);
       await page.waitForTimeout(300);
       await shot(page, `${label}-proyectos`);
-      await page.getByRole("button", { name: "Borrar proyecto · Promo taza" }).click();
+      await page.getByRole("button", { name: "Opciones · Promo taza" }).click();
+      await page.getByRole("menuitem", { name: "Borrar proyecto" }).click();
       await page.waitForTimeout(250);
       await shot(page, `${label}-borrar-proyecto`);
       await ctx.close();

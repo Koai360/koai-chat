@@ -6,6 +6,7 @@
  */
 import {
   OUTPUT_FORMATS,
+  REMOVED_REF,
   buildPlan,
   renumberMentions,
   type AgentEngine,
@@ -90,6 +91,8 @@ export function agentLooks(
   const byId = new Map(project.assets.map((a) => [a.id, a]));
   const chosen = thread.selection.filter((id) => byId.has(id));
   const pool = chosen.length ? chosen : visible.filter((a) => !a.note && !a.sketch).map((a) => a.id);
+  if (text.includes(REMOVED_REF))
+    return { refs: [], pool, problem: `Tu texto habla de una imagen que ya no está. Revísalo, borra «${REMOVED_REF}» y vuelve a preguntar. No se envió nada.` };
   const named = mentions(text).sort((a, b) => a - b);
   const missing = named.find((n) => !pool[n - 1]);
   if (missing !== undefined) return { refs: [], pool, problem: `Falta la referencia @Imagen ${missing}. Escribe @ para elegirla.` };
@@ -117,7 +120,8 @@ function agentHistory(project: StudioProject, thread: StudioThread, refs: readon
       // Ni los errores ni la pregunta que terminó en uno.
       if (m.tone || (m.agent && m.from === "user" && thread.messages[i + 1]?.tone)) return [];
       const seen: TaggedRef[] = m.refs ?? m.plan?.refs ?? [];
-      if (m.plan?.scrubbed || seen.some((r) => !names.has(r.id))) return [];
+      const about = [...new Set([...seen.map((r) => r.id), ...(m.heard ?? [])])];
+      if (m.plan?.scrubbed || about.some((id) => !names.has(id))) return [];
       const offer = m.proposal;
       const state = offer?.state === "approved" ? "aprobada" : offer?.state === "discarded" ? "descartada" : "sin decidir";
       const text = [m.text, offer && `[Propuesta ${state}: ${offer.prompt}]`, m.note && `[${m.note}]`].filter(Boolean).join("\n");
@@ -125,7 +129,7 @@ function agentHistory(project: StudioProject, thread: StudioThread, refs: readon
         const id = seen.find((r) => tagNumber(r.tag) === Number(n))?.id;
         return (id && (now.get(id) ?? `«${names.get(id)}»`)) || "otra imagen";
       });
-      return [{ role: m.from === "user" ? ("user" as const) : ("assistant" as const), text: retagged.slice(0, MAX_TURN), about: seen.map((r) => r.id) }];
+      return [{ role: m.from === "user" ? ("user" as const) : ("assistant" as const), text: retagged.slice(0, MAX_TURN), about }];
     })
     .slice(-MAX_TURNS);
 }
@@ -136,13 +140,16 @@ function agentHistory(project: StudioProject, thread: StudioThread, refs: readon
  */
 function canvasSummary(thread: StudioThread, page: string, visible: readonly StudioAsset[], refs: readonly AgentLook[]): string {
   const tags = new Map(refs.map((r) => [r.id, r.tag]));
-  const { keep, copy } = thread.direction;
+  const { copy } = thread.direction;
+  // Lo escrito sobre una imagen retirada no sale hasta que la persona lo revise.
+  const clean = (text: string) => (text.includes(REMOVED_REF) ? "" : text.trim());
+  const keep = clean(thread.direction.keep);
   return [
     `Página «${page}» · ${visible.length} ${visible.length === 1 ? "pieza visible" : "piezas visibles"}`,
     ...thread.points.filter((p) => tags.has(p.assetId)).map(
-      (p) => `Punto ${p.n} en ${tags.get(p.assetId)} (${Math.round(p.x * 100)}%, ${Math.round(p.y * 100)}%)${p.note && `: ${p.note}`}`,
+      (p) => `Punto ${p.n} en ${tags.get(p.assetId)} (${Math.round(p.x * 100)}%, ${Math.round(p.y * 100)}%)${clean(p.note) && `: ${clean(p.note)}`}`,
     ),
-    keep.trim() && `Conservar: ${keep.trim()}`,
+    keep && `Conservar: ${keep}`,
     copy.trim() && `Texto exacto: ${copy.trim()}`,
     ...visible.map((a) =>
       a.note ? `- Nota: ${a.note.text}` : `- ${tags.has(a.id) ? `${tags.get(a.id)} · «${a.name}»` : "Imagen sin enviar"} · ${a.width} × ${a.height}`,

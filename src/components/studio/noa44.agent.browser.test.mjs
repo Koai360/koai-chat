@@ -214,6 +214,35 @@ describe("Modo Agente", { concurrency: 3 }, () => {
     await ctx.close();
   });
 
+  test("una orden que se ejecutó sin dar imagen pudo cobrarse: la propuesta no se vuelve a ofrecer", async () => {
+    const { ctx, page, work, api } = await open();
+    api.answer = propose();
+    await ctx.route("**/api/noa44/orders/*/render", (route) =>
+      route.fulfill({ status: 502, headers: { "access-control-allow-origin": "*" }, json: { detail: { message: "El motor no entregó la imagen.", status: "failed" } } }));
+    await question(work, "Haz @Imagen 2 de noche");
+    await create(work).click();
+    await work.locator('[data-tone="error"]').getByText("revisa Consumo por si hubo cargo").waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await create(work).count(), 0);
+    assert.equal(await work.getByText("La propuesta sigue disponible").count(), 0);
+    await ctx.close();
+  });
+
+  test("recortar: si se salió del lienzo antes de la respuesta, dice cómo seguir", async () => {
+    const { ctx, page, work, api } = await open();
+    api.answer = answer({ action: "canvas_action", reply: "Vamos a recortarla.", canvas_command: "crop" });
+    let release;
+    api.wait = new Promise((done) => (release = done));
+    await question(work, "Recorta @Imagen 2");
+    await work.getByText("Mirando tu lienzo…").waitFor();
+    await work.getByRole("button", { name: "Volver" }).click();
+    await page.getByTitle("Campaña").click();
+    await work.waitFor();
+    release();
+    await work.getByText("selecciónala y toca «Recortar»").waitFor();
+    await ctx.close();
+  });
+
   test("propuesta con máscara: pide marcar la zona, la confirma y recién ahí cobra", async () => {
     const { ctx, page, work, api } = await open(DESK, { pieces: 1 });
     api.answer = propose({ prompt: "Cambia el sol de @Imagen 1 a lima", ref_tags: ["@Imagen 1"], needs_mask: true });

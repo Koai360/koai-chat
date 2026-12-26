@@ -210,6 +210,12 @@ export function StudioWorkspace({
   /** Hilo que espera una respuesta de NOA. La llave es síncrona: un doble toque no pregunta dos veces. */
   const [asking, setAsking] = useState<string | null>(null);
   const consulting = useRef(false);
+  /** Falso al salir del lienzo: una respuesta que llega después no puede abrir nada en él. */
+  const open = useRef(false);
+  useEffect(() => {
+    open.current = true;
+    return () => void (open.current = false);
+  }, []);
   const [recovering, setRecovering] = useState<string | null>(null);
   /** Cómo terminó lo último que se pidió aquí: lo cuenta el logotipo. */
   const [outcome, setOutcome] = useState<NoaLogoState>("idle");
@@ -630,6 +636,7 @@ export function StudioWorkspace({
       }
       return { note: `«${target.name}» girada 90° en una versión nueva. Puedes deshacerlo.` };
     }
+    if (!open.current) return { note: `Para encuadrar «${target.name}», selecciónala y toca «Recortar».` };
     // El encuadre lo decide la persona. Si ya abrió otra cosa, no se le tapa.
     setPanel((now) => now ?? { piece: target.id, task: "crop" });
     return { note: `Ajusta el encuadre de «${target.name}» y guárdalo: queda como versión nueva.` };
@@ -656,6 +663,7 @@ export function StudioWorkspace({
     const { inputs, context } = outgoing(look.refs.map((r) => r.id), look.refs.map((r) => r.tag));
     const say = (message: Omit<StudioMessage, "id" | "at" | "agent">, change: (t: StudioThread) => StudioThread = (t) => t) =>
       editThread((t) => ({ ...change(t), messages: [...t.messages, { ...message, agent: true, id: newId("msg"), at: Date.now() }] }), true, threadId);
+    const heard = [...new Set([...look.refs.map((r) => r.id), ...request.history.flatMap((turn) => turn.about)])];
     const tagged = (refs: typeof look.refs) => (refs.length ? { refs: refs.map(({ id, tag }) => ({ id, tag })) } : {});
 
     consulting.current = true;
@@ -686,7 +694,7 @@ export function StudioWorkspace({
         return;
       }
       const { answer, refs } = reply;
-      const looked = tagged(refs);
+      const looked = { ...tagged(refs), ...(heard.length > 0 && { heard }) };
       if (answer.action === "canvas_action") {
         const done = await runCommand(answer.command, refs.map((r) => r.id), pageId);
         // Si no se pudo, la respuesta de NOA («listo, ordené…») sería falsa.
@@ -696,7 +704,13 @@ export function StudioWorkspace({
           from: "noa",
           text: answer.reply,
           ...looked,
-          ...(answer.action === "propose_render" && { proposal: fitted(studioProposal(answer.proposal, { ...request, refs }, output), answer.proposal.format) }),
+          ...(answer.action === "propose_render" && {
+            proposal: {
+              ...fitted(studioProposal(answer.proposal, { ...request, refs }, output), answer.proposal.format),
+              // Una imagen que conocía salió mientras respondía: la propuesta puede describirla.
+              ...(heard.some((id) => !current.current.assets.some((a) => a.id === id)) && { state: "discarded" as const }),
+            },
+          }),
         });
       setOutcome("done");
     } catch (err) {
@@ -778,9 +792,10 @@ export function StudioWorkspace({
     const append = (message: Omit<StudioMessage, "id" | "at">) =>
       editThread((t) => ({ ...t, messages: [...t.messages, { ...message, id: newId("msg"), at: Date.now() }] }), true, threadId);
 
+    const heard = thread.messages.find((m) => m.id === messageId)?.heard;
     const requestId = newId("req");
     const request: StudioPlan = { ...next, requestId };
-    append({ from: "user", text: summary || next.source || next.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request, ...(offer && { offerId: messageId }) });
+    append({ from: "user", text: summary || next.source || next.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request, ...(offer && { offerId: messageId, heard }) });
     if (!offer) editThread((t) => ({ ...t, draft: "" }), false, threadId);
     // Sin almacenamiento persistente no hay dónde anotar la llave: no se envía nada facturable.
     if (!onSubmitPlan || !saveNow) {
@@ -799,6 +814,8 @@ export function StudioWorkspace({
     const origin = from && { id: galleryOrigin(from)!, cleared: from.cleared };
     const context: CanvasSubmitContext = {
       ...shared,
+      // La propuesta pudo salir también de imágenes que no lleva: si una se retiró, no se envía.
+      origins: [...shared.origins, ...originsOf(project.assets.filter((a) => heard?.includes(a.id)))],
       // En el disco ANTES de generar: si la respuesta se pierde, con esto se recupera la imagen sin pagarla otra vez.
       onOrder: async (order) => {
         const ticket: StudioOrder = { ...order, at: Date.now(), origin };
@@ -823,9 +840,10 @@ export function StudioWorkspace({
       if (sending.current === requestId) setOutcome(assetId ? "done" : "error");
       onSettle(requestId, (t) => {
         const back = !offer && !reply.sent && !t.draft && draft;
-        const text = `${reply.text}${back ? " Tu texto volvió al campo de abajo." : offer && !reply.sent ? " La propuesta sigue disponible." : ""}`;
+        const reopens = offer && !reply.sent && !reply.ran;
+        const text = `${reply.text}${back ? " Tu texto volvió al campo de abajo." : reopens ? " La propuesta sigue disponible." : ""}`;
         // Lo que no se envió se puede volver a aprobar.
-        const messages = messageId && !reply.sent ? editProposal(t, messageId, { state: undefined }).messages : t.messages;
+        const messages = messageId && reopens ? editProposal(t, messageId, { state: undefined }).messages : t.messages;
         return {
           ...t,
           pending: undefined,
@@ -889,8 +907,8 @@ export function StudioWorkspace({
         (t) => {
           // Se resolvió por otro lado mientras se preguntaba.
           if (!t.messages.some((m) => m.order && m.plan?.requestId === requestId)) return t;
-          // Terminó sin imagen: su propuesta se puede volver a aprobar.
-          if (settled && !assetId && !reply.sent && asked.offerId) t = editProposal(t, asked.offerId, { state: undefined });
+          // Nunca se ejecutó: su propuesta se puede volver a aprobar.
+          if (settled && !assetId && !reply.sent && !reply.ran && asked.offerId) t = editProposal(t, asked.offerId, { state: undefined });
           return {
             ...t,
             pending: settled && t.pending === requestId ? undefined : t.pending,

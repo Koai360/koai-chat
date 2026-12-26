@@ -1048,6 +1048,17 @@ const saveStudioProject = (post: StudioPost, { name, client, brand }: StudioSubm
   return post<{ id: string }>("/api/noa44/projects", { json: id ? { id, ...fields } : { ...fields, private: false } });
 };
 
+/** Proyecto que el servidor ya no tiene → el que lo reemplaza: una pregunta y un envío a la vez crearían dos. */
+const replacements = new Map<string, Promise<{ id: string }>>();
+function replaceProject(staleId: string, create: () => Promise<{ id: string }>) {
+  const made = replacements.get(staleId);
+  if (made) return { next: made, shared: true };
+  const next = create();
+  replacements.set(staleId, next);
+  next.catch(() => replacements.delete(staleId));
+  return { next, shared: false };
+}
+
 async function uploadStudioImage(post: StudioPost, blob: Blob, name: string): Promise<string> {
   const form = new FormData();
   form.append("file", blob, name);
@@ -1180,13 +1191,16 @@ export async function submitStudioPlan(
       return stop(
         "Todavía hay una imagen de este proyecto generándose en el servidor. Espera unos minutos para no pagar dos veces. No se envió esta solicitud.",
       );
-    const saveProject = (id?: string) => saveStudioProject(post, context.project, id);
     // El plan toma cliente y marca del proyecto del servidor: se ponen al día en cada envío.
-    const project = await saveProject(serverProjectId).catch((err) => {
-      // El proyecto guardado ya no existe (o es de otra cuenta): se crea otro. Apagado, también da 404.
-      if (serverProjectId && err instanceof ApiError && err.status === 404) return saveProject();
-      throw err;
-    });
+    const saveProject = (id?: string): Promise<{ id: string }> =>
+      saveStudioProject(post, context.project, id).catch(async (err) => {
+        // El proyecto guardado ya no existe (o es de otra cuenta): se crea otro. Apagado, también da 404.
+        if (!id || !(err instanceof ApiError) || err.status !== 404) throw err;
+        const { next, shared } = replaceProject(id, () => saveStudioProject(post, context.project));
+        const project = await next;
+        return shared ? saveProject(project.id) : project;
+      });
+    const project = await saveProject(serverProjectId);
     if (project.id !== serverProjectId) context.onProject(project.id);
 
     const byId = new Map(inputs.map((r) => [r.id, r]));
@@ -1247,7 +1261,10 @@ export async function submitStudioPlan(
       if ((state === "reserved" && status !== 409) || (!state && (status === 401 || status === 403)))
         return stop(`No se pudo generar${why}. ${NOTHING_SENT}`);
       if (state === "failed")
-        return stop(`No se pudo completar la imagen${why}. La orden se cerró: revisa Consumo por si hubo cargo antes de volver a crear.`);
+        return {
+          ...stop(`No se pudo completar la imagen${why}. La orden se cerró: revisa Consumo por si hubo cargo antes de volver a crear.`),
+          ran: true,
+        };
       return { sent: true, text: `No pude confirmar la imagen${why}. ${UNVERIFIED} Referencia: ${rendering}.` };
     }
     if (status === 503) return stop(STUDIO_OFF);
@@ -1279,7 +1296,7 @@ export async function recoverStudioOrder(
           : open("La orden terminó, pero el servidor no devolvió la imagen. Revisa Consumo antes de volver a crear.");
       }
       case "failed":
-        return closed("La orden terminó sin imagen. Revisa Consumo por si hubo cargo antes de volver a crear.");
+        return { ...closed("La orden terminó sin imagen. Revisa Consumo por si hubo cargo antes de volver a crear."), ran: true };
       case "reserved":
         return Date.now() - order.at > ORDER_LIMIT
           ? closed(`La orden nunca llegó a ejecutarse. ${NOTHING_SENT}`)
@@ -1344,12 +1361,12 @@ export async function askStudioAgent(
   const post = guardedPost(inputs, context);
   try {
     const { serverProjectId } = context.project;
-    const createProject = async () => {
-      const { id } = await saveStudioProject(post, context.project);
-      context.onProject(id);
-      return id;
-    };
-    const projectId = serverProjectId ?? (await createProject());
+    const createProject = () => saveStudioProject(post, context.project);
+    let projectId = serverProjectId;
+    if (!projectId) {
+      projectId = (await createProject()).id;
+      context.onProject(projectId);
+    }
 
     const byId = new Map(inputs.map((r) => [r.id, r]));
     const ids = await Promise.all(
@@ -1367,14 +1384,14 @@ export async function askStudioAgent(
     );
     // Dos piezas con los mismos píxeles son una sola imagen allá: cuenta la primera.
     const refs = request.refs.filter((_, i) => ids[i] && ids.indexOf(ids[i]) === i);
-    const ask = async (id: string) => {
-      // Recién ahora: mientras se subían las imágenes otra pudo pasar a privada.
-      const history: { role: string; text: string }[] = [];
-      for (const { about, ...turn } of request.history) {
-        const clear = await Promise.all(about.map((assetId) => context.canMention(assetId)));
-        if (clear.every(Boolean)) history.push(turn);
-      }
-      return post<unknown>(
+    const mentioned = [...new Set(request.history.flatMap((turn) => turn.about))];
+    const send = async (id: string) => {
+      // Todo a la vez y pegado al envío: mientras se subían las imágenes, cualquiera pudo pasar a privada.
+      const [allowed, ...clear] = await Promise.all([stillAllowed(inputs, context), ...mentioned.map((assetId) => context.canMention(assetId))]);
+      if (!allowed || !context.isOwner()) throw new Error(GONE);
+      const quiet = new Set(mentioned.filter((_, i) => !clear[i]));
+      const history = request.history.filter((turn) => !turn.about.some((assetId) => quiet.has(assetId))).map(({ role, text }) => ({ role, text }));
+      return postStudio<unknown>(
         "/api/noa44/agent",
         {
           json: {
@@ -1391,12 +1408,16 @@ export async function askStudioAgent(
         AGENT_TIMEOUT,
       );
     };
-    const raw = await ask(projectId).catch(async (err) => {
-      // El proyecto guardado ya no existe en el servidor (o es de otra cuenta): se crea otro y se pregunta ahí.
-      if (serverProjectId && err instanceof ApiError && err.status === 404 && /proyecto no encontrado/i.test(serverReason(err)))
-        return ask(await createProject());
-      throw err;
-    });
+    const ask = (id: string, saved: boolean): Promise<unknown> =>
+      send(id).catch(async (err) => {
+        // El proyecto guardado ya no existe en el servidor (o es de otra cuenta): se crea otro y se pregunta ahí.
+        if (!saved || !(err instanceof ApiError) || err.status !== 404 || !/proyecto no encontrado/i.test(serverReason(err))) throw err;
+        const { next, shared } = replaceProject(id, createProject);
+        const project = await next;
+        context.onProject(project.id);
+        return ask(project.id, shared);
+      });
+    const raw = await ask(projectId, projectId === serverProjectId);
     const answer = parseAgentAnswer(raw, refs.map((r) => r.tag));
     return answer ? { ok: true, answer, refs } : { ok: false, text: `No entendí la respuesta de NOA. Vuelve a preguntar. ${FREE}` };
   } catch (err) {

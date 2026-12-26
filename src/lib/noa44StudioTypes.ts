@@ -245,6 +245,8 @@ export interface StudioMessage {
   /** Imágenes que NOA miró para este mensaje. */
   refs?: TaggedRef[];
   proposal?: StudioProposal;
+  /** Todas las imágenes que NOA conocía al responder, incluidas las de la conversación: lo que dijo puede salir de cualquiera. */
+  heard?: string[];
   /** Lo que NOA hizo en el lienzo. */
   note?: string;
   /** En un pedido que salió de una propuesta: el mensaje que la tiene. */
@@ -454,7 +456,8 @@ export function addPoint(
   };
 }
 
-const REMOVED_REF = "[imagen retirada]";
+/** Ocupa el lugar de una mención cuya imagen salió: lo que la rodea puede seguir hablando de ella. */
+export const REMOVED_REF = "[imagen retirada]";
 
 /** Saca de un plan ya enviado una pieza retirada y rehace el texto que se derivó de ella. */
 function scrubPlan(plan: StudioPlan, assetId: string): StudioPlan {
@@ -543,7 +546,13 @@ export function retireGalleryPieces(p: StudioProject, retired: RetiredPieces): S
     ...cleaned,
     threads: cleaned.threads.map((t) => {
       const before = order.get(t.id) ?? [];
-      return renumberMentions(t, before, before.filter((id) => !gone.has(id)));
+      // Una propuesta sin decidir que NOA escribió conociéndola puede describirla.
+      const messages = t.messages.map((m) =>
+        m.proposal && !m.proposal.state && [...m.proposal.refs.map((r) => r.id), ...(m.heard ?? [])].some((id) => gone.has(id))
+          ? { ...m, proposal: { ...m.proposal, state: "discarded" as const } }
+          : m,
+      );
+      return renumberMentions({ ...t, messages }, before, before.filter((id) => !gone.has(id)));
     }),
   };
 }
@@ -750,6 +759,8 @@ export interface SubmitPlanResult {
    * `true`: hubo resultado o pudo haberlo (no se reintenta solo).
    */
   sent: boolean;
+  /** Se ejecutó y terminó sin imagen: pudo cobrarse, así que su propuesta no se vuelve a ofrecer. */
+  ran?: true;
   /** `assetId` es el id del resultado en el servidor. */
   image?: { url: string; width: number; height: number; assetId: string };
   /** Movimiento de consumo tal como llegó: falta atarlo a los ids locales. */

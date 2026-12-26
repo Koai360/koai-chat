@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { beforeEach, test } from "node:test";
-import { addPoint, buildPlan, newProject, removeAsset, threadMode } from "../../lib/noa44StudioTypes.ts";
+import { addPoint, buildPlan, newProject, removeAsset, retireGalleryPieces, threadMode } from "../../lib/noa44StudioTypes.ts";
 import {
   PLAN_ENGINES,
   agentFormat,
@@ -176,6 +176,59 @@ test("lo hablado de una imagen que se retira mientras se suben las otras tampoco
   assert.deepEqual(calls.at(-1).body.history, [{ role: "user", text: "mira dos" }]);
 });
 
+test("lo hablado se comprueba todo junto y pegado al envío: un traslado que empieza a mitad también frena", async () => {
+  const talk = (id) => ({ id: `m-${id}`, at: 1, from: "user", agent: true, text: `mira ${id}`, refs: [{ id, tag: "@Imagen 1" }] });
+  const s = studio([piece("a"), piece("b"), piece("c")], { draft: "¿y ahora?", messages: [talk("a"), talk("b")] });
+  s.visible = [];
+  const asked = [];
+  let moving = false;
+  const canMention = async (id) => {
+    asked.push(id);
+    await new Promise((done) => setTimeout(done, id === "b" ? 20 : 0));
+    if (id === "b") assert.deepEqual(asked, ["a", "b"], "se preguntan a la vez");
+    return !moving;
+  };
+  await ask(s, context({ canMention }));
+  assert.equal(calls.at(-1).body.history.length, 2);
+  // La sesión cambia mientras se comprueba: no sale.
+  calls = [];
+  let owner = true;
+  const out = await ask(s, context({ project: { ...context().project, serverProjectId: PROJECT }, isOwner: () => owner, canMention: async () => ((owner = false), true) }));
+  assert.equal(out.ok, false);
+  assert.deepEqual(paths(), []);
+});
+
+test("lo que NOA dijo conociendo una imagen se calla con ella, aunque ese mensaje no la muestre", () => {
+  const s = studio([piece("a", { sourceId: "g-a" }), piece("b")], {
+    draft: "¿y ahora?",
+    messages: [
+      { id: "1", at: 1, from: "noa", agent: true, text: "En resumen: dice LIRIO", heard: ["a"] },
+      { id: "2", at: 2, from: "noa", agent: true, text: "Te la preparo", refs: [{ id: "b", tag: "@Imagen 1" }], heard: ["b", "a"],
+        proposal: { summary: "x", prompt: "Escribe LIRIO en @Imagen 1", engine: "auto", width: 1080, height: 1350, refs: [{ id: "b", tag: "@Imagen 1" }], needsMask: false } },
+    ],
+  });
+  assert.deepEqual(asked(s).history.map((t) => t.about), [["a"], ["b", "a"]]);
+  const after = (project) => ({ project, thread: project.threads[0], visible: project.assets });
+  // Quitada del lienzo: no se cuenta, pero la propuesta sigue, a la vista de la persona.
+  const removed = after(removeAsset(s.project, "a"));
+  assert.deepEqual(asked(removed).history, []);
+  assert.equal(removed.thread.messages[1].proposal.state, undefined);
+  // Pasó a privada: tampoco queda una propuesta que pueda describirla.
+  const retired = after(retireGalleryPieces(s.project, new Map([["g-a", ["t"]]])));
+  assert.deepEqual(asked(retired).history, []);
+  assert.equal(retired.thread.messages[1].proposal.state, "discarded");
+});
+
+test("lo escrito sobre una imagen retirada no sale hasta que se revisa", () => {
+  const s = studio([piece("a", { sourceId: "g-a" }), piece("b")], { selection: ["a", "b"], draft: "En @Imagen 1 dice LIRIO" });
+  s.thread.direction = { ...s.thread.direction, keep: "el LIRIO de @Imagen 1" };
+  const project = retireGalleryPieces(s.project, new Map([["g-a", ["t"]]]));
+  const [thread] = project.threads;
+  assert.match(agentLooks(project, thread, project.assets, thread.draft).problem, /ya no está.*No se envió nada/);
+  const next = { project, thread: { ...thread, draft: "¿qué ves?" }, visible: project.assets };
+  assert.doesNotMatch(asked(next).canvasSummary, /LIRIO/);
+});
+
 test("el pedido al que se le quitó una imagen retirada no vuelve a salir como conversación", () => {
   const s = studio([piece("a"), piece("b")], { selection: ["a", "b"], draft: "la cara de @Imagen 1 en @Imagen 2" });
   const plan = { ...buildPlan(s.project, s.thread), requestId: "req-1" };
@@ -306,6 +359,22 @@ test("proyecto del servidor: se usa el que hay; si ya no existe se crea otro y s
   assert.equal((await ask(studio([]), ctx)).ok, true);
   assert.deepEqual(paths(), ["agent", "projects", "agent"]);
   assert.deepEqual(ctx.seen.projects, [PROJECT]);
+});
+
+test("preguntar y crear a la vez con un proyecto que ya no existe crean uno solo", async () => {
+  const stale = "88888888-8888-4888-8888-888888888888";
+  const missing = () => reply({ detail: "Proyecto no encontrado." }, 404);
+  answers.projects = async ({ body }) => (body.id === stale ? missing() : (await new Promise((done) => setTimeout(done, 5)), reply({ id: body.id ?? PROJECT }, 201)));
+  answers.agent = ({ body }) => (body.project_id === stale ? missing() : reply(ANSWER));
+  const known = () => context({ project: { ...context().project, serverProjectId: stale } });
+  const s = studio([], { draft: "un afiche" });
+  const create = (requestId) => submitStudioPlan({ ...buildPlan(s.project, s.thread), requestId }, [], known());
+  const [asking, creating] = await Promise.all([ask(s, known()), create("req-1")]);
+  assert.ok(asking.ok && creating.image);
+  // Una que empezó antes y llega después tampoco crea otro.
+  assert.ok((await create("req-2")).image);
+  assert.equal(calls.filter((c) => c.path === "projects" && !c.body.id).length, 1);
+  assert.deepEqual([...new Set(calls.filter((c) => c.path === "plans").map((c) => c.body.project_id))], [PROJECT]);
 });
 
 test("una imagen del lienzo que no se puede leer no frena la pregunta; si se la nombró, sí", async () => {

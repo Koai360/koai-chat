@@ -307,7 +307,7 @@ test("importar conserva la conversación con NOA y sus propuestas, con las imág
   t.mode = "agent";
   t.messages = [
     { id: "q", from: "user", agent: true, text: "hazla de noche", at: 1, refs: [b] },
-    { id: "r", from: "noa", agent: true, text: "Lista", at: 2, refs: [b], proposal: offer([b]), note: "2 piezas ordenadas" },
+    { id: "r", from: "noa", agent: true, text: "Lista", at: 2, refs: [b], heard: ["b", "borrada"], proposal: offer([b]), note: "2 piezas ordenadas" },
     { id: "s", from: "noa", agent: true, text: "Otra", at: 3, refs: [{ id: "borrada", tag: "@Imagen 1" }], proposal: offer([{ id: "borrada", tag: "@Imagen 1" }]) },
     { id: "u", from: "noa", agent: true, text: "Hecha", at: 4, refs: [b], proposal: offer([b], { state: "approved" }) },
   ];
@@ -317,6 +317,7 @@ test("importar conserva la conversación con NOA y sus propuestas, con las imág
   assert.equal(thread.mode, "agent");
   assert.ok(thread.messages.every((m) => m.agent));
   assert.deepEqual(thread.messages[1].proposal, offer([mine]));
+  assert.equal(thread.messages[1].heard[0], mine.id);
   assert.equal(thread.messages[1].note, "2 piezas ordenadas");
   assert.deepEqual(thread.messages.map((m) => m.proposal?.state), [undefined, undefined, "discarded", "approved"]);
   assert.ok(!copy.assets.some((a) => a.id === thread.messages[2].refs[0].id));

@@ -294,6 +294,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
           ...((m.tone === "error" || m.tone === "warning") && { tone: m.tone }),
           ...(m.agent === true && { agent: true }),
           ...(m.refs !== undefined && { refs: parseTagged(m.refs) }),
+          ...(m.heard !== undefined && { heard: list(m.heard, MAX_ASSETS, "Imágenes").map((known) => image(known) ?? newId("gone")) }),
           ...(m.proposal !== undefined && { proposal: parseProposal(m.proposal) }),
           ...(typeof m.note === "string" && { note: text(m.note, 400) }),
           ...(result && shown && { result: { assetId: shown, detail: text(result.detail, 200) } }),

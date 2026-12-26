@@ -184,7 +184,7 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     await prompt.press("Control+z");
     await prompt.press("Delete");
     near((await middle(piece(work, "uno"))).width, big.width);
-    await saved(page, "Mesa", (p) => at(p, "uno").w > 330);
+    await saved(page, "Mesa", (p) => at(p, "uno")?.w > 330);
     await ctx.close();
   });
 
@@ -367,7 +367,7 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     const work = canvas(page, "taza");
     await work.locator("input[type=file]").setInputFiles(file("local"));
     await saved(page, "taza", (p) => p?.assets.length === 2);
-    await work.getByRole("button", { name: "taza Hilo 1" }).click();
+    await work.getByRole("button", { name: "taza", exact: true }).and(work.locator(".nx-project")).click();
     const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: /Exportar JSON/ }).click()]);
     const copy = await readFile(await download.path());
     await work.getByRole("button", { name: "Volver" }).click();
@@ -421,7 +421,7 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     await piece(work, "dos").tap();
     await bar(work, "Acciones de 2 piezas").waitFor();
     await shot(page, "movil-lienzo-varias");
-    await tap.getByRole("button", { name: "Marcar" }).tap();
+    await tap.getByRole("button", { name: "Marcar", exact: true }).tap();
     await piece(work, "uno").tap();
     await work.getByRole("button", { name: /^Punto 1/ }).waitFor();
     await tap.getByRole("button", { name: "Listo" }).tap();

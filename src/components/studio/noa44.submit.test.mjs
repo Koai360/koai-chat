@@ -14,7 +14,7 @@ registerHooks({
   },
 });
 Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => "token", setItem() {}, removeItem() {} }, configurable: true });
-const { listStudioCharges, localCharges, studioAssetKey, studioRenderOptions, submitStudioPlan } = await import("../../lib/api.ts");
+const { listStudioCharges, localCharges, recoverStudioOrder, studioAssetKey, studioRenderOptions, submitStudioPlan } = await import("../../lib/api.ts");
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 const UPLOADED = "22222222-2222-4222-8222-222222222222";
@@ -65,7 +65,7 @@ function order(assets = [piece("a")], { draft = "cambia el fondo de @Imagen 1", 
 }
 
 function context(extra = {}) {
-  const seen = { projects: [], assets: [] };
+  const seen = { projects: [], assets: [], orders: [] };
   return {
     seen,
     project: { name: "Proyecto", client: "Cliente", brand: { name: "", ink: "#000c2d", accent: "#d1ff03", paper: "#ffffff" } },
@@ -73,6 +73,7 @@ function context(extra = {}) {
     isPresent: () => true,
     onProject: (id) => seen.projects.push(id),
     onAsset: (...args) => seen.assets.push(args),
+    onOrder: async (order) => (seen.orders.push([order, paths()]), true),
     measure: async () => ({ width: 5, height: 6 }),
     ...extra,
   };
@@ -95,7 +96,10 @@ test("camino completo: proyecto, subida, plan, orden con la llave del plan y ren
   assert.equal(out.sent, true);
   assert.deepEqual(out.image, { url: URL_OUT, assetId: RESULT, width: 1088, height: 1344 });
   assert.equal(out.event.cost_usd, 0.07);
-  assert.match(out.text, /gpt-image-2\.6-sunburst.*\$0\.07/);
+  assert.equal(out.text, "Imagen lista en el lienzo.");
+  assert.match(out.detail, /gpt-image-2\.6-sunburst.*Costo confirmado: \$0\.07/);
+  // La orden queda anotada ANTES de generar: con eso se recupera si se corta la conexión.
+  assert.deepEqual(ctx.seen.orders, [[{ orderId: "o-1", body: ordered.body }, ["projects", "assets/upload", "plans", "orders"]]]);
   assert.deepEqual(ctx.seen.projects, [PROJECT]);
   assert.deepEqual(ctx.seen.assets, [["a", UPLOADED, await studioAssetKey(PNG)]]);
 });
@@ -128,7 +132,7 @@ function svg() {
   return request;
 }
 
-test("privado, zonas marcadas, motor sin conectar o formato imposible: no sale ni una llamada", async () => {
+test("privado, zonas sin máscara confirmada, motor sin conectar o formato imposible: no sale ni una llamada", async () => {
   for (const request of [
     order([], { draft: "un catálogo de gorras" }),
     svg(),
@@ -142,6 +146,81 @@ test("privado, zonas marcadas, motor sin conectar o formato imposible: no sale n
     assert.match(out.text, /No se generó ninguna imagen ni hubo cargos/);
   }
   assert.equal(calls.length, 0);
+});
+
+const MASK = "55555555-5555-4555-8555-555555555555";
+const mask = new Blob(["mascara"], { type: "image/png" });
+
+test("zonas con máscara confirmada: se sube después de la base y va en la orden", async () => {
+  answers["/api/noa44/assets/upload"] = (call) => reply({ asset_id: call.body.get("file").name === "mascara.png" ? MASK : UPLOADED });
+  const out = await send(order([piece("a")], { points: true }), context({ mask }));
+  assert.ok(out.image);
+  assert.deepEqual(paths(), ["projects", "assets/upload", "assets/upload", "plans", "orders", "orders/o-1/render"]);
+  assert.equal(await calls[2].body.get("file").text(), "mascara");
+  const [point] = calls[3].body.points;
+  assert.deepEqual([point.id, point.n, point.x, point.y], [UPLOADED, 1, 0.5, 0.5]);
+  assert.ok(point.tol <= 100);
+  assert.equal(calls[4].body.mask_id, MASK);
+  assert.equal(calls[4].body.mask_confirmed, true);
+});
+
+test("zonas con otro motor o fuera de @Imagen 1: ni con máscara sale una llamada", async () => {
+  const other = order([piece("a"), piece("b", { src: "data:image/png;base64,iVBORw0KGg0=" })], { points: true });
+  other.plan.points[0].id = "b";
+  for (const [request, text] of [
+    [order([piece("a")], { points: true, engine: "gemini-nano-banana-3" }), /sólo funciona con GPT Image/],
+    [other, /tienen que estar en @Imagen 1/],
+  ]) {
+    const out = await send(request, context({ mask }));
+    assert.equal(out.sent, false);
+    assert.match(out.text, text);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("sin puntos, una máscara suelta no se sube ni se manda", async () => {
+  await send(order(), context({ mask }));
+  assert.equal(paths().filter((p) => p === "assets/upload").length, 1);
+  assert.ok(!("mask_id" in calls.find((c) => c.path.endsWith("orders")).body));
+});
+
+test("si la orden no se puede guardar en el dispositivo, no se genera", async () => {
+  const out = await send(order(), context({ onOrder: async () => false }));
+  assert.equal(out.sent, false);
+  assert.match(out.text, /ni hubo cargos/);
+  assert.ok(!paths().some((p) => p.endsWith("render")));
+});
+
+for (const [name, answer, age, state, text] of [
+  ["lograda", { status: "succeeded", result: RENDERED }, 0, "done", /recuperé del servidor sin cobrarla de nuevo/],
+  ["lograda sin imagen", { status: "succeeded", result: null }, 0, "open", /no devolvió la imagen/],
+  ["en curso", { status: "dispatched" }, 0, "open", /se está generando/],
+  ["incierta", { status: "uncertain" }, 0, "open", /todavía no sabe/],
+  ["fallida", { status: "failed" }, 0, "closed", /terminó sin imagen/],
+  ["reservada hace poco", { status: "reserved" }, 0, "open", /todavía no empezó/],
+  ["reservada y abandonada", { status: "reserved" }, 11 * 60_000, "closed", /nunca llegó a ejecutarse/],
+  ["otra orden", { order_id: "o-2", status: "succeeded", result: RENDERED }, 0, "open", /no encontró esta orden/],
+]) {
+  test(`recuperar una orden ${name}: repite la misma reserva y nunca genera`, async () => {
+    const { plan } = order();
+    const body = { plan_id: "plan-1", variant: 1, idempotency_key: plan.requestId, size: "1088x1360" };
+    answers["/api/noa44/orders"] = () => reply({ order_id: "o-1", result: null, ...answer });
+    const out = await recoverStudioOrder({ orderId: "o-1", body, at: Date.now() - age }, plan, context());
+    assert.equal(out.state, state);
+    assert.match(out.text, text);
+    assert.equal(out.image?.url, state === "done" ? URL_OUT : undefined);
+    assert.deepEqual(paths(), ["orders"]);
+    assert.deepEqual(calls[0].body, body);
+  });
+}
+
+test("recuperar con otra cuenta no llama; sin conexión sigue abierta", async () => {
+  const { plan } = order();
+  const saved = { orderId: "o-1", body: { idempotency_key: plan.requestId }, at: Date.now() };
+  assert.equal((await recoverStudioOrder(saved, plan, context({ isOwner: () => false }))).state, "open");
+  assert.equal(calls.length, 0);
+  answers["/api/noa44/orders"] = () => { throw new TypeError("fetch failed"); };
+  assert.equal((await recoverStudioOrder(saved, plan, context())).state, "open");
 });
 
 for (const [name, at, status, detail] of [

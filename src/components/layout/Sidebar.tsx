@@ -801,7 +801,7 @@ function Section({
         </button>
         {action}
       </div>
-      {open && <div className="flex flex-col gap-0.5">{children}</div>}
+      {open && <div className="flex flex-col">{children}</div>}
     </section>
   );
 }
@@ -887,8 +887,9 @@ function ProjectNameField({
   );
 }
 
+// Con ratón no ocupa lugar hasta pasar por la fila: el título usa todo el ancho. Sigue siendo enfocable con Tab.
 const ROW_MENU =
-  "shrink-0 size-7 [@media(pointer:coarse)]:size-11 rounded-md flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.08] opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 md:data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100! transition-opacity";
+  "shrink-0 h-7 w-7 [@media(pointer:coarse)]:size-11 rounded-md flex items-center justify-center overflow-hidden text-white/55 hover:text-white hover:bg-white/[0.08] [@media(pointer:fine)]:not-group-hover:not-focus-visible:not-data-[state=open]:w-0 [@media(pointer:fine)]:not-group-hover:not-focus-visible:not-data-[state=open]:opacity-0";
 
 function ProjectRow({
   project,

@@ -31,6 +31,7 @@ import {
   type StudioProject,
   type SubmitPlanResult,
 } from "./noa44StudioTypes.ts";
+import { parseAgentAnswer, type AgentAnswer, type AgentLook, type AgentRequest } from "./noa44Agent.ts";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "https://api.koai360.com";
 
@@ -919,6 +920,9 @@ const UPLOAD_TIMEOUT = 120_000;
 const RENDER_TIMEOUT = 300_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** El servidor corta a los 85 s. */
+const AGENT_TIMEOUT = 90_000;
+
 /** Huella del `src`: un recorte o ajuste cambia los píxeles y obliga a subir de nuevo. */
 export async function studioAssetKey(src: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(src));
@@ -1020,6 +1024,53 @@ function serverCharge(raw: unknown): ChargeEvent | null {
   }
 }
 
+type StudioGuard = Pick<StudioSubmitContext, "isOwner" | "isPresent">;
+type StudioPost = <T>(path: string, init: FetchOpts, timeout?: number) => Promise<T>;
+
+const GONE = `La sesión cambió o una referencia salió del proyecto antes de enviar. ${NOTHING_SENT}`;
+
+/** ¿Se puede seguir? Se mira antes de CADA llamada. */
+const stillAllowed = async (inputs: readonly StudioSubmitInput[], context: StudioGuard) => {
+  for (const r of inputs) if (!(await context.isPresent(r.id))) return false;
+  // Al final: la llamada que sigue toma el token de la sesión de AHORA.
+  return context.isOwner();
+};
+
+const guardedPost =
+  (inputs: readonly StudioSubmitInput[], context: StudioGuard): StudioPost =>
+  async (path, init, timeout = PREPARE_TIMEOUT) => {
+    if (!(await stillAllowed(inputs, context))) throw new Error(GONE);
+    return postStudio(path, init, timeout);
+  };
+
+const saveStudioProject = (post: StudioPost, { name, client, brand }: StudioSubmitContext["project"], id?: string) => {
+  const fields = { name: name.slice(0, 120), client, brand: { ...brand, tone: "" } };
+  return post<{ id: string }>("/api/noa44/projects", { json: id ? { id, ...fields } : { ...fields, private: false } });
+};
+
+async function uploadStudioImage(post: StudioPost, blob: Blob, name: string): Promise<string> {
+  const form = new FormData();
+  form.append("file", blob, name);
+  return (await post<{ asset_id: string }>("/api/noa44/assets/upload", { body: form }, UPLOAD_TIMEOUT)).asset_id;
+}
+
+/** Id en el servidor de una referencia; sólo se sube si todavía no está allá con estos píxeles. */
+async function serverReference(
+  post: StudioPost,
+  input: StudioSubmitInput,
+  tag: string,
+  onAsset: StudioSubmitContext["onAsset"],
+): Promise<string> {
+  const key = await studioAssetKey(input.src);
+  if (input.serverAssetId && input.serverAssetKey === key) return input.serverAssetId;
+  if (input.sourceId && UUID.test(input.sourceId)) return input.sourceId;
+  const blob = await referenceBlob(input.src);
+  if (!/^image\/(png|jpeg|webp)$/.test(blob.type)) throw new Error(`${tag}: usa una imagen PNG, JPG o WebP. ${NOTHING_SENT}`);
+  const id = await uploadStudioImage(post, blob, `referencia.${blob.type.slice(6)}`);
+  onAsset(input.id, id, key);
+  return id;
+}
+
 interface RenderedImage {
   image_generated?: boolean;
   image_url?: string;
@@ -1118,28 +1169,18 @@ export async function submitStudioPlan(
     return stop(`${(err as Error).message} ${NOTHING_SENT}`);
   }
 
-  const gone = `La sesión cambió o una referencia salió del proyecto antes de enviar. ${NOTHING_SENT}`;
-  const allowed = async () => {
-    for (const r of inputs) if (!(await context.isPresent(r.id))) return false;
-    // Al final: la llamada que sigue toma el token de la sesión de AHORA.
-    return context.isOwner();
-  };
-  const post = async <T>(path: string, init: FetchOpts, timeout = PREPARE_TIMEOUT): Promise<T> => {
-    if (!(await allowed())) throw new Error(gone);
-    return postStudio<T>(path, init, timeout);
-  };
+  const allowed = () => stillAllowed(inputs, context);
+  const post = guardedPost(inputs, context);
   /** Orden enviada a ejecutar: desde aquí puede haber cargo. */
   let rendering = "";
   try {
-    const { name, client, brand, serverProjectId } = context.project;
+    const { serverProjectId } = context.project;
     // Si la conexión se cortó con la imagen en marcha, otra orden sería un segundo cargo.
     if (serverProjectId && context.isOwner() && (await inProgress(serverProjectId)))
       return stop(
         "Todavía hay una imagen de este proyecto generándose en el servidor. Espera unos minutos para no pagar dos veces. No se envió esta solicitud.",
       );
-    const fields = { name: name.slice(0, 120), client, brand: { ...brand, tone: "" } };
-    const saveProject = (id?: string) =>
-      post<{ id: string }>("/api/noa44/projects", { json: id ? { id, ...fields } : { ...fields, private: false } });
+    const saveProject = (id?: string) => saveStudioProject(post, context.project, id);
     // El plan toma cliente y marca del proyecto del servidor: se ponen al día en cada envío.
     const project = await saveProject(serverProjectId).catch((err) => {
       // El proyecto guardado ya no existe (o es de otra cuenta): se crea otro. Apagado, también da 404.
@@ -1148,38 +1189,20 @@ export async function submitStudioPlan(
     });
     if (project.id !== serverProjectId) context.onProject(project.id);
 
-    const upload = async (blob: Blob, name: string) => {
-      const form = new FormData();
-      form.append("file", blob, name);
-      return (await post<{ asset_id: string }>("/api/noa44/assets/upload", { body: form }, UPLOAD_TIMEOUT)).asset_id;
-    };
     const byId = new Map(inputs.map((r) => [r.id, r]));
     const used = new Set<string>();
     const refs: { id: string; name: string; role: string }[] = [];
     for (const ref of plan.refs) {
       const input = byId.get(ref.id);
       if (!input) throw new Error(`Falta la imagen de ${ref.tag}. ${NOTHING_SENT}`);
-      const key = await studioAssetKey(input.src);
-      let id =
-        input.serverAssetId && input.serverAssetKey === key
-          ? input.serverAssetId
-          : input.sourceId && UUID.test(input.sourceId)
-            ? input.sourceId
-            : undefined;
-      if (!id) {
-        const blob = await referenceBlob(input.src);
-        if (!/^image\/(png|jpeg|webp)$/.test(blob.type))
-          throw new Error(`${ref.tag}: usa una imagen PNG, JPG o WebP. ${NOTHING_SENT}`);
-        id = await upload(blob, `referencia.${blob.type.slice(6)}`);
-        context.onAsset(ref.id, id, key);
-      }
+      const id = await serverReference(post, input, ref.tag, context.onAsset);
       // El servidor nombra por contenido y el plan no admite repetidas.
       if (used.has(id)) throw new Error(`Dos referencias son la misma imagen: quita una y vuelve a crear. ${NOTHING_SENT}`);
       used.add(id);
       refs.push({ id, name: ref.name.slice(0, 120), role: ref.role });
     }
 
-    const zones = plan.points.length > 0 && mask ? { mask_id: await upload(mask, "mascara.png"), mask_confirmed: true } : {};
+    const zones = plan.points.length > 0 && mask ? { mask_id: await uploadStudioImage(post, mask, "mascara.png"), mask_confirmed: true } : {};
     const saved = await post<{ plan_id: string }>("/api/noa44/plans", {
       json: {
         project_id: project.id,
@@ -1188,7 +1211,7 @@ export async function submitStudioPlan(
         refs,
         // Los puntos van todos en la base (`maskProblem`). El servidor admite tolerancias hasta 100.
         points: plan.points.map((p) => ({ id: refs[0].id, n: p.n, x: p.x, y: p.y, note: p.note, tol: Math.min(100, p.tolerance) })),
-        engine: plan.engine,
+        engine: plan.engineKey ?? plan.engine,
         output: { count: Math.min(plan.output.count, 10), w: plan.output.width, h: plan.output.height },
         keep: plan.keep.slice(0, 2000),
         copy: plan.copy.slice(0, 2000),
@@ -1203,7 +1226,7 @@ export async function submitStudioPlan(
 
     if (!noted)
       return stop(`No se pudo guardar la solicitud en este dispositivo. ${NOTHING_SENT}`);
-    if (!(await allowed())) return stop(gone);
+    if (!(await allowed())) return stop(GONE);
     rendering = order.order_id;
     const result = await postStudio<RenderedImage>(
       `/api/noa44/orders/${encodeURIComponent(order.order_id)}/render`,
@@ -1269,6 +1292,102 @@ export async function recoverStudioOrder(
   } catch (err) {
     const reason = serverReason(err);
     return open(`No pude consultar la orden${reason ? ` (${reason.replace(/[. ]+$/, "")})` : ""}. No se generó ni se cobró nada nuevo: vuelve a intentarlo.`);
+  }
+}
+
+export type StudioAgentContext = StudioGuard & Pick<StudioSubmitContext, "project" | "onProject" | "onAsset">;
+
+export type StudioAgentResult =
+  /** `refs`: las imágenes que NOA miró de verdad. */
+  { ok: true; answer: AgentAnswer; refs: AgentLook[] } | { ok: false; text: string };
+
+const FREE = "No hubo cargos.";
+
+/** Por qué no contestó NOA, en palabras de la persona. */
+function agentFailure(err: unknown): string {
+  if (err instanceof DOMException && err.name === "TimeoutError") return `NOA tardó demasiado en responder. Vuelve a preguntar. ${FREE}`;
+  if (!(err instanceof ApiError))
+    return err instanceof Error && err.message.endsWith(NOTHING_SENT) ? err.message : `No pude conectar con NOA. Revisa tu conexión y vuelve a preguntar. ${FREE}`;
+  const reason = serverReason(err).replace(/[. ]+$/, "");
+  switch (err.status) {
+    case 401:
+      return `Tu sesión venció. Entra de nuevo y repite la pregunta. ${FREE}`;
+    case 403:
+      return `Tu cuenta no tiene acceso al modo Agente${reason ? ` (${reason})` : ""}. ${FREE}`;
+    case 404:
+      return !reason || /no habilitada|^not found$/i.test(reason)
+        ? `El modo Agente todavía no está activado en el servidor. Puedes crear con el modo Imagen. ${FREE}`
+        : `${reason}. ${FREE}`;
+    case 422:
+      return `${reason || "NOA no pudo leer este mensaje. Cámbialo y vuelve a preguntar"}. ${FREE}`;
+    default:
+      return `${reason || "NOA no está disponible en este momento. Vuelve a preguntar en unos minutos"}. ${FREE}`;
+  }
+}
+
+/**
+ * Modo Agente: NOA mira hasta 4 imágenes y responde, pide un cambio en el lienzo o PROPONE. Prepara el proyecto y
+ * las imágenes, que no cuestan, y pregunta. Nunca crea planes ni órdenes: no puede generar ni cobrar.
+ */
+export async function askStudioAgent(
+  request: AgentRequest,
+  inputs: StudioSubmitInput[],
+  context: StudioAgentContext,
+): Promise<StudioAgentResult> {
+  if (request.scope !== "general") return { ok: false, text: `Los proyectos privados no salen a proveedores externos. ${FREE}` };
+  const post = guardedPost(inputs, context);
+  try {
+    const { serverProjectId } = context.project;
+    const createProject = async () => {
+      const { id } = await saveStudioProject(post, context.project);
+      context.onProject(id);
+      return id;
+    };
+    const projectId = serverProjectId ?? (await createProject());
+
+    const byId = new Map(inputs.map((r) => [r.id, r]));
+    const ids = await Promise.all(
+      request.refs.map(async (ref) => {
+        const input = byId.get(ref.id);
+        if (!input) throw new Error(`Falta la imagen de ${ref.tag}. ${NOTHING_SENT}`);
+        try {
+          return await serverReference(post, input, ref.tag, context.onAsset);
+        } catch (err) {
+          // Nadie la nombró y no se puede leer (un SVG, un enlace caído): se pregunta sin ella.
+          if (ref.optional && (await stillAllowed(inputs, context)) && !(err instanceof ApiError && err.status === 401)) return null;
+          throw err;
+        }
+      }),
+    );
+    // Dos piezas con los mismos píxeles son una sola imagen allá: cuenta la primera.
+    const refs = request.refs.filter((_, i) => ids[i] && ids.indexOf(ids[i]) === i);
+    const ask = (id: string) =>
+      post<unknown>(
+        "/api/noa44/agent",
+        {
+          json: {
+            project_id: id,
+            message: request.message,
+            history: request.history,
+            refs: refs.map((r) => ({ id: ids[request.refs.indexOf(r)], tag: r.tag, name: r.name.slice(0, 120), role: r.role })),
+            canvas_summary: request.canvasSummary || null,
+            engine: request.engine,
+            format: request.format,
+            private: false,
+          },
+        },
+        AGENT_TIMEOUT,
+      );
+    const raw = await ask(projectId).catch(async (err) => {
+      // El proyecto guardado ya no existe en el servidor (o es de otra cuenta): se crea otro y se pregunta ahí.
+      if (serverProjectId && err instanceof ApiError && err.status === 404 && /proyecto no encontrado/i.test(serverReason(err)))
+        return ask(await createProject());
+      throw err;
+    });
+    const answer = parseAgentAnswer(raw, refs.map((r) => r.tag));
+    return answer ? { ok: true, answer, refs } : { ok: false, text: `No entendí la respuesta de NOA. Vuelve a preguntar. ${FREE}` };
+  } catch (err) {
+    return { ok: false, text: agentFailure(err) };
   }
 }
 

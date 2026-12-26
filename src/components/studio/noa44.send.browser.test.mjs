@@ -84,6 +84,9 @@ async function open(device = { viewport: { width: 1440, height: 900 } }) {
   await page.getByRole("button", { name: "Abrir lienzo" }).click();
   const work = page.getByRole("dialog", { name: "Lienzo de Campaña", exact: true });
   await work.waitFor();
+  // El modo de fábrica es Agente; aquí se prueba el envío directo.
+  await work.getByRole("button", { name: "Modo: Agente" }).click();
+  await page.getByRole("menuitem", { name: /^Imagen/ }).click();
   return { ctx, page, work, api };
 }
 const prompt = (work) => work.getByLabel("Instrucciones para la imagen");

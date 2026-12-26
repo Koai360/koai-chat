@@ -1,0 +1,313 @@
+// node --test src/components/studio/noa44.agent.test.mjs   (Node ≥ 24, sin dependencias)
+// Modo Agente: qué se le manda a NOA, cómo se lee su respuesta y cómo una propuesta se vuelve un plan que cobra.
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { beforeEach, test } from "node:test";
+import { addPoint, buildPlan, newProject, threadMode } from "../../lib/noa44StudioTypes.ts";
+import {
+  PLAN_ENGINES,
+  agentFormat,
+  agentLooks,
+  agentRequest,
+  parseAgentAnswer,
+  proposalPlan,
+  studioProposal,
+} from "../../lib/noa44Agent.ts";
+
+registerHooks({
+  load(url, context, nextLoad) {
+    const loaded = nextLoad(url, context);
+    if (!url.endsWith("/src/lib/api.ts")) return loaded;
+    return { ...loaded, source: String(loaded.source).replaceAll("import.meta.env", "({})") };
+  },
+});
+Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => "token", setItem() {}, removeItem() {} }, configurable: true });
+// Un 401 avisa a la app para que vuelva al ingreso.
+globalThis.window = new EventTarget();
+const { askStudioAgent, submitStudioPlan } = await import("../../lib/api.ts");
+
+const PROJECT = "11111111-1111-4111-8111-111111111111";
+const OTHER = "99999999-9999-4999-8999-999999999999";
+const png = (n) => `data:image/png;base64,iVBORw0KGg${n}=`;
+const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const ANSWER = { action: "reply", reply: "La segunda tiene más contraste.", canvas_command: null, proposal: null };
+const offer = (extra = {}) => ({
+  action: "propose_render",
+  reply: "Te preparo la versión nocturna.",
+  canvas_command: null,
+  proposal: {
+    summary: "Versión nocturna", prompt: "Pasa @Imagen 2 a una escena nocturna y conserva el logo de @Imagen 2.",
+    engine: "gpt-image-2.6", format: "4:5", ref_tags: ["@Imagen 2"], needs_mask: false, ...extra,
+  },
+});
+
+let calls, answers;
+const paths = () => calls.map((c) => c.path);
+beforeEach(() => {
+  calls = [];
+  let uploads = 0;
+  answers = {
+    projects: () => reply({ id: PROJECT }, 201),
+    "assets/upload": () => reply({ asset_id: `22222222-2222-4222-8222-22222222222${++uploads}` }),
+    agent: () => reply(ANSWER),
+    plans: () => reply({ plan_id: "plan-1" }, 201),
+    orders: () => reply({ order_id: "o-1", status: "reserved", result: null }, 201),
+    "orders/o-1/render": () => reply({ image_generated: true, image_url: "https://cdn.koai360.com/r.png", asset_id: OTHER, width: 10, height: 10 }),
+    charges: () => reply({ items: [], open_orders: [] }),
+  };
+  globalThis.fetch = async (url, init = {}) => {
+    const path = new URL(url).pathname.replace("/api/noa44/", "");
+    calls.push({ path, body: typeof init.body === "string" ? JSON.parse(init.body) : init.body });
+    if (!answers[path]) throw new Error(`sin respuesta simulada para ${url}`);
+    return answers[path](calls.at(-1));
+  };
+});
+
+const piece = (id, extra = {}) => ({ id, name: `pieza ${id}`, src: png(id), width: 1080, height: 1350, x: 0, y: 0, ...extra });
+/** Proyecto con sus piezas; `selection` son las referencias del hilo. */
+function studio(assets = [piece("a"), piece("b")], { selection = [], draft = "¿Qué diferencia ves?", zone = "general", ...extra } = {}) {
+  const project = newProject("Proyecto", "Cliente", zone, 1);
+  project.assets = assets;
+  project.threads = [{ ...project.threads[0], selection, draft, ...extra }];
+  return { project, thread: project.threads[0], visible: assets };
+}
+function asked({ project, thread, visible }) {
+  const { refs, problem } = agentLooks(project, thread, visible, thread.draft);
+  assert.equal(problem, undefined);
+  return agentRequest(project, thread, "Página 1", visible, refs, buildPlan(project, thread).output);
+}
+function context(extra = {}) {
+  const seen = { projects: [], assets: [], orders: [] };
+  return {
+    seen,
+    project: { name: "Proyecto", client: "Cliente", brand: { name: "", ink: "#000c2d", accent: "#d1ff03", paper: "#ffffff" } },
+    isOwner: () => true,
+    isPresent: () => true,
+    onProject: (id) => seen.projects.push(id),
+    onAsset: (...args) => seen.assets.push(args),
+    onOrder: async () => true,
+    measure: async () => ({ width: 5, height: 6 }),
+    ...extra,
+  };
+}
+const ask = (s, ctx = context()) => askStudioAgent(asked(s), s.project.assets, ctx);
+
+test("Agente es el modo de fábrica en general; en privado, no", () => {
+  assert.equal(threadMode({ zone: "general" }, {}), "agent");
+  assert.equal(threadMode({ zone: "private" }, {}), "image");
+  assert.equal(threadMode({ zone: "general" }, { mode: "image" }), "image");
+});
+
+test("pregunta con dos imágenes: proyecto, subidas y agente; ni plan ni orden", async () => {
+  const ctx = context();
+  const out = await ask(studio(), ctx);
+  assert.deepEqual(paths(), ["projects", "assets/upload", "assets/upload", "agent"]);
+  const { body } = calls.at(-1);
+  assert.equal(body.project_id, PROJECT);
+  assert.equal(body.private, false);
+  assert.equal(body.message, "¿Qué diferencia ves?");
+  assert.equal(body.engine, "auto");
+  assert.equal(body.format, "4:5");
+  assert.deepEqual(body.refs.map((r) => [r.tag, r.name]), [["@Imagen 1", "pieza a"], ["@Imagen 2", "pieza b"]]);
+  assert.equal(new Set(body.refs.map((r) => r.id)).size, 2);
+  assert.match(body.canvas_summary, /2 piezas visibles/);
+  assert.deepEqual(out.answer, { action: "reply", reply: ANSWER.reply });
+  assert.deepEqual(ctx.seen.projects, [PROJECT]);
+  assert.equal(ctx.seen.assets.length, 2);
+});
+
+test("qué mira: lo nombrado; si no, las referencias; si no, lo visible, hasta cuatro y sin notas ni trazos", () => {
+  const many = ["a", "b", "c", "d", "e"].map((id) => piece(id));
+  const looks = (s) => agentLooks(s.project, s.thread, s.visible, s.thread.draft);
+  const tags = (s) => looks(s).refs.map((r) => `${r.id}${r.tag.slice(8)}`);
+  assert.deepEqual(tags(studio(many)), ["a1", "b2", "c3", "d4"]);
+  assert.deepEqual(tags(studio(many, { selection: ["e", "b"] })), ["e1", "b2"]);
+  assert.deepEqual(tags(studio(many, { selection: ["e", "b"], draft: "mira @Imagen 2" })), ["b2"]);
+  assert.deepEqual(tags(studio(many, { draft: "mira @Imagen 5" })), ["e5"]);
+  assert.deepEqual(tags(studio([piece("n", { note: { kind: "note", text: "x", color: "#fff" } }), piece("s", { sketch: true }), piece("a")])), ["a1"]);
+  assert.match(looks(studio(many, { selection: ["a"], draft: "mira @Imagen 2" })).problem, /Falta la referencia @Imagen 2/);
+  assert.match(looks(studio(many, { draft: "@Imagen 1 @Imagen 2 @Imagen 3 @Imagen 4 @Imagen 5" })).problem, /hasta 4/);
+});
+
+test("proyecto privado: ni una llamada", async () => {
+  const s = studio(undefined, { zone: "private" });
+  const out = await ask(s);
+  assert.equal(out.ok, false);
+  assert.match(out.text, /Los proyectos privados no salen a proveedores externos/);
+  assert.equal(calls.length, 0);
+});
+
+test("si la sesión cambia o la pieza se retira, no sale nada más", async () => {
+  assert.equal((await ask(studio(), context({ isOwner: () => false }))).ok, false);
+  assert.equal((await ask(studio(), context({ isPresent: () => false }))).ok, false);
+  assert.equal(calls.length, 0);
+  let present = true;
+  answers["assets/upload"] = () => ((present = false), reply({ asset_id: OTHER }));
+  assert.equal((await ask(studio([piece("a")]), context({ isPresent: () => present }))).ok, false);
+  assert.ok(!paths().includes("agent"));
+});
+
+test("la conversación previa traduce cada @Imagen a la de ahora y omite lo dicho de una imagen que ya no está", () => {
+  const s = studio([piece("a"), piece("b")], {
+    selection: ["b"],
+    draft: "¿y ahora?",
+    messages: [
+      { id: "1", at: 1, from: "user", agent: true, text: "compara @Imagen 1 y @Imagen 2", refs: [{ id: "a", tag: "@Imagen 1" }, { id: "b", tag: "@Imagen 2" }] },
+      { id: "2", at: 2, from: "noa", agent: true, text: "@Imagen 2 gana", refs: [{ id: "a", tag: "@Imagen 1" }, { id: "b", tag: "@Imagen 2" }] },
+      { id: "3", at: 3, from: "noa", agent: true, text: "La cara de @Imagen 1", refs: [{ id: "retirada", tag: "@Imagen 1" }] },
+      { id: "4", at: 4, from: "user", agent: true, text: "falló", refs: [] },
+      { id: "5", at: 5, from: "noa", agent: true, tone: "error", text: "NOA tardó" },
+    ],
+  });
+  assert.deepEqual(asked(s).history, [
+    { role: "user", text: "compara «pieza a» y @Imagen 1" },
+    { role: "assistant", text: "@Imagen 1 gana" },
+  ]);
+});
+
+test("propuesta sobre @Imagen 2: se renumera en las referencias y en el texto, y /plans recibe «gpt»", async () => {
+  const s = studio([piece("a"), piece("b")], { selection: ["a", "b"], draft: "hazla nocturna" });
+  const request = asked(s);
+  const answer = parseAgentAnswer(offer(), ["@Imagen 1", "@Imagen 2"]);
+  const proposal = studioProposal(answer.proposal, request, s.thread.direction.output);
+  assert.deepEqual(proposal.refs, [{ id: "b", tag: "@Imagen 2" }]);
+  const { plan } = proposalPlan(s.project, s.thread, proposal);
+  assert.deepEqual(plan.errors, []);
+  assert.deepEqual(plan.refs.map((r) => [r.id, r.tag]), [["b", "@Imagen 1"]]);
+  assert.equal(plan.source, "Pasa @Imagen 1 a una escena nocturna y conserva el logo de @Imagen 1.");
+  assert.equal(plan.engine, "gpt-image-2.6-sunburst");
+  assert.deepEqual([plan.output.width, plan.output.height, plan.output.count], [1080, 1350, 1]);
+
+  const out = await submitStudioPlan({ ...plan, requestId: "req-1" }, s.project.assets, context());
+  assert.ok(out.image);
+  const sent = calls.find((c) => c.path === "plans").body;
+  assert.equal(sent.engine, "gpt");
+  assert.equal(sent.refs.length, 1);
+  assert.equal(sent.text, plan.source);
+  assert.ok(!JSON.stringify(calls).includes('"gpt-image-2.6"'));
+});
+
+test("motores: clave de /plans y «auto» sólo entre los conectados", () => {
+  assert.deepEqual(PLAN_ENGINES, { auto: "auto", "gpt-image-2.6": "gpt", "gemini-nano-banana-3": "nbp", "grok-imagine-image-2.0": "grok" });
+  const s = studio([piece("a"), piece("b")]);
+  const plan = (engine, refs, prompt = "Una textura de catálogo") =>
+    proposalPlan(s.project, s.thread, { summary: "x", prompt, engine, width: 1080, height: 1350, refs, needsMask: false }).plan;
+  const [a, b] = [{ id: "a", tag: "@Imagen 1" }, { id: "b", tag: "@Imagen 2" }];
+  assert.deepEqual([plan("auto", []).engine, plan("auto", []).engineKey], ["gpt-image-2.6-flare", "gpt"]);
+  assert.deepEqual([plan("auto", [a, b]).engine, plan("auto", [a, b]).engineKey], ["gemini-nano-banana-3", "nbp"]);
+  assert.equal(plan("gemini-nano-banana-3", [a]).engineKey, "nbp");
+  // Al editar el texto se nombró otro motor: la clave de NOA ya no vale.
+  const edited = plan("gpt-image-2.6", [a], "con @grok, en lima");
+  assert.deepEqual([edited.engine, edited.engineKey], ["grok-imagine-image-2.0", undefined]);
+});
+
+test("una propuesta que apunta a algo que no tiene no se puede crear", () => {
+  const s = studio([piece("a"), piece("b")]);
+  const errors = (extra) =>
+    proposalPlan(s.project, s.thread, { summary: "x", prompt: "Edita @Imagen 2", engine: "auto", width: 1080, height: 1350, refs: [{ id: "b", tag: "@Imagen 2" }], needsMask: false, ...extra }).plan.errors.join(" ");
+  assert.equal(errors({}), "");
+  assert.match(errors({ prompt: "Edita @Imagen 2 como @Imagen 1" }), /@Imagen 1 no es parte de esta propuesta/);
+  assert.match(errors({ refs: [{ id: "borrada", tag: "@Imagen 2" }] }), /ya no está en el proyecto/);
+  assert.match(errors({ refs: [], prompt: "Una toma amplia de la playa" }), /«amplia»/);
+});
+
+test("zonas: la imagen marcada pasa a ser la primera y su nota se renumera", () => {
+  const s = studio([piece("a"), piece("b")], { selection: ["a", "b"] });
+  let thread = addPoint(s.thread, "b", 0.5, 0.5).thread;
+  thread = { ...thread, points: thread.points.map((p) => ({ ...p, note: "como @Imagen 1" })) };
+  const { plan } = proposalPlan(s.project, thread, {
+    summary: "x", prompt: "Cambia el fondo de @Imagen 2 por el de @Imagen 1", engine: "auto", width: 1080, height: 1350,
+    refs: [{ id: "a", tag: "@Imagen 1" }, { id: "b", tag: "@Imagen 2" }], needsMask: true,
+  });
+  assert.deepEqual(plan.refs.map((r) => r.id), ["b", "a"]);
+  assert.equal(plan.source, "Cambia el fondo de @Imagen 1 por el de @Imagen 2");
+  assert.equal(plan.points[0].note, "como @Imagen 2");
+  assert.equal(plan.engineKey, "gpt");
+});
+
+test("respuestas fuera de contrato no llegan al hilo", async () => {
+  const tags = ["@Imagen 1", "@Imagen 2"];
+  for (const bad of [
+    null, "hola", {}, { action: "reply", reply: " " }, { action: "render", reply: "x" }, { action: "canvas_action", reply: "x", canvas_command: "delete" },
+    { action: "propose_render", reply: "x", proposal: null }, offer({ engine: "dall-e" }), offer({ format: "21:9" }), offer({ prompt: "" }),
+    offer({ ref_tags: ["@Imagen 3"] }), offer({ prompt: "usa @Imagen 7" }), offer({ ref_tags: null }),
+  ])
+    assert.equal(parseAgentAnswer(bad, tags), null, JSON.stringify(bad));
+  // Nombrada en el texto pero no en la lista: entra igual, para que no apunte a otra.
+  assert.deepEqual(parseAgentAnswer(offer({ ref_tags: [] }), tags).proposal.tags, ["@Imagen 2"]);
+  answers.agent = () => reply({ action: "render" });
+  assert.match((await ask(studio())).text, /No entendí la respuesta/);
+});
+
+test("errores del servidor: motivo claro, sin reintentar y sin cargos", async () => {
+  for (const [status, detail, expected] of [
+    [401, "x", /sesión venció/],
+    [403, "Sólo el piloto", /no tiene acceso.*Sólo el piloto/],
+    [404, "Not Found", /no está activado/],
+    [404, "Imagen no encontrada.", /^Imagen no encontrada\. No hubo cargos/],
+    [422, "Las imágenes pesan demasiado.", /pesan demasiado\. No/],
+    [422, [{ loc: ["body"], msg: "x" }], /no pudo leer este mensaje/],
+    [502, "El director creativo tardó demasiado. Intenta de nuevo.", /tardó demasiado/],
+    [500, undefined, /no está disponible/],
+  ]) {
+    calls = [];
+    answers.agent = () => reply({ detail }, status);
+    const out = await ask(studio([]));
+    assert.equal(out.ok, false);
+    assert.match(out.text, expected);
+    assert.match(out.text, /No hubo cargos\.$/);
+    assert.equal(calls.filter((c) => c.path === "agent").length, 1);
+  }
+  globalThis.fetch = async () => { throw new DOMException("t", "TimeoutError"); };
+  assert.match((await ask(studio([]))).text, /tardó demasiado/);
+});
+
+test("proyecto del servidor: se usa el que hay; si ya no existe se crea otro y se pregunta ahí", async () => {
+  const known = (id) => context({ project: { ...context().project, serverProjectId: id } });
+  await ask(studio([]), known(PROJECT));
+  assert.deepEqual(paths(), ["agent"]);
+  calls = [];
+  answers.agent = ({ body }) => (body.project_id === OTHER ? reply({ detail: "Proyecto no encontrado." }, 404) : reply(ANSWER));
+  const ctx = known(OTHER);
+  assert.equal((await ask(studio([]), ctx)).ok, true);
+  assert.deepEqual(paths(), ["agent", "projects", "agent"]);
+  assert.deepEqual(ctx.seen.projects, [PROJECT]);
+});
+
+test("una imagen del lienzo que no se puede leer no frena la pregunta; si se la nombró, sí", async () => {
+  const svg = piece("v", { src: "data:image/svg+xml;base64,PHN2Zz4=" });
+  const out = await ask(studio([svg, piece("b")]));
+  assert.deepEqual(calls.at(-1).body.refs.map((r) => r.tag), ["@Imagen 2"]);
+  assert.deepEqual(out.refs.map((r) => r.id), ["b"]);
+  calls = [];
+  const named = await ask(studio([svg, piece("b")], { draft: "describe @Imagen 1" }));
+  assert.match(named.text, /@Imagen 1: usa una imagen PNG, JPG o WebP/);
+  assert.ok(!paths().includes("agent"));
+});
+
+test("Grok con 4:5: el plan sale en 3:4 con aviso y el servidor recibe una medida que coincide", async () => {
+  const s = studio([], { draft: "un afiche", engine: "grok-imagine-image-2.0" });
+  const plan = buildPlan(s.project, s.thread);
+  assert.deepEqual([plan.output.width, plan.output.height], [1080, 1440]);
+  assert.match(plan.warnings.join(" "), /3:4 \(1080 × 1440\)/);
+  assert.equal(s.thread.direction.output.height, 1350);
+  assert.equal(asked(s).format, "3:4");
+  const out = await submitStudioPlan({ ...plan, requestId: "req-1" }, [], context());
+  assert.ok(out.image);
+  assert.deepEqual(calls.find((c) => c.path === "plans").body.output, { count: 1, w: 1080, h: 1440 });
+  assert.equal(calls.find((c) => c.path === "orders").body.aspect_ratio, "3:4");
+});
+
+test("formato: el más parecido; si NOA lo respeta queda la medida exacta, y si no, la del menú", () => {
+  assert.equal(agentFormat({ width: 2520, height: 1080 }), "16:9");
+  assert.equal(agentFormat({ width: 1200, height: 628 }), "16:9");
+  assert.equal(agentFormat({ width: 1000, height: 1000 }), "1:1");
+  const s = studio([], { draft: "un afiche" });
+  const size = (format) => {
+    const { proposal } = parseAgentAnswer(offer({ prompt: "Un afiche", ref_tags: [], format }), []);
+    const { width, height } = studioProposal(proposal, asked(s), s.thread.direction.output);
+    return [width, height];
+  };
+  assert.deepEqual(size("4:5"), [1080, 1350]);
+  assert.deepEqual(size("16:9"), [1920, 1080]);
+});

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   ArrowUp,
+  Bot,
   ChevronDown,
   CircleAlert,
   Clock,
   Folder,
+  Image as ImageIcon,
   MessageCircle,
   PanelLeft,
   Plus,
@@ -16,33 +18,32 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/cn";
 import {
   GROK_MAX_REFS,
+  OUTPUT_FORMATS,
   engineLabel,
+  formatOf,
   type EngineId,
   type StudioMessage,
+  type StudioMode,
   type StudioPlan,
   type StudioProject,
+  type StudioProposal,
   type StudioThread,
 } from "@/lib/noa44StudioTypes";
 import { pieceSrc } from "./board";
 import { StudioBusy } from "./StudioBusy";
 import { StudioEnginePicker } from "./StudioEnginePicker";
 import { StudioMenu } from "./StudioMenu";
+import { StudioProposalCard } from "./StudioProposalCard";
 import "./studio44.css";
 
-const FORMATS: [name: string, ratio: string, width: number, height: number][] = [
-  ["Catálogo", "4:3", 1600, 1200],
-  ["Retrato", "3:4", 1200, 1600],
-  ["Pantalla", "16:9", 1920, 1080],
-  ["Póster", "2:3", 1200, 1800],
-  ["Panorama", "21:9", 2520, 1080],
-  ["Vertical largo", "9:21", 1080, 2520],
-  ["Instagram", "4:5", 1440, 1800],
-  ["Cuadrado", "1:1", 1440, 1440],
-  ["Historias", "9:16", 1440, 2560],
-  ["Google Ads", "1.91:1", 1200, 628],
-  ["Mural", "30:23", 2400, 1840],
-  ["Horizontal", "3:2", 1800, 1200],
+const MODES: { key: StudioMode; label: string; hint: string; Icon: typeof Bot }[] = [
+  { key: "agent", label: "Agente", hint: "Pregunta, compara o pide una propuesta. Se cobra sólo si la creas.", Icon: Bot },
+  { key: "image", label: "Imagen", hint: "Tu texto va directo al motor. Se cobra al crear.", Icon: ImageIcon },
 ];
+
+/** Texto de NOA con sus **negritas**. Nada más: un enlace o una imagen de su respuesta no se carga. */
+const spoken = (text: string) =>
+  text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <b key={i}>{part}</b> : part.replace(/^[ \t]*[*-] /gm, "• ").replace(/^#+ /gm, "")));
 
 /** Los tres trazos del prototipo que no existen igual en la librería de íconos. */
 const GLYPHS = {
@@ -65,6 +66,15 @@ export interface StudioChatProps {
   /** Plan calculado con el borrador actual. */
   plan: StudioPlan;
   busy: boolean;
+  /** NOA está respondiendo una pregunta, de este hilo o de otro. */
+  asking: "here" | "elsewhere" | null;
+  mode: StudioMode;
+  onMode: (mode: StudioMode) => void;
+  /** Le pregunta a NOA. No genera ni cobra. */
+  onAsk: () => void;
+  /** Aprueba la propuesta de este mensaje: aquí sí se cobra. */
+  onApprove: (message: StudioMessage) => void;
+  onProposal: (messageId: string, change: Partial<StudioProposal>) => void;
   /** Hubo un envío cuya respuesta se perdió (se salió del lienzo). */
   unconfirmed: boolean;
   /** Solicitud por la que se está preguntando al servidor. */
@@ -97,7 +107,7 @@ export interface StudioChatProps {
 
 /** Conversación del hilo y compositor con las referencias `@Imagen N`. */
 export function StudioChat(props: StudioChatProps) {
-  const { project, thread, plan, busy, unconfirmed, recovering, saved, prompt } = props;
+  const { project, thread, plan, busy, asking, mode, unconfirmed, recovering, saved, prompt } = props;
   const box = useRef<HTMLDivElement>(null);
   const hasKeyboard = useMediaQuery("(pointer: fine)");
   /** Se acaba de escribir una arroba: se ofrecen las imágenes. */
@@ -107,9 +117,15 @@ export function StudioChat(props: StudioChatProps) {
   const images = project.assets.filter((a) => !a.note);
   const grokOver = plan.engine === "grok-imagine-image-2.0" && thread.selection.length > GROK_MAX_REFS;
   const live = busy && !unconfirmed;
-  const ready = !busy && Boolean(thread.draft.trim() || thread.points.some((p) => p.note.trim()));
-  const { width, height, count } = thread.direction.output;
-  const format = FORMATS.find(([, , w, h]) => Math.abs((w * height) / (h * width) - 1) < 0.01);
+  const agent = mode === "agent";
+  const { Icon: ModeIcon, label: modeLabel } = MODES.find((m) => m.key === mode)!;
+  const waiting = asking !== null || (!agent && busy);
+  const ready = !waiting && Boolean(thread.draft.trim() || (!agent && thread.points.some((p) => p.note.trim())));
+  const submit = agent ? props.onAsk : props.onSend;
+  // La medida del plan, no la elegida: Grok cambia 4:5 por 3:4.
+  const { width, height, count } = plan.output;
+  const format = formatOf(width, height);
+  const resized = height !== thread.direction.output.height;
   const title = /^Hilo \d+$/.test(thread.name)
     ? thread.messages.find((m) => m.from === "user")?.text || "Conversación nueva"
     : thread.name;
@@ -123,7 +139,7 @@ export function StudioChat(props: StudioChatProps) {
     const el = box.current;
     if (el && thread.messages.length) el.scrollTop = el.scrollHeight;
   };
-  useEffect(toEnd, [thread.messages.length, thread.id, busy]);
+  useEffect(toEnd, [thread.messages.length, thread.id, busy, asking]);
 
   const recover = (requestId: string | undefined) =>
     requestId &&
@@ -140,7 +156,7 @@ export function StudioChat(props: StudioChatProps) {
       return (
         <div className="nx-note" data-tone={m.tone} role="alert">
           {m.tone === "error" ? <CircleAlert aria-hidden /> : <TriangleAlert aria-hidden />}
-          <b>{m.tone === "error" ? "No se creó la imagen" : "Envío sin confirmar"}</b>
+          <b>{m.agent ? "NOA no pudo responder" : m.tone === "error" ? "No se creó la imagen" : "Envío sin confirmar"}</b>
           <p>{m.text}</p>
           {m.replyTo && open.has(m.replyTo) && lastReply.get(m.replyTo) === m.id && !live && (
             <div className="nx-actions">{recover(m.replyTo)}</div>
@@ -149,7 +165,19 @@ export function StudioChat(props: StudioChatProps) {
       );
     return (
       <>
-        <p>{m.text}</p>
+        <p>{m.agent ? spoken(m.text) : m.text}</p>
+        {m.proposal && (
+          <StudioProposalCard
+            project={project}
+            thread={thread}
+            offer={m.proposal}
+            disabled={busy || asking !== null}
+            onChange={(change) => props.onProposal(m.id, change)}
+            onApprove={() => props.onApprove(m)}
+            onOpenPiece={props.onOpenPiece}
+          />
+        )}
+        {m.note && <small>{m.note}</small>}
         {piece && (
           <div className="nx-row">
             <button type="button" onClick={() => props.onOpenPiece(piece.id)} aria-label={`Ver en el lienzo: ${piece.name}`}>
@@ -197,7 +225,7 @@ export function StudioChat(props: StudioChatProps) {
           <div className="welcome44">
             <Glyph name="spark" />
             <strong>¿Qué vamos a diseñar?</strong>
-            <p>Describe tu idea aquí. Añade una imagen o escribe @ para elegir una referencia.</p>
+            <p>{agent && "Pregúntale a NOA o cuéntale tu idea: te responde y te propone, y sólo se cobra lo que apruebes. "}{!agent && "Describe tu idea aquí. "}Añade una imagen o escribe @ para elegir una referencia.</p>
             <button type="button" onClick={props.onAddImages}>
               <Plus />
               Añadir imágenes
@@ -211,13 +239,13 @@ export function StudioChat(props: StudioChatProps) {
         {thread.messages.map((m) =>
           m.from === "user" ? (
             <div key={m.id} className="nx-user">
-              {m.plan && m.plan.refs.length > 0 && (
+              {(m.plan?.refs ?? m.refs ?? []).length > 0 && (
                 <div className="msgRefs44">
-                  {m.plan.refs.map((r) => {
+                  {(m.plan?.refs ?? m.refs ?? []).map((r) => {
                     const asset = byId.get(r.id);
                     return (
                       asset && (
-                        <button key={r.id} type="button" title={r.name} onClick={() => props.onOpenPiece(r.id)}>
+                        <button key={r.id} type="button" title={asset.name} onClick={() => props.onOpenPiece(r.id)}>
                           <img src={pieceSrc(asset)} alt="" />
                           {r.tag}
                         </button>
@@ -256,6 +284,12 @@ export function StudioChat(props: StudioChatProps) {
               {answer(m)}
             </div>
           ),
+        )}
+        {asking === "here" && (
+          <div className="nx-answer" role="status">
+            <img src="/brand/noa-wordmark.svg" alt="NOA" draggable={false} />
+            <p className="nx-thinking">Mirando tu lienzo…</p>
+          </div>
         )}
         {live && (
           <div className="nx-answer">
@@ -369,6 +403,11 @@ export function StudioChat(props: StudioChatProps) {
               Grok acepta hasta {GROK_MAX_REFS} imágenes. Quita referencias o cambia el motor.
             </p>
           )}
+          {resized && (
+            <p role="status" className="px-1 text-[12px] text-[var(--color-warning)]">
+              Grok no admite 4:5: se crea en 3:4 ({width} × {height}).
+            </p>
+          )}
           <textarea
             ref={prompt}
             id="nxPrompt"
@@ -388,13 +427,17 @@ export function StudioChat(props: StudioChatProps) {
               }
               if (e.key === "Enter" && !e.shiftKey && hasKeyboard && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                if (ready) props.onSend();
+                if (ready) submit();
               }
             }}
             rows={2}
             maxLength={4000}
             placeholder={
-              thread.selection.length
+              agent
+                ? thread.selection.length
+                  ? "Pregunta o pide un cambio sobre @Imagen 1…"
+                  : "Pregunta, compara o pide una imagen…"
+                : thread.selection.length
                 ? "¿Qué quieres cambiar en @Imagen 1?"
                 : "Describe tu imagen o escribe @ para elegir una referencia…"
             }
@@ -419,19 +462,37 @@ export function StudioChat(props: StudioChatProps) {
             >
               @
             </button>
+            <StudioMenu
+              title="Creación"
+              trigger={
+                <button type="button" id="nxMode" aria-label={`Modo: ${modeLabel}`} title={`Modo ${modeLabel}`}>
+                  <ModeIcon />
+                  <span>{modeLabel}</span>
+                  <ChevronDown />
+                </button>
+              }
+              options={MODES.map(({ key, label, hint, Icon }) => ({
+                key,
+                label,
+                hint,
+                icon: <Icon />,
+                on: key === mode,
+                onSelect: () => props.onMode(key),
+              }))}
+            />
             <span className="flex-1" />
             <StudioEnginePicker value={thread.engine} resolved={plan.engine} onChange={props.onEngine} />
             <button
               type="button"
               id="nxGo"
-              aria-label="Crear imagen (se cobra)"
-              title="Crear imagen (se cobra)"
+              aria-label={agent ? "Preguntar a NOA (gratis)" : "Crear imagen (se cobra)"}
+              title={agent ? "Preguntar a NOA (gratis)" : "Crear imagen (se cobra)"}
               aria-describedby="nxCharge"
-              aria-busy={busy}
+              aria-busy={waiting}
               disabled={!ready}
-              onClick={props.onSend}
+              onClick={submit}
             >
-              {busy ? <Clock /> : <ArrowUp />}
+              {waiting ? <Clock /> : <ArrowUp />}
             </button>
           </div>
         </div>
@@ -446,7 +507,7 @@ export function StudioChat(props: StudioChatProps) {
               </button>
             }
             options={[
-              ...FORMATS.map(([name, ratio, w, h]) => ({
+              ...OUTPUT_FORMATS.map(([name, ratio, w, h]) => ({
                 key: ratio,
                 label: `${name} · ${ratio}`,
                 hint: `${w} × ${h} px`,
@@ -464,27 +525,37 @@ export function StudioChat(props: StudioChatProps) {
               },
             ]}
           />
-          <StudioMenu
-            title="Cantidad"
-            note="Por ahora se crea y se cobra 1 por envío."
-            width={220}
-            trigger={
-              <button type="button" id="nxCount" aria-label={`Cantidad: ${count}`}>
-                {count} img
-                <ChevronDown />
-              </button>
-            }
-            options={[1, 2, 3, 4].map((n) => ({
-              key: String(n),
-              label: `${n} ${n === 1 ? "imagen" : "imágenes"}`,
-              on: n === count,
-              onSelect: () => props.onOutput({ count: n }),
-            }))}
-          />
-          <small id="nxConnection" title={`Se cobra al crear, con ${engineLabel(plan.engine)}`}>
-            <b id="nxCharge">Se cobra al crear</b>
-            <span>{engineLabel(plan.engine)}</span>
-          </small>
+          {/* Una propuesta siempre es de una imagen. */}
+          {!agent && (
+            <StudioMenu
+              title="Cantidad"
+              note="Por ahora se crea y se cobra 1 por envío."
+              width={220}
+              trigger={
+                <button type="button" id="nxCount" aria-label={`Cantidad: ${count}`}>
+                  {count} img
+                  <ChevronDown />
+                </button>
+              }
+              options={[1, 2, 3, 4].map((n) => ({
+                key: String(n),
+                label: `${n} ${n === 1 ? "imagen" : "imágenes"}`,
+                on: n === count,
+                onSelect: () => props.onOutput({ count: n }),
+              }))}
+            />
+          )}
+          {agent ? (
+            <small id="nxConnection" data-free title="Pregunta o analiza gratis · Se cobra solo al crear">
+              <b id="nxCharge">Pregunta o analiza gratis</b>
+              <span>Se cobra solo al crear</span>
+            </small>
+          ) : (
+            <small id="nxConnection" title={`Se cobra al crear, con ${engineLabel(plan.engine)}`}>
+              <b id="nxCharge">Se cobra al crear</b>
+              <span>{engineLabel(plan.engine)}</span>
+            </small>
+          )}
           <small id="nxThreadStatus">{saved}</small>
         </div>
       </div>

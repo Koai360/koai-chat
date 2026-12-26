@@ -132,6 +132,12 @@ function svg() {
   return request;
 }
 
+const panorama = () => {
+  const request = order([], { draft: "@grok un afiche" });
+  request.plan.output = { ...request.plan.output, width: 2520, height: 1080 };
+  return request;
+};
+
 test("privado, zonas sin máscara confirmada, motor sin conectar o formato imposible: no sale ni una llamada", async () => {
   for (const request of [
     order([], { draft: "un catálogo de gorras" }),
@@ -139,7 +145,7 @@ test("privado, zonas sin máscara confirmada, motor sin conectar o formato impos
     order([piece("a")], { draft: "vectoriza @Imagen 1" }),
     order([piece("a")], { zone: "private" }),
     order([piece("a")], { points: true }),
-    order([], { draft: "@grok un afiche" }),
+    panorama(),
   ]) {
     const out = await send(request);
     assert.equal(out.sent, false);

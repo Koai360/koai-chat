@@ -47,6 +47,58 @@ export const isEngineId = (v: unknown): v is EngineId => ENGINES.some((e) => e.i
 
 /* ------------------------------------------------------------------ modelo */
 
+/* ------------------------------------------------------------------ salida */
+
+/** Formatos del menú: nombre, proporción y medida en píxeles. */
+export const OUTPUT_FORMATS: readonly (readonly [name: string, ratio: string, width: number, height: number])[] = [
+  ["Catálogo", "4:3", 1600, 1200],
+  ["Retrato", "3:4", 1200, 1600],
+  ["Pantalla", "16:9", 1920, 1080],
+  ["Póster", "2:3", 1200, 1800],
+  ["Panorama", "21:9", 2520, 1080],
+  ["Vertical largo", "9:21", 1080, 2520],
+  ["Instagram", "4:5", 1440, 1800],
+  ["Cuadrado", "1:1", 1440, 1440],
+  ["Historias", "9:16", 1440, 2560],
+  ["Google Ads", "1.91:1", 1200, 628],
+  ["Mural", "30:23", 2400, 1840],
+  ["Horizontal", "3:2", 1800, 1200],
+];
+
+const sameRatio = (width: number, height: number, w: number, h: number, margin: number) =>
+  Math.abs((w * height) / (h * width) - 1) < margin;
+
+export const formatOf = (width: number, height: number) =>
+  OUTPUT_FORMATS.find(([, , w, h]) => sameRatio(width, height, w, h, 0.01));
+
+/* ------------------------------------------------------------- modo Agente */
+
+/** `agent`: NOA mira, responde y propone, sin cobrar. `image`: el texto va directo al motor. */
+export type StudioMode = "agent" | "image";
+
+/** Motores que nombra `POST /api/noa44/agent`. No son los de `/plans`: ver `noa44Agent.ts`. */
+export type AgentEngine = "auto" | "gpt-image-2.6" | "gemini-nano-banana-3" | "grok-imagine-image-2.0";
+
+/** Imagen con la etiqueta que tenía en ese mensaje. Sin nombre: si se retira, aquí no queda nada suyo. */
+export interface TaggedRef {
+  id: string;
+  tag: string;
+}
+
+/** Lo que NOA propone crear. No se envía ni se cobra hasta que la persona lo aprueba. */
+export interface StudioProposal {
+  summary: string;
+  /** Nombra las imágenes con las etiquetas de `refs`; se renumeran al crear el plan. */
+  prompt: string;
+  engine: AgentEngine;
+  width: number;
+  height: number;
+  refs: TaggedRef[];
+  needsMask: boolean;
+  /** Ausente: espera una decisión. */
+  state?: "approved" | "discarded";
+}
+
 export type StudioZone = "general" | "private";
 
 export const ROLES = [
@@ -188,6 +240,13 @@ export interface StudioMessage {
   replyTo?: string;
   /** En el pedido: su orden, mientras no se sepa cómo terminó. */
   order?: StudioOrder;
+  /** Pregunta o respuesta del modo Agente: no genera ni cobra. */
+  agent?: true;
+  /** Imágenes que NOA miró para este mensaje. */
+  refs?: TaggedRef[];
+  proposal?: StudioProposal;
+  /** Lo que NOA hizo en el lienzo. */
+  note?: string;
 }
 
 export interface StudioThread {
@@ -199,6 +258,8 @@ export interface StudioThread {
   selection: string[];
   points: StudioPoint[];
   engine: EngineId;
+  /** Ausente: el de fábrica (`threadMode`). */
+  mode?: StudioMode;
   direction: ArtDirection;
   /** Id de la solicitud enviada cuya respuesta todavía no se registró. */
   pending?: string;
@@ -275,6 +336,10 @@ export function newProject(name: string, client: string, zone: StudioZone, now: 
     activeThreadId: thread.id,
   };
 }
+
+/** Lo normal es conversar con NOA. Un proyecto privado no sale a ningún proveedor: ahí no hay agente que ofrecer. */
+export const threadMode = (p: Pick<StudioProject, "zone">, t: Pick<StudioThread, "mode">): StudioMode =>
+  t.mode ?? (p.zone === "general" ? "agent" : "image");
 
 export const activeThread = (p: StudioProject): StudioThread =>
   p.threads.find((t) => t.id === p.activeThreadId) ?? p.threads[0];
@@ -501,6 +566,8 @@ export interface StudioPlan {
   engine: Exclude<EngineId, "auto">;
   /** Id de modelo que espera `prepareRequest` de `motor-noa.mjs`. */
   model: string;
+  /** Clave corta para `POST /plans` cuando el motor lo propuso NOA; sin ella va `engine`. */
+  engineKey?: "gpt" | "nbp" | "grok";
   /** Lo pone el envío; sirve de llave de idempotencia. */
   requestId?: string;
   selection: "auto" | "explicit";
@@ -626,7 +693,12 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
     warnings.push("Flare crea desde cero. Para editar con referencias usa Sunburst.");
 
   const brand = project.brand;
-  const output = thread.direction.output;
+  let output = thread.direction.output;
+  // Grok no tiene 4:5, el formato de fábrica: se pide el vecino y se avisa, en vez de rechazar el envío.
+  if (engine === "grok-imagine-image-2.0" && sameRatio(output.width, output.height, 4, 5, 0.03)) {
+    output = { ...output, height: Math.round((output.width * 4) / 3) };
+    warnings.push(`Grok no admite 4:5: la imagen se crea en 3:4 (${output.width} × ${output.height}).`);
+  }
   const copy = thread.direction.copy.trim();
   const keep =
     thread.direction.keep.trim() ||

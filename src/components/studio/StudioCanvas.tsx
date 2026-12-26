@@ -11,7 +11,7 @@ import { ImagePlus } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/cn";
-import { MAX_POINTS, isSketch, type StudioAsset, type StudioNote, type StudioPoint } from "@/lib/noa44StudioTypes";
+import { MAX_POINTS, type StudioAsset, type StudioNote, type StudioPoint } from "@/lib/noa44StudioTypes";
 import { CORNERS, boundsOf, boxOf, overlaps, pieceSrc, resizeBox, strokePath, versionOf, type Box, type Corner } from "./board";
 import { TapBar, ToolsBar, ZoomBar, type CanvasTool } from "./CanvasBars";
 import { shortcutBlocked } from "./shortcuts";
@@ -159,8 +159,8 @@ export function StudioCanvas({
   const coarse = useMediaQuery("(pointer: coarse)");
   const compact = size.w < 610;
   const touch = compact || coarse;
-  /** Sin ancho para el zoom al lado de las herramientas: sube por encima del dock. */
-  const narrow = size.w < 730;
+  /** Sin ancho para el zoom al lado de las herramientas (más grandes al tacto): sube a un tercer piso del dock. */
+  const narrow = size.w < (coarse ? 900 : 760);
   /** Con poco alto (teclado o conversación grande) queda lo imprescindible. */
   const short = size.h < 300;
 
@@ -353,7 +353,13 @@ export function StudioCanvas({
       setDrag(null);
       if (end?.kind === "move") onMove(end.ids, end.dx, end.dy);
       else if (end?.kind === "resize") onResize(end.id, end.box);
-      else if (end?.kind === "draw") onDraw(end.path, PENCIL / view.k, view.k);
+      else if (end?.kind === "draw") {
+        // Escape a mitad del trazo lo cancela.
+        if (tool !== "draw") return;
+        // Quien dibuja sigue en el mismo encuadre.
+        autoFit.current = false;
+        onDraw(end.path, PENCIL / view.k, view.k);
+      }
       else if (end) onPick(assets.filter((a) => overlaps(boxOf(a), end.box)).map((a) => a.id), g.additive);
       return;
     }
@@ -410,6 +416,8 @@ export function StudioCanvas({
       view.y + (chosenBounds.y + chosenBounds.h) * view.k > 0,
   };
 
+  const zoom = <ZoomBar zoom={view.k} onZoom={(k) => zoomTo(() => k)} onStep={(factor) => zoomTo((k) => k * factor)} onFit={fitAll} />;
+
   return (
     <div
       className={cn("relative size-full overflow-hidden bg-black", dropping && "outline-2 -outline-offset-2 outline-[var(--color-brand-cyan)]")}
@@ -454,7 +462,7 @@ export function StudioCanvas({
           {assets.map((a, i) => {
             const { x, y, w, h } = shown(a);
             // El damero es opaco: encima de otra pieza taparía lo que el PNG exportado sí deja ver.
-            const checkered = !a.note && !isSketch(a) && !assets.slice(0, i).some((b) => overlaps(shown(a), shown(b)));
+            const checkered = !a.note && !a.sketch && !assets.slice(0, i).some((b) => overlaps(shown(a), shown(b)));
             const order = selection.indexOf(a.id);
             const isPicked = picked.includes(a.id);
             const wide = w * view.k;
@@ -571,7 +579,7 @@ export function StudioCanvas({
               </div>
             );
           })}
-          {drag?.kind === "draw" && (
+          {drag?.kind === "draw" && tool === "draw" && (
             <svg aria-hidden data-stroke className="pointer-events-none absolute left-0 top-0 size-px overflow-visible">
               <path d={strokePath(drag.path)} fill="none" stroke={ink} strokeWidth={PENCIL / view.k} strokeLinecap="round" strokeLinejoin="round" />
             </svg>
@@ -632,6 +640,7 @@ export function StudioCanvas({
           short && "bottom-2",
         )}
       >
+        {narrow && !short && <div className="self-end">{zoom}</div>}
         {(tool === "mark" || tool === "draw") && (
           <p role="status" className="rounded-full bg-[var(--color-bg-elevated)]/95 px-3 py-1 text-[12px] text-white/90">
             {tool === "mark" ? `Toca las zonas a cambiar · ${points.length}/${MAX_POINTS}` : "Dibuja un trazo: queda como una pieza transparente"}
@@ -649,11 +658,7 @@ export function StudioCanvas({
           />
         )}
       </div>
-      {!short && (
-        <div className={cn("pointer-events-none absolute right-2 md:right-4", narrow ? "bottom-[134px]" : "bottom-[22px]")}>
-          <ZoomBar zoom={view.k} onZoom={(k) => zoomTo(() => k)} onStep={(factor) => zoomTo((k) => k * factor)} onFit={fitAll} />
-        </div>
-      )}
+      {!short && !narrow && <div className="pointer-events-none absolute bottom-[22px] right-4">{zoom}</div>}
     </div>
   );
 }

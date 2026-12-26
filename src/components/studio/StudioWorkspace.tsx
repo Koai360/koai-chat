@@ -51,7 +51,7 @@ import {
   addVersion,
   alignRow,
   arrangeGrid,
-  creditOf,
+  creditsOf,
   duplicatePieces,
   editNote,
   editPiece,
@@ -193,7 +193,7 @@ export function StudioWorkspace({
   const page = activePage(project);
   const layers = useMemo(() => pageAssets(project, page.id), [project, page.id]);
   const shown = useMemo(() => layers.filter((a) => !a.hidden), [layers]);
-  const credits = useMemo(() => new Map(shown.map((a) => [a.id, creditOf(project, a)])), [project, shown]);
+  const credits = useMemo(() => creditsOf(project, shown), [project, shown]);
   /** Lo elegido en el tablero, que no es lo mismo que las referencias del hilo. */
   const [picks, setPicks] = useState({ thread: thread.id, page: page.id, ids: thread.selection });
   if (picks.thread !== thread.id || picks.page !== page.id)
@@ -484,7 +484,7 @@ export function StudioWorkspace({
     try {
       const { box, ...image } = strokePng(path, { width, scale, color: project.brand.accent });
       const id = newId("a");
-      track((p) => ({ ...p, assets: [...p.assets, { id, name: "Boceto", operation: "Boceto", page: page.id, ...image, ...box }] }));
+      track((p) => ({ ...p, assets: [...p.assets, { id, name: "Boceto", sketch: true, page: page.id, ...image, ...box }] }));
       setPicked([id]);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "No se pudo guardar el trazo.");

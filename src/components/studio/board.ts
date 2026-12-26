@@ -9,7 +9,6 @@ import {
   engineLabel,
   galleryOrigin,
   isEngineId,
-  isSketch,
   mentionedReferences,
   newId,
   pageAssets,
@@ -188,25 +187,32 @@ const sizeName = (width: number, height: number) => {
 };
 
 /**
- * Segunda línea de la etiqueta de una pieza: con qué se hizo y a qué tamaño quedó. El motor es el que
+ * Segunda línea de la etiqueta de cada pieza: con qué se hizo y a qué tamaño quedó. El motor es el que
  * contestó el servidor o, si no se reconoce, el del pedido; una versión hereda el de su original y dice qué se le hizo.
  */
-export function creditOf(p: StudioProject, a: StudioAsset): { source: string; detail: string } {
+export function creditsOf(p: StudioProject, assets: readonly StudioAsset[]): Map<string, { source: string; detail: string }> {
   const messages = p.threads.flatMap((t) => t.messages);
-  const engineOf = (id: string) => {
-    const reply = messages.find((m) => m.result?.assetId === id);
-    const used = reply?.result?.detail.split(" · ")[0];
-    if (isEngineId(used)) return engineLabel(used);
-    const plan = reply && messages.find((m) => m.plan?.requestId && m.plan.requestId === reply.replyTo)?.plan;
-    return plan && engineLabel(plan.engine);
-  };
-  const first = p.assets.find((x) => x.id === rootOf(a)) ?? a;
-  const source =
-    engineOf(a.id) ??
-    engineOf(first.id) ??
-    (isSketch(first) ? "Dibujo a mano" : first.operation === "Generada" ? "Imagen generada" : galleryOrigin(a) ? "Imagen de galería" : "Archivo");
-  const made = versionOf(a) > 1 && a.operation ? `${a.operation} · ` : "";
-  return { source, detail: made + sizeName(a.width, a.height) };
+  const asked = new Map(messages.flatMap((m) => (m.plan?.requestId ? [[m.plan.requestId, m.plan.engine] as const] : [])));
+  const engines = new Map<string, string>();
+  for (const { result, replyTo } of messages) {
+    if (!result) continue;
+    const used = result.detail.split(" · ")[0];
+    const engine = isEngineId(used) ? used : asked.get(replyTo ?? "");
+    if (engine) engines.set(result.assetId, engineLabel(engine));
+  }
+  const byId = new Map(p.assets.map((a) => [a.id, a]));
+  return new Map(
+    assets.map((a) => {
+      // El original pudo borrarse del tablero: su respuesta sigue en la conversación.
+      const first = byId.get(rootOf(a)) ?? a;
+      const source =
+        engines.get(a.id) ??
+        engines.get(rootOf(a)) ??
+        (a.sketch ? "Dibujo a mano" : first.operation === "Generada" ? "Imagen generada" : galleryOrigin(a) ? "Imagen de galería" : "Archivo");
+      const made = versionOf(a) > 1 && a.operation ? `${a.operation} · ` : "";
+      return [a.id, { source, detail: made + sizeName(a.width, a.height) }];
+    }),
+  );
 }
 
 /** Trazo suave que pasa por el medio de cada par de puntos. Sirve para el SVG y para el lienzo. */

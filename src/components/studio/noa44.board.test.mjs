@@ -6,7 +6,7 @@ import {
   retireGalleryPieces, updateThread,
 } from "../../lib/noa44StudioTypes.ts";
 import {
-  addNote, addPage, addVersion, alignRow, arrangeGrid, boxOf, creditOf, drawNote, duplicatePieces, editNote, familyOf, moveBy,
+  addNote, addPage, addVersion, alignRow, arrangeGrid, boxOf, creditsOf, drawNote, duplicatePieces, editNote, familyOf, moveBy,
   overlaps, placeBoxes, referencesFor, removePage, removePieces, resizeBox, shiftLayer, stackPieces, strokePath, withReferences,
 } from "./board.ts";
 import { EMPTY_HISTORY, applyStep, boardStep, forgetPieces, pushStep, redoStep, undoStep } from "./boardHistory.ts";
@@ -347,20 +347,23 @@ test("ficha de la pieza: motor del pedido, procedencia y tamaño real", () => {
     piece("made", { width: 1254, height: 1254 }),
     piece("v2", { root: "made", version: 2, operation: "Recorte", width: 2048, height: 2048 }),
     piece("photo", { sourceId: "g-1", origin: "gallery" }),
-    piece("mine", { operation: "Boceto" }),
+    piece("mine", { sketch: true }),
     piece("file"),
   );
   p.threads[0].messages = [
     { id: "u", role: "user", text: "x", plan: { requestId: "r1", engine: "gpt-image-2.6-flare" } },
     { id: "n", role: "assistant", text: "ok", replyTo: "r1", result: { assetId: "made", detail: "gpt-image-2.6-flare · Costo pendiente de confirmar." } },
   ];
-  p.assets.push(piece("mine2", { root: "mine", version: 2, operation: "Girar" }), piece("old", { operation: "Generada" }));
-  const credit = (id) => creditOf(p, byId(p, id));
+  p.assets.push(piece("mine2", { root: "mine", version: 2, operation: "Girar", sketch: true }), piece("old", { operation: "Generada" }));
+  const credit = (id) => creditsOf(p, p.assets).get(id);
   assert.deepEqual(credit("made"), { source: "GPT Image 2.6 Flare", detail: "1K" });
   assert.deepEqual(credit("v2"), { source: "GPT Image 2.6 Flare", detail: "Recorte · 2K" });
   assert.equal(credit("mine").source, "Dibujo a mano");
   assert.deepEqual(credit("mine2"), { source: "Dibujo a mano", detail: "Girar · 1K" });
   assert.equal(credit("old").source, "Imagen generada");
+  // Sin el original en el tablero, la versión conserva su motor.
+  p.assets = p.assets.filter((a) => a.id !== "made");
+  assert.equal(credit("v2").source, "GPT Image 2.6 Flare");
   assert.equal(credit("file").source, "Archivo");
   assert.equal(credit("photo").source, "Imagen de galería");
 });
@@ -371,14 +374,17 @@ test("ficha: manda el motor que contestó el servidor, también en una copia sin
     { id: "u", from: "user", text: "x", plan: { requestId: "r1", engine: "gpt-image-2.6-flare" } },
     { id: "n", from: "noa", text: "ok", replyTo: "r1", result: { assetId: "x", detail: "gemini-nano-banana-3 · Costo" } },
   ];
-  assert.equal(creditOf(p, p.assets[0]).source, "Nano Banana 3");
+  assert.equal(creditsOf(p, p.assets).get("x").source, "Nano Banana 3");
   p.threads[0].messages = [{ id: "n", from: "noa", text: "ok", result: { assetId: "x", detail: "gemini-nano-banana-3 · Costo" } }];
-  assert.equal(creditOf(p, p.assets[0]).source, "Nano Banana 3");
+  assert.equal(creditsOf(p, p.assets).get("x").source, "Nano Banana 3");
 });
 
 test("la portada no es un trazo si hay otra imagen", () => {
-  const draw = piece("draw", { operation: "Boceto" });
+  const draw = piece("draw", { sketch: true });
   assert.equal(coverOf(sample(piece("a"), draw)).id, "a");
+  const twice = duplicatePieces(sample(piece("a"), draw), ["draw"]).project;
+  assert.equal(twice.assets.length, 3);
+  assert.equal(coverOf(twice).id, "a");
   assert.equal(coverOf(sample(draw)).id, "draw");
 });
 

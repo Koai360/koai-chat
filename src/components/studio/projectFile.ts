@@ -168,6 +168,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
       ...(typeof a.root === "string" && { root: assetId(a.root) }),
       ...(a.version !== undefined && { version: Math.round(finite(a.version, 1, 1e6, "Versión")) }),
       ...(typeof a.operation === "string" && { operation: text(a.operation, 80) }),
+      ...(a.sketch === true && { sketch: true }),
     }];
   });
   const imageIds = new Set(assets.filter((a) => !a.note).map((a) => a.id));

@@ -477,6 +477,15 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     assert.equal(await tools.getByRole("button", { name: /^Seleccionar/ }).getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Control+z");
     await made.waitFor({ state: "detached" });
+    // Escape a mitad del trazo lo cancela.
+    await page.keyboard.press("b");
+    await page.mouse.move(one.x, one.y);
+    await page.mouse.down();
+    await page.mouse.move(one.x + 60, one.y + 40, { steps: 4 });
+    await page.keyboard.press("Escape");
+    await page.mouse.move(one.x + 90, one.y + 60, { steps: 2 });
+    await page.mouse.up();
+    assert.equal(await work.locator("[data-asset]").count(), 1);
     // Un clic sin arrastrar no deja nada; Escape sale del lápiz.
     await page.mouse.click(one.x, one.y);
     await page.keyboard.press("b");
@@ -484,8 +493,36 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     assert.equal(await tools.getByRole("button", { name: /^Lápiz/ }).getAttribute("aria-pressed"), "false");
     assert.equal(await work.locator("[data-asset]").count(), 1);
     assert.deepEqual(api.writes, []);
+    // El encuadre no salta al soltar, aunque sea lo primero del tablero.
+    await work.getByRole("button", { name: "Volver" }).click();
+    const blank = await project(page, "Vacío");
+    const zoom = () => bar(blank, "Zoom").innerText();
+    const k = await zoom();
+    await page.keyboard.press("b");
+    await drag(page, { x: 700, y: 330 }, 60, 40);
+    await piece(blank, "Boceto").waitFor();
+    await page.waitForTimeout(150);
+    assert.equal(await zoom(), k);
+    near((await middle(piece(blank, "Boceto"))).x, 730, 4);
     await ctx.close();
   });
+
+  for (const [width, height, touch] of [[390, 844, true], [667, 760, true], [740, 1000, true], [1024, 768, true], [1100, 800, false], [1280, 800, false]])
+    test(`las barras del lienzo no se tapan a ${width} px${touch ? " (táctil)" : ""}`, async () => {
+      const { ctx, page } = await start([], { viewport: { width, height }, hasTouch: touch, isMobile: touch });
+      const work = await project(page, "Barras", ["uno"]);
+      for (const mode of ["Lápiz", "Marcar"]) {
+        await work.getByRole("button", { name: new RegExp(`^${mode}`) }).first().click();
+        await work.getByRole("status").filter({ hasText: /trazo|zonas/ }).waitFor();
+        const boxes = [["aviso", await work.getByRole("status").filter({ hasText: /trazo|zonas/ }).boundingBox()]];
+        for (const el of await work.getByRole("toolbar").all()) boxes.push([await el.getAttribute("aria-label"), await el.boundingBox()]);
+        for (const [i, [n1, a]] of boxes.entries())
+          for (const [n2, b] of boxes.slice(i + 1))
+            assert.ok(a.x + a.width <= b.x + 1 || b.x + b.width <= a.x + 1 || a.y + a.height <= b.y + 1 || b.y + b.height <= a.y + 1, `${mode}: ${n1} tapa ${n2}`);
+        await work.getByRole("button", { name: mode === "Lápiz" ? /^Lápiz/ : /^(Listo|Marcar)$/ }).first().click();
+      }
+      await ctx.close();
+    });
 
   test("galería: filtros, orden, columnas e importar a un lienzo nuevo", async () => {
     const { ctx, page, api } = await start(["vela", "bolso", "taza"], { viewport: { width: 1440, height: 900 } });
@@ -512,6 +549,16 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     const work = page.getByRole("dialog", { name: /^Lienzo de / });
     await piece(work, "llavero").waitFor();
     assert.deepEqual(api.writes, []);
+    await ctx.close();
+  });
+
+  test("galería a 320 px: con todo elegido, «Eliminar» se ve entero", async () => {
+    const { ctx, page } = await start(Array.from({ length: 24 }, (_, i) => `n${i}`), { viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
+    await page.evaluate(() => (location.hash = "#/galeria"));
+    await page.getByRole("button", { name: "Seleccionar" }).tap();
+    await page.getByRole("button", { name: "Todas", exact: true }).tap();
+    const erase = await page.getByRole("button", { name: /Eliminar/ }).boundingBox();
+    assert.ok(erase.x >= 0 && erase.x + erase.width <= 320.5, `termina en ${erase.x + erase.width}`);
     await ctx.close();
   });
 

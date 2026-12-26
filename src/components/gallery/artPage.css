@@ -838,3 +838,14 @@
     content: "";
   }
 }
+
+/* Con todo elegido, «Eliminar (24)» cabe entero en los teléfonos más angostos. */
+@media (max-width: 359px) {
+  .art-batch {
+    gap: 4px;
+  }
+  .art-batch button {
+    padding: 0 8px;
+    font-size: 12.5px;
+  }
+}

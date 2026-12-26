@@ -21,6 +21,7 @@ import {
   claimPieces,
   cleanRetiredPieces,
   findAffectedProjects,
+  findGalleryUses,
   findUncleanedProjects,
   markRetiredPieces,
   releasePieces,
@@ -73,14 +74,9 @@ function useDesigns(ownerKey: string, items: GalleryImage[], active: boolean) {
   useEffect(() => {
     if (!active || !items.length) return;
     let alive = true;
-    findAffectedProjects(ownerKey, items.map((i) => i.id)).then(
-      (projects) => {
-        if (!alive) return;
-        const map = new Map<string, string[]>();
-        for (const project of projects)
-          for (const id of project.pieces) map.set(id, [...(map.get(id) ?? []), project.name]);
-        setDesigns(map);
-      },
+    // Trae todas, no sólo las cargadas: una página nueva se clasifica bien desde el primer momento.
+    findGalleryUses(ownerKey).then(
+      (uses) => alive && setDesigns(uses),
       (err) => {
         console.warn("[Gallery] designs lookup failed", err);
         if (alive) setDesigns(null);

@@ -319,11 +319,16 @@ function Studio({
     void open();
   }, [initialAsset, ready, isUnlocked, ownerKey, projects, addProject, updateProject, saveNow, reload, onInitialAssetHandled]);
 
+  const openNow = useRef(openId);
+  useEffect(() => {
+    openNow.current = openId;
+  }, [openId]);
   const filesHandled = useRef<readonly File[] | null>(null);
   useEffect(() => {
     if (!ready || !initialFiles?.length || filesHandled.current === initialFiles) return;
     filesHandled.current = initialFiles;
     const open = async () => {
+      const reading = toast.loading(initialFiles.length === 1 ? "Abriendo la imagen…" : `Abriendo ${initialFiles.length} imágenes…`);
       const images: Awaited<ReturnType<typeof readImageFile>>[] = [];
       for (const file of initialFiles) {
         try {
@@ -332,6 +337,7 @@ function Studio({
           toast.error(err instanceof Error ? err.message : "No se pudo importar la imagen.");
         }
       }
+      toast.dismiss(reading);
       onInitialFilesHandled?.(initialFiles);
       // Se salió de la página o entró otra cuenta mientras se leían los archivos.
       if (!images.length || !mounted.current || tokenOwner() !== ownerKey) return;
@@ -341,7 +347,9 @@ function Studio({
       for (const image of images) assets.push({ id: newId("a"), ...image, page, ...nextSlot(assets) });
       const project = { ...blank, assets };
       addProject(project);
-      setOpenId(project.id);
+      // Si mientras tanto se abrió otro proyecto, no se lo cierra.
+      if (openNow.current) toast.success(`«${project.name}» quedó en tus proyectos.`);
+      else setOpenId(project.id);
       await inTime(saveNow(project.id)).catch(() => {});
     };
     void open();

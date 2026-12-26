@@ -342,12 +342,15 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     await piece(canvas(B, "Viejo"), "uno").waitFor();
 
     await page.bringToFront();
-    const trash = page.getByRole("button", { name: "Borrar proyecto · Viejo" });
-    await trash.click();
+    const trash = async () => {
+      await page.getByRole("button", { name: "Opciones · Viejo" }).click();
+      await page.getByRole("menuitem", { name: "Borrar proyecto" }).click();
+    };
+    await trash();
     const modal = page.getByRole("dialog", { name: "Borrar proyecto" });
     await modal.getByRole("button", { name: "Cancelar" }).click();
     await page.getByTitle("Viejo").waitFor();
-    await trash.click();
+    await trash();
     await modal.getByRole("button", { name: "Borrar para siempre" }).click();
     await page.getByTitle("Viejo").waitFor({ state: "detached" });
 
@@ -415,7 +418,7 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     assert.ok((await middle(piece(work, "uno"))).y - (await middle(piece(work, "dos"))).y > 12);
     await shot(page, "movil-lienzo-una-pieza");
 
-    const tap = bar(work, "Selección táctil");
+    const tap = bar(work, "Selección");
     await tap.getByRole("button", { name: "Varias" }).tap();
     await page.waitForTimeout(350);
     await piece(work, "dos").tap();
@@ -477,7 +480,8 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
       await list(page);
       await page.waitForTimeout(300);
       await shot(page, `${label}-proyectos`);
-      await page.getByRole("button", { name: "Borrar proyecto · Promo taza" }).click();
+      await page.getByRole("button", { name: "Opciones · Promo taza" }).click();
+      await page.getByRole("menuitem", { name: "Borrar proyecto" }).click();
       await page.waitForTimeout(250);
       await shot(page, `${label}-borrar-proyecto`);
       await ctx.close();

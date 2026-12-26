@@ -240,7 +240,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await work.getByRole("button", { name: "gorra, @Imagen 1" }).press("Enter");
     await work.getByRole("button", { name: "Listo", exact: true }).click();
     await draft(page).fill("texto del hilo con @Imagen 1");
-    await work.getByRole("button", { name: "Crear (se cobra)" }).click();
+    await work.getByRole("button", { name: "Crear imagen (se cobra)" }).click();
     await page.getByRole("button", { name: "Confirmar máscara y crear" }).click();
     await work.getByText("todavía no está activada en el servidor").waitFor();
     await typed(page, "gorra", "borrador sobre @Imagen 1");

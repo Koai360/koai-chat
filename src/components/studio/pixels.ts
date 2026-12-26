@@ -4,7 +4,7 @@
  */
 import { fetchImageBlob } from "@/lib/api";
 import type { StudioAsset } from "@/lib/noa44StudioTypes";
-import { boundsOf, boxOf, pieceSrc, type Box } from "./board";
+import { boundsOf, boxOf, pieceSrc, strokePath, type Box } from "./board";
 
 /** Tope de los lienzos de iOS: por encima salen vacíos sin avisar. */
 export const MAX_PIXELS = 16_777_216;
@@ -188,4 +188,24 @@ export async function montagePng(assets: StudioAsset[]): Promise<Blob> {
     g.drawImage(loaded[i].image, (box.x - bounds.x) * scale, (box.y - bounds.y) * scale, box.w * scale, box.h * scale);
   });
   return toBlob(canvas, "image/png");
+}
+
+/** Un trazo del lápiz (en coordenadas del tablero) como PNG transparente, con el lugar que ocupa. */
+export function strokePng(
+  points: readonly { x: number; y: number }[],
+  { width, color, scale }: { width: number; color: string; scale: number },
+): Rendered & { box: Box } {
+  const area = boundsOf(points.map((p) => ({ ...p, w: 0, h: 0 })));
+  const pad = width * 1.5;
+  const box = { x: area.x - pad, y: area.y - pad, w: area.w + pad * 2, h: area.h + pad * 2 };
+  // Al doble de lo que se vio, sin pasar de 4096 px por lado.
+  const k = Math.min(scale * 2, 4096 / Math.max(box.w, box.h));
+  const [canvas, g] = surface(box.w * k, box.h * k);
+  g.scale(k, k);
+  g.translate(-box.x, -box.y);
+  g.strokeStyle = color;
+  g.lineWidth = width;
+  g.lineCap = g.lineJoin = "round";
+  g.stroke(new Path2D(strokePath(points)));
+  return { src: canvas.toDataURL("image/png"), width: canvas.width, height: canvas.height, box };
 }

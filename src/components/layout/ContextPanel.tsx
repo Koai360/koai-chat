@@ -54,11 +54,11 @@ export function ContextPanel({ data, error, refreshing, onRefresh, onClose, onPr
       className={cn(
         "min-h-0 overflow-y-auto overscroll-contain outline-none px-[17px]",
         sheet
-          ? "flex-1 pt-5 pb-[max(26px,env(safe-area-inset-bottom))]"
+          ? "flex-1 pt-[20px] pb-[max(26px,env(safe-area-inset-bottom))]"
           : "h-full w-[290px] shrink-0 py-[26px] bg-[var(--color-bg-overlay)] border-l border-[#27272b]",
       )}
     >
-      <div className="mb-[15px] flex items-center justify-between gap-3">
+      <div className="mb-[15px] flex items-center justify-between gap-[12px]">
         <h2
           className={cn(
             "display font-bold tracking-[-0.65px] leading-tight text-[var(--color-text)]",
@@ -72,12 +72,12 @@ export function ContextPanel({ data, error, refreshing, onRefresh, onClose, onPr
           aria-label="Cerrar panel"
           title="Cerrar panel"
           onClick={onClose}
-          className="size-9 [@media(pointer:coarse)]:size-11 shrink-0 rounded-full bg-[#ffffff0a] flex items-center justify-center text-[#b8b8c1] hover:bg-[var(--color-hi)] hover:text-white transition-colors"
+          className="size-[36px] [@media(pointer:coarse)]:size-[44px] shrink-0 rounded-full bg-[#ffffff0a] flex items-center justify-center text-[#b8b8c1] hover:bg-[var(--color-hi)] hover:text-white transition-colors"
         >
-          <X className="size-5" strokeWidth={1.8} aria-hidden />
+          <X className="size-[20px]" strokeWidth={1.8} aria-hidden />
         </button>
       </div>
-      <p className="-mt-[11px] mb-6 text-[14px] leading-normal capitalize text-[#b8b8c1]">{DATE.format(new Date())} · Miami</p>
+      <p className="-mt-[11px] mb-[24px] text-[14px] leading-normal capitalize text-[#b8b8c1]">{DATE.format(new Date())} · Miami</p>
 
       {error && (
         <p role="status" className="mb-4 flex items-start gap-2 text-[13px] leading-snug text-[var(--color-warning)]">
@@ -153,7 +153,7 @@ function DayBox({
 }) {
   const { operations: ops, finance: fin, bandeja } = data;
   return (
-    <div className="rounded-[14px] border border-[#1c1c1f] bg-[#101012] px-[3px] py-1.5">
+    <div className="rounded-[14px] border border-[#1c1c1f] bg-[#101012] px-[3px] py-[6px]">
       {ops && (
         <ListItem
           accent
@@ -203,16 +203,16 @@ function ListItem({
       type="button"
       onClick={onClick}
       title={hint}
-      className="flex w-full items-start gap-3 rounded-[9px] p-[11px] text-left hover:bg-[var(--color-hi)] transition-colors"
+      className="flex w-full items-start gap-[12px] rounded-[9px] p-[11px] text-left hover:bg-[var(--color-hi)] transition-colors"
     >
       <Icon
-        className={cn("mt-0.5 size-[18px] shrink-0", accent ? "text-[#8bbaff]" : "text-[#b8b8c1]")}
+        className={cn("mt-[2px] size-[18px] shrink-0", accent ? "text-[#8bbaff]" : "text-[#b8b8c1]")}
         strokeWidth={1.8}
         aria-hidden
       />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[15px] leading-[1.35] text-[var(--color-text)]">{title}</span>
-        <span className="mt-1 block truncate text-[12.64px] leading-[1.35] text-[#b8b8c1]">{detail}</span>
+        <span className="mt-[4px] block truncate text-[12.64px] leading-[1.35] text-[#b8b8c1]">{detail}</span>
       </span>
     </button>
   );

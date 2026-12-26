@@ -522,8 +522,8 @@ function SidebarContent({
   return (
     <div className="flex flex-col h-full safe-top safe-bottom">
       {/* Header: marca a la izquierda, colapsar a la derecha */}
-      <div className="flex items-center justify-between gap-2.5 pl-5 pr-3 py-4">
-        <NoaWordmark height={37} />
+      <div className="flex items-center justify-between gap-2.5 pl-[14px] pr-[12px] py-[17px]">
+        <NoaWordmark height={42} />
         {onCollapse && (
           <IconButton
             icon={<PanelLeftClose className="size-5" />}
@@ -536,46 +536,46 @@ function SidebarContent({
       </div>
 
       {/* New chat */}
-      <div className="px-3.5 pt-1 pb-3">
+      <div className="px-[14px] pt-[4px] pb-[12px]">
         <button
           onClick={onNewChat}
           title={`Nuevo chat · ${MOD_LABEL}⇧O`}
           className={cn(
-            "w-full flex items-center gap-3 px-[13px] h-[43px] [@media(pointer:coarse)]:h-11 rounded-xl",
+            "w-full flex items-center gap-[12px] px-[13px] h-[43px] [@media(pointer:coarse)]:h-[44px] rounded-[12px]",
             "bg-[var(--color-noa)] text-[#111600] text-[14.64px] font-bold",
             "transition-[filter] duration-200 ease-out hover:brightness-110",
           )}
         >
-          <SquarePen className="size-5 shrink-0" strokeWidth={1.9} aria-hidden />
+          <SquarePen className="size-[20px] shrink-0" strokeWidth={1.9} aria-hidden />
           <span className="flex-1 text-left">Nuevo chat</span>
           <Plus className="size-[17px] shrink-0" strokeWidth={2} aria-hidden />
         </button>
       </div>
 
       {/* Navegación, proyectos, fijados y recientes comparten el desplazamiento */}
-      <div className="flex-1 overflow-y-auto px-3.5 pb-3 min-h-0">
-        <div className="flex flex-col gap-0.5">
+      <div className="flex-1 overflow-y-auto px-[14px] pb-3 min-h-0">
+        <div className="flex flex-col">
           {/* S332 F1: buscador ⌘K a la vista — el atajo se descubre leyéndolo acá */}
           <button onClick={openPalette} className={cn(NAV_ITEM, NAV_IDLE)}>
-            <Search className="size-5 shrink-0" />
+            <Search className="size-[20px] shrink-0" />
             <span className="flex-1 text-left">Buscar en chats</span>
             <kbd className="mono text-[10px] text-[var(--color-text-subtle)] border border-[var(--color-border-hi)] rounded px-1.5 py-0.5 tracking-tight">{MOD_LABEL === "⌘" ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <NavItem
-            icon={<Inbox className="size-5" />}
+            icon={<Inbox className="size-[20px]" />}
             label="Bandeja"
             active={route.kind === "bandeja"}
             badge={inboxCount}
             onClick={() => navigate({ kind: "bandeja" })}
           />
           <NavItem
-            icon={<Layers className="size-5" />}
+            icon={<Layers className="size-[20px]" />}
             label="Creación de imágenes"
             active={route.kind === "creacion-imagenes"}
             onClick={() => navigate({ kind: "creacion-imagenes" })}
           />
           <NavItem
-            icon={<ImageIcon className="size-5" />}
+            icon={<ImageIcon className="size-[20px]" />}
             label="Galería"
             active={route.kind === "galeria"}
             onClick={() => navigate({ kind: "galeria" })}
@@ -591,7 +591,7 @@ function SidebarContent({
                   "data-[state=open]:bg-[var(--color-hi)]",
                 )}
               >
-                <LayoutGrid className={cn("size-5 shrink-0", route.kind === "historial" && "text-[var(--color-noa)]")} />
+                <LayoutGrid className={cn("size-[20px] shrink-0", route.kind === "historial" && "text-[var(--color-noa)]")} />
                 <span className="flex-1 text-left">Más opciones</span>
               </button>
             }
@@ -733,7 +733,7 @@ function SidebarContent({
 }
 
 const NAV_ITEM =
-  "w-full flex items-center gap-3 px-[13px] min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.64px] transition-colors duration-150";
+  "w-full flex items-center gap-[12px] px-[13px] min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.64px] transition-colors duration-150";
 const NAV_IDLE = "text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white";
 const FOLDER_COLORS = ["#a678ff", "#50bfff", "#b6d94f", "#68d6b4", "#ffb454"];
 

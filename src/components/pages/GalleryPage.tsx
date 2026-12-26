@@ -5,6 +5,7 @@ import { tokenOwner } from "@/hooks/useAuth";
 import { ApiError, deleteImage, hideImage, verifyPrivatePin } from "@/lib/api";
 import { navigate } from "@/lib/routing";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
 import { BatchActionBar } from "@/components/gallery/BatchActionBar";
 import { DeleteConfirmModal } from "@/components/gallery/DeleteConfirmModal";
@@ -470,6 +471,7 @@ export function GalleryPage({
     if (doubtful.length) await settleDoubts(owner, from, doubtful, answered);
   };
 
+  const phone = useMediaQuery("(max-width: 510px)");
   const fileInput = useRef<HTMLInputElement>(null);
   const scope = view === "private" ? "privadas" : "imágenes";
   const counter =
@@ -575,7 +577,7 @@ export function GalleryPage({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={designs ? "Buscar imágenes o proyectos" : "Buscar imágenes"}
+              placeholder={phone ? "Buscar" : designs ? "Buscar imágenes o proyectos" : "Buscar imágenes"}
               aria-label="Buscar imágenes"
             />
           </label>

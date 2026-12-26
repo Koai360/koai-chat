@@ -97,7 +97,7 @@ async function marked(page, work) {
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await work.getByRole("list", { name: "Puntos marcados" }).getByRole("button").first().waitFor();
 }
-const create = (work) => work.getByRole("button", { name: "Crear (se cobra)" });
+const create = (work) => work.getByRole("button", { name: "Crear imagen (se cobra)" });
 const renders = (api) => api.calls.filter((c) => c.endsWith("/render")).length;
 
 /** Foto de 80×100: figura roja centrada sobre azul. */

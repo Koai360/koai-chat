@@ -6,6 +6,7 @@ import {
   MAX_REFS,
   activePage,
   boardSize,
+  engineLabel,
   galleryOrigin,
   mentionedReferences,
   newId,
@@ -178,6 +179,40 @@ function besides(from: Box, size: { w: number; h: number }, taken: readonly Box[
 
 const rootOf = (a: StudioAsset) => a.root ?? a.id;
 export const versionOf = (a: StudioAsset): number => a.version ?? 1;
+
+const sizeName = (width: number, height: number) => {
+  const side = Math.max(width, height);
+  return side <= 1376 ? "1K" : side <= 2752 ? "2K" : "4K";
+};
+
+/**
+ * Segunda línea de la etiqueta de una pieza: con qué se hizo y a qué tamaño quedó. El motor sale del
+ * pedido guardado en la conversación; una versión hereda el de su original y dice qué se le hizo.
+ */
+export function creditOf(p: StudioProject, a: StudioAsset): { source: string; detail: string } {
+  const messages = p.threads.flatMap((t) => t.messages);
+  const engineOf = (id: string) => {
+    const reply = messages.find((m) => m.result?.assetId === id);
+    const plan = reply && messages.find((m) => m.plan?.requestId && m.plan.requestId === reply.replyTo)?.plan;
+    return plan && engineLabel(plan.engine);
+  };
+  const source = engineOf(a.id) ?? engineOf(rootOf(a)) ?? (galleryOrigin(a) ? "Imagen de galería" : a.operation === "Boceto" ? "Dibujo a mano" : "Archivo");
+  const made = versionOf(a) > 1 && a.operation ? `${a.operation} · ` : "";
+  return { source, detail: made + sizeName(a.width, a.height) };
+}
+
+/** Trazo suave que pasa por el medio de cada par de puntos. Sirve para el SVG y para el lienzo. */
+export function strokePath(points: readonly { x: number; y: number }[]): string {
+  const [first, ...rest] = points;
+  if (!first) return "";
+  const n = (v: number) => v.toFixed(2);
+  let d = `M${n(first.x)} ${n(first.y)}`;
+  rest.forEach((p, i) => {
+    const next = rest[i + 1];
+    d += next ? ` Q${n(p.x)} ${n(p.y)} ${n((p.x + next.x) / 2)} ${n((p.y + next.y) / 2)}` : ` L${n(p.x)} ${n(p.y)}`;
+  });
+  return d;
+}
 
 /** Todas las versiones de una pieza, de la primera a la última. */
 export const familyOf = (assets: readonly StudioAsset[], a: StudioAsset): StudioAsset[] =>

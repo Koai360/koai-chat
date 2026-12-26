@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState, type SyntheticEvent } from "react";
-import { ArrowLeft, Folder, Image as ImageIcon, Plus, Search, Star, Trash2 } from "lucide-react";
+import { ArrowLeft, Folder, Image as ImageIcon, MoreHorizontal, Plus, Search, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/Button";
+import { Dropdown, DropdownItem } from "@/components/ui/Dropdown";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { coverOf, filterProjects, type StudioProject } from "@/lib/noa44StudioTypes";
 import { StudioDialog } from "./StudioDialog";
@@ -228,15 +229,20 @@ export function ProjectsList({
                   >
                     <Star aria-hidden />
                   </button>
-                  <button
-                    type="button"
-                    className="art-round art-trash"
-                    onClick={() => setDeletingId(p.id)}
-                    aria-label={`Borrar proyecto · ${p.name}`}
-                    title="Borrar proyecto"
+                  <Dropdown
+                    trigger={
+                      <button type="button" className="art-more" aria-label={`Opciones · ${p.name}`} title="Opciones">
+                        <MoreHorizontal aria-hidden />
+                      </button>
+                    }
                   >
-                    <Trash2 aria-hidden />
-                  </button>
+                    <DropdownItem icon={<Star className="size-4" />} onClick={() => onTogglePin(p.id)}>
+                      {p.pinned ? "Desfijar" : "Fijar arriba"}
+                    </DropdownItem>
+                    <DropdownItem icon={<Trash2 className="size-4" />} variant="danger" onClick={() => setDeletingId(p.id)}>
+                      Borrar proyecto
+                    </DropdownItem>
+                  </Dropdown>
                 </li>
               );
             })}

@@ -41,10 +41,17 @@ export interface AgentLook extends TaggedRef {
   optional: boolean;
 }
 
+export interface AgentTurn {
+  role: "user" | "assistant";
+  text: string;
+  /** Imágenes de las que habla: si una deja de poder salir, el turno tampoco sale. */
+  about: string[];
+}
+
 export interface AgentRequest {
   scope: StudioZone;
   message: string;
-  history: { role: "user" | "assistant"; text: string }[];
+  history: AgentTurn[];
   refs: AgentLook[];
   canvasSummary: string;
   engine: AgentEngine;
@@ -79,17 +86,18 @@ export function agentLooks(
   thread: StudioThread,
   visible: readonly StudioAsset[],
   text: string,
-): { refs: AgentLook[]; problem?: string } {
+): { refs: AgentLook[]; /** A qué imagen se refiere cada número. */ pool: string[]; problem?: string } {
   const byId = new Map(project.assets.map((a) => [a.id, a]));
   const chosen = thread.selection.filter((id) => byId.has(id));
   const pool = chosen.length ? chosen : visible.filter((a) => !a.note && !a.sketch).map((a) => a.id);
   const named = mentions(text).sort((a, b) => a - b);
   const missing = named.find((n) => !pool[n - 1]);
-  if (missing !== undefined) return { refs: [], problem: `Falta la referencia @Imagen ${missing}. Escribe @ para elegirla.` };
+  if (missing !== undefined) return { refs: [], pool, problem: `Falta la referencia @Imagen ${missing}. Escribe @ para elegirla.` };
   if (named.length > AGENT_MAX_REFS)
-    return { refs: [], problem: `NOA mira hasta ${AGENT_MAX_REFS} imágenes por mensaje. Nombra menos y vuelve a preguntar.` };
+    return { refs: [], pool, problem: `NOA mira hasta ${AGENT_MAX_REFS} imágenes por mensaje. Nombra menos y vuelve a preguntar.` };
   const numbers = named.length ? named : pool.slice(0, AGENT_MAX_REFS).map((_, i) => i + 1);
   return {
+    pool,
     refs: numbers.map((n) => {
       const asset = byId.get(pool[n - 1])!;
       return { id: asset.id, tag: `@Imagen ${n}`, name: asset.name, role: thread.direction.roles[asset.id] ?? "", optional: !named.length };
@@ -109,7 +117,7 @@ function agentHistory(project: StudioProject, thread: StudioThread, refs: readon
       // Ni los errores ni la pregunta que terminó en uno.
       if (m.tone || (m.agent && m.from === "user" && thread.messages[i + 1]?.tone)) return [];
       const seen: TaggedRef[] = m.refs ?? m.plan?.refs ?? [];
-      if (seen.some((r) => !names.has(r.id))) return [];
+      if (m.plan?.scrubbed || seen.some((r) => !names.has(r.id))) return [];
       const offer = m.proposal;
       const state = offer?.state === "approved" ? "aprobada" : offer?.state === "discarded" ? "descartada" : "sin decidir";
       const text = [m.text, offer && `[Propuesta ${state}: ${offer.prompt}]`, m.note && `[${m.note}]`].filter(Boolean).join("\n");
@@ -117,24 +125,27 @@ function agentHistory(project: StudioProject, thread: StudioThread, refs: readon
         const id = seen.find((r) => tagNumber(r.tag) === Number(n))?.id;
         return (id && (now.get(id) ?? `«${names.get(id)}»`)) || "otra imagen";
       });
-      return [{ role: m.from === "user" ? ("user" as const) : ("assistant" as const), text: retagged.slice(0, MAX_TURN) }];
+      return [{ role: m.from === "user" ? ("user" as const) : ("assistant" as const), text: retagged.slice(0, MAX_TURN), about: seen.map((r) => r.id) }];
     })
     .slice(-MAX_TURNS);
 }
 
-/** Lo que hay en la página, en texto: NOA sólo recibe los píxeles de unas pocas imágenes. */
+/**
+ * Lo que hay en la página, en texto: NOA sólo recibe los píxeles de unas pocas imágenes. De las que no se mandan va
+ * sólo la medida: su nombre puede ser el pedido con que se crearon, y nadie comprobó que puedan salir.
+ */
 function canvasSummary(thread: StudioThread, page: string, visible: readonly StudioAsset[], refs: readonly AgentLook[]): string {
   const tags = new Map(refs.map((r) => [r.id, r.tag]));
   const { keep, copy } = thread.direction;
   return [
     `Página «${page}» · ${visible.length} ${visible.length === 1 ? "pieza visible" : "piezas visibles"}`,
-    ...thread.points.map(
-      (p) => `Punto ${p.n} en ${tags.get(p.assetId) ?? "otra imagen"} (${Math.round(p.x * 100)}%, ${Math.round(p.y * 100)}%)${p.note && `: ${p.note}`}`,
+    ...thread.points.filter((p) => tags.has(p.assetId)).map(
+      (p) => `Punto ${p.n} en ${tags.get(p.assetId)} (${Math.round(p.x * 100)}%, ${Math.round(p.y * 100)}%)${p.note && `: ${p.note}`}`,
     ),
     keep.trim() && `Conservar: ${keep.trim()}`,
     copy.trim() && `Texto exacto: ${copy.trim()}`,
     ...visible.map((a) =>
-      a.note ? `- Nota: ${a.note.text}` : `- ${tags.get(a.id) ?? "Imagen sin enviar"} · «${a.name}» · ${a.width} × ${a.height}`,
+      a.note ? `- Nota: ${a.note.text}` : `- ${tags.has(a.id) ? `${tags.get(a.id)} · «${a.name}»` : "Imagen sin enviar"} · ${a.width} × ${a.height}`,
     ),
   ]
     .filter(Boolean)
@@ -156,6 +167,12 @@ export function agentFormat({ width, height }: Pick<OutputSpec, "width" | "heigh
     return Math.abs(Math.log((width * h) / (height * w)));
   };
   return AGENT_FORMATS.reduce((a, b) => (off(b) < off(a) ? b : a));
+}
+
+/** La medida del menú para un formato del agente. */
+export function menuSize(format: AgentFormat): { width: number; height: number } {
+  const [, , width, height] = OUTPUT_FORMATS.find(([, ratio]) => ratio === format)!;
+  return { width, height };
 }
 
 export const agentRequest = (
@@ -208,16 +225,19 @@ export function parseAgentAnswer(raw: unknown, tags: readonly string[]): AgentAn
   };
 }
 
-/** La propuesta como queda en el hilo. Si NOA respetó el formato activo, se conserva la medida exacta que tenía. */
+/**
+ * La propuesta como queda en el hilo. Si NOA respetó el formato activo se conserva la medida exacta que tenía, salvo
+ * que la persona haya nombrado el formato: 21:9 le llega como 16:9, y «hazla en 16:9» no puede salir en 21:9.
+ */
 export function studioProposal(offer: AgentProposal, asked: AgentRequest, output: OutputSpec): StudioProposal {
-  const size = OUTPUT_FORMATS.find(([, ratio]) => ratio === offer.format)!;
-  const keeps = offer.format === asked.format;
+  const size = menuSize(offer.format);
+  const keeps = offer.format === asked.format && !asked.message.includes(offer.format);
   return {
     summary: offer.summary,
     prompt: offer.prompt,
     engine: offer.engine,
-    width: keeps ? output.width : size[2],
-    height: keeps ? output.height : size[3],
+    width: keeps ? output.width : size.width,
+    height: keeps ? output.height : size.height,
     refs: asked.refs.filter((r) => offer.tags.includes(r.tag)).map(({ id, tag }) => ({ id, tag })),
     needsMask: offer.needsMask,
   };
@@ -237,7 +257,11 @@ export const PLAN_ENGINES: Record<AgentEngine, "auto" | NonNullable<StudioPlan["
  * El plan de una propuesta y el hilo «como si» se hubiera escrito a mano. Sus imágenes pueden ser un subconjunto
  * (sólo @Imagen 2), y en el plan se numeran desde 1: cambian juntas la lista, las instrucciones y las zonas.
  */
-export function proposalPlan(project: StudioProject, thread: StudioThread, offer: StudioProposal): { plan: StudioPlan; thread: StudioThread } {
+export function proposalPlan(
+  project: StudioProject,
+  thread: StudioThread,
+  offer: StudioProposal,
+): { plan: StudioPlan; thread: StudioThread; summary: string } {
   const errors: string[] = [];
   if (offer.refs.some((r) => !project.assets.some((a) => a.id === r.id)))
     errors.push("Una imagen de esta propuesta ya no está en el proyecto. Pídele otra a NOA.");
@@ -252,7 +276,8 @@ export function proposalPlan(project: StudioProject, thread: StudioThread, offer
   const base = points[0]?.assetId;
   const selection = base ? [base, ...ids.filter((id) => id !== base)] : ids;
   const blank = { ...thread, points: [], direction: { ...thread.direction, keep: "" } };
-  const draft = renumberMentions({ ...blank, draft: offer.prompt }, before, selection).draft;
+  const renumber = (text: string) => renumberMentions({ ...blank, draft: text }, before, selection).draft;
+  const draft = renumber(offer.prompt);
   // Las notas de las zonas y «Conservar» se escribieron con los números del compositor.
   const rest = renumberMentions({ ...thread, draft: "", points }, thread.selection, selection);
 
@@ -287,6 +312,7 @@ export function proposalPlan(project: StudioProject, thread: StudioThread, offer
   }
   return {
     thread: request,
+    summary: renumber(offer.summary),
     // Si al editar el texto se nombró otro motor (@grok), manda ese.
     plan: { ...plan, ...(plan.engine === engine && { engineKey: key }), errors: [...errors, ...plan.errors] },
   };

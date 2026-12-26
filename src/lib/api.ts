@@ -1295,7 +1295,11 @@ export async function recoverStudioOrder(
   }
 }
 
-export type StudioAgentContext = StudioGuard & Pick<StudioSubmitContext, "project" | "onProject" | "onAsset">;
+export type StudioAgentContext = StudioGuard &
+  Pick<StudioSubmitContext, "project" | "onProject" | "onAsset"> & {
+    /** ¿Se puede contar lo que se habló de esta imagen? Falso si salió del proyecto o se está moviendo a privado. */
+    canMention: (assetId: string) => boolean | Promise<boolean>;
+  };
 
 export type StudioAgentResult =
   /** `refs`: las imágenes que NOA miró de verdad. */
@@ -1313,6 +1317,8 @@ function agentFailure(err: unknown): string {
     case 401:
       return `Tu sesión venció. Entra de nuevo y repite la pregunta. ${FREE}`;
     case 403:
+      // El servidor también lo usa para una imagen que no puede mirar.
+      if (/referencia|imagen/i.test(reason)) return `${reason}. ${FREE}`;
       return `Tu cuenta no tiene acceso al modo Agente${reason ? ` (${reason})` : ""}. ${FREE}`;
     case 404:
       return !reason || /no habilitada|^not found$/i.test(reason)
@@ -1361,14 +1367,20 @@ export async function askStudioAgent(
     );
     // Dos piezas con los mismos píxeles son una sola imagen allá: cuenta la primera.
     const refs = request.refs.filter((_, i) => ids[i] && ids.indexOf(ids[i]) === i);
-    const ask = (id: string) =>
-      post<unknown>(
+    const ask = async (id: string) => {
+      // Recién ahora: mientras se subían las imágenes otra pudo pasar a privada.
+      const history: { role: string; text: string }[] = [];
+      for (const { about, ...turn } of request.history) {
+        const clear = await Promise.all(about.map((assetId) => context.canMention(assetId)));
+        if (clear.every(Boolean)) history.push(turn);
+      }
+      return post<unknown>(
         "/api/noa44/agent",
         {
           json: {
             project_id: id,
             message: request.message,
-            history: request.history,
+            history,
             refs: refs.map((r) => ({ id: ids[request.refs.indexOf(r)], tag: r.tag, name: r.name.slice(0, 120), role: r.role })),
             canvas_summary: request.canvasSummary || null,
             engine: request.engine,
@@ -1378,6 +1390,7 @@ export async function askStudioAgent(
         },
         AGENT_TIMEOUT,
       );
+    };
     const raw = await ask(projectId).catch(async (err) => {
       // El proyecto guardado ya no existe en el servidor (o es de otra cuenta): se crea otro y se pregunta ahí.
       if (serverProjectId && err instanceof ApiError && err.status === 404 && /proyecto no encontrado/i.test(serverReason(err)))

@@ -38,7 +38,7 @@ function PrivateCanvas() {
     update: (change) => setProject(change),
     onImportEvents: async () => [],
     onSubmitPlan: (plan, inputs, context) => submitStudioPlan(plan, inputs, { ...context, ...owned }),
-    onAskAgent: (request, inputs, context) => askStudioAgent(request, inputs, { ...context, ...owned }),
+    onAskAgent: (request, inputs, context) => askStudioAgent(request, inputs, { ...context, ...owned, canMention: () => true }),
     saveNow: async () => "saved",
     onSettle: nothing,
     onPlace: nothing,

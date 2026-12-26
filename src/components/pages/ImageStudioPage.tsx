@@ -215,20 +215,20 @@ function Studio({
 
   /** Lo que se comprueba antes de cada llamada, sea para crear o para preguntarle a NOA. */
   const guard = ({ origins, isPresent }: Pick<CanvasSubmitContext, "origins" | "isPresent">) => ({
-    // El lienzo puede haberse cerrado: las retiradas se leen del almacén. Si no se puede, no se envía.
-    isPresent: async (id: string) => {
-      if (!(await isPresent(id))) return false;
-      // Un traslado a privado sin confirmar todavía también frena.
-      const moving = new Set((await reservedPieces(ownerKey)).map((r) => r.id));
-      if (origins.some((o) => moving.has(o.origin))) return false;
-      for (const { origin, cleared } of origins) {
-        const { tokens } = await retiredTokens(ownerKey, origin);
-        if (tokens.some((token) => !cleared?.includes(token))) return false;
-      }
-      return true;
-    },
+    isPresent: async (id: string) => (await isPresent(id)) && canLeave(origins),
     isOwner: () => tokenOwner() === ownerKey,
   });
+  /** El lienzo puede haberse cerrado: las retiradas se leen del almacén. Si no se puede, no se envía. */
+  const canLeave = async (origins: CanvasSubmitContext["origins"]) => {
+    // Un traslado a privado sin confirmar todavía también frena.
+    const moving = new Set((await reservedPieces(ownerKey)).map((r) => r.id));
+    if (origins.some((o) => moving.has(o.origin))) return false;
+    for (const { origin, cleared } of origins) {
+      const { tokens } = await retiredTokens(ownerKey, origin);
+      if (tokens.some((token) => !cleared?.includes(token))) return false;
+    }
+    return true;
+  };
   const submitPlan: SubmitPlan | undefined =
     onSubmitPlan &&
     ((plan, inputs, { origins, ...context }) =>
@@ -239,8 +239,12 @@ function Studio({
       }));
   const askAgent: AskAgent | undefined =
     onSubmitPlan &&
-    ((request, inputs, { origins, ...context }) =>
-      askStudioAgent(request, inputs, { ...context, ...guard({ origins, isPresent: context.isPresent }) }));
+    ((request, inputs, { origins, originsOf, ...context }) =>
+      askStudioAgent(request, inputs, {
+        ...context,
+        ...guard({ origins, isPresent: context.isPresent }),
+        canMention: async (id) => (await context.isPresent(id)) && canLeave(originsOf(id)),
+      }));
   /** Proyectos tocados por una respuesta (la original y, si hubo choque, la copia). */
   const touched = useRef(new Set<string>());
   const waitingFor = (requestId: string) => {

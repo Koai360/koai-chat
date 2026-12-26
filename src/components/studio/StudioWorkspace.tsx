@@ -5,14 +5,16 @@ import { toast } from "sonner";
 import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
 import { NoaAnimatedLogo, type NoaLogoState } from "@/components/brand/NoaAnimatedLogo";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { studioAssetKey, type StudioAgentResult, type StudioSubmitContext, type StudioSubmitInput } from "@/lib/api";
+import { studioAssetKey, studioRenderOptions, type StudioAgentResult, type StudioSubmitContext, type StudioSubmitInput } from "@/lib/api";
 import {
   AGENT_MAX_MESSAGE,
   agentLooks,
   agentRequest,
   editProposal,
+  menuSize,
   proposalPlan,
   studioProposal,
+  type AgentFormat,
   type AgentRequest,
   type CanvasCommand,
 } from "@/lib/noa44Agent";
@@ -52,6 +54,7 @@ import {
   type StudioPlan,
   type StudioPoint,
   type StudioProject,
+  type StudioProposal,
   type StudioThread,
   type SubmitPlanResult,
 } from "@/lib/noa44StudioTypes";
@@ -95,6 +98,8 @@ import type { SaveOutcome } from "./studioStore";
 import { useBackLayer } from "./useBackLayer";
 
 const inFlight = new Set<string>();
+/** Proyectos que todavía no existen en el servidor y tienen un envío o una pregunta creándolos: a la vez saldrían dos. */
+const starting = new Set<string>();
 
 /** Imagen que acompaña a la solicitud, en el orden de `plan.refs`. */
 export interface PlanInput extends StudioSubmitInput {
@@ -111,7 +116,10 @@ export type CanvasSubmitContext = Omit<StudioSubmitContext, "isOwner" | "measure
 export type AskAgent = (
   request: AgentRequest,
   inputs: PlanInput[],
-  context: Omit<CanvasSubmitContext, "onOrder" | "mask">,
+  context: Omit<CanvasSubmitContext, "onOrder" | "mask"> & {
+    /** Imagen de galería de la que sale una pieza, para saber si se puede hablar de ella. */
+    originsOf: (assetId: string) => CanvasSubmitContext["origins"];
+  },
 ) => Promise<StudioAgentResult>;
 
 export type RecoverOrder = (order: StudioOrder, plan: StudioPlan) => Promise<RecoverResult>;
@@ -578,6 +586,11 @@ export function StudioWorkspace({
     });
   };
 
+  const originsOf = (assets: readonly StudioAsset[]) =>
+    assets.flatMap((asset) => {
+      const from = galleryOrigin(asset);
+      return from ? [{ origin: from, cleared: asset.cleared }] : [];
+    });
   /** Lo que acompaña a las imágenes `ids` al salir del lienzo, para crear o para preguntar. */
   const outgoing = (ids: string[], tags: string[]) => {
     const assets = new Map(project.assets.map((a) => [a.id, a]));
@@ -586,11 +599,7 @@ export function StudioWorkspace({
       return { id, tag: tags[i], sourceId, src, serverAssetId, serverAssetKey };
     });
     const context: Omit<CanvasSubmitContext, "onOrder" | "mask"> = {
-      origins: ids.flatMap((id) => {
-        const asset = assets.get(id)!;
-        const from = galleryOrigin(asset);
-        return from ? [{ origin: from, cleared: asset.cleared }] : [];
-      }),
+      origins: originsOf(ids.map((id) => assets.get(id)!)),
       project: { name: project.name, client: project.client, brand: project.brand, serverProjectId: project.serverProjectId },
       isPresent: (id) => current.current.assets.some((a) => a.id === id),
       // Se anotan en el acto: un fallo posterior no crea otro proyecto ni vuelve a subir lo mismo.
@@ -634,9 +643,8 @@ export function StudioWorkspace({
     if (!onAskAgent) return refuse("El modo Agente todavía no está conectado. No se envió nada.", true);
     if (draft.trim().length > AGENT_MAX_MESSAGE)
       return refuse(`El mensaje pasa de ${AGENT_MAX_MESSAGE} caracteres. Acórtalo y vuelve a preguntar.`, true);
-    // El primer envío está creando el proyecto en el servidor: a la vez saldrían dos.
-    if (sending.current && !project.serverProjectId) {
-      toast.info("Se está preparando la imagen. Pregunta de nuevo en unos segundos.");
+    if (starting.has(project.id) && !project.serverProjectId) {
+      toast.info("Este proyecto se está preparando. Pregunta de nuevo en unos segundos.");
       return;
     }
     const look = agentLooks(project, thread, shown, draft);
@@ -644,7 +652,6 @@ export function StudioWorkspace({
     const threadId = thread.id;
     const pageId = page.id;
     const { output } = plan;
-    const selection = thread.selection;
     const request = agentRequest(project, thread, page.name, shown, look.refs, output);
     const { inputs, context } = outgoing(look.refs.map((r) => r.id), look.refs.map((r) => r.tag));
     const say = (message: Omit<StudioMessage, "id" | "at" | "agent">, change: (t: StudioThread) => StudioThread = (t) => t) =>
@@ -652,16 +659,29 @@ export function StudioWorkspace({
     const tagged = (refs: typeof look.refs) => (refs.length ? { refs: refs.map(({ id, tag }) => ({ id, tag })) } : {});
 
     consulting.current = true;
+    if (!project.serverProjectId) starting.add(project.id);
     setAsking(threadId);
     setOutcome("idle");
     say({ from: "user", text: request.message, ...tagged(look.refs) }, (t) => ({ ...t, draft: "" }));
     try {
-      const reply = await onAskAgent(request, inputs, context);
+      const reply = await onAskAgent(request, inputs, {
+        ...context,
+        originsOf: (id) => originsOf(current.current.assets.filter((a) => a.id === id)),
+      });
       if (!reply.ok) {
         setOutcome("error");
         say({ from: "noa", tone: "error", text: reply.text }, (t) =>
           // Lo escrito vuelve a su campo, nombrando a las mismas imágenes.
-          t.draft ? t : { ...t, draft: renumberMentions({ ...t, draft, points: [], direction: { ...t.direction, keep: "" } }, selection, t.selection).draft },
+          t.draft
+            ? t
+            : {
+                ...t,
+                draft: renumberMentions(
+                  { ...t, draft, points: [], direction: { ...t.direction, keep: "" } },
+                  look.pool,
+                  t.selection.length ? t.selection : look.pool,
+                ).draft,
+              },
         );
         return;
       }
@@ -676,7 +696,7 @@ export function StudioWorkspace({
           from: "noa",
           text: answer.reply,
           ...looked,
-          ...(answer.action === "propose_render" && { proposal: studioProposal(answer.proposal, { ...request, refs }, output) }),
+          ...(answer.action === "propose_render" && { proposal: fitted(studioProposal(answer.proposal, { ...request, refs }, output), answer.proposal.format) }),
         });
       setOutcome("done");
     } catch (err) {
@@ -685,7 +705,20 @@ export function StudioWorkspace({
       say({ from: "noa", tone: "error", text: "No pude completar la respuesta. No hubo cargos: vuelve a preguntar." });
     } finally {
       consulting.current = false;
+      starting.delete(project.id);
       setAsking(null);
+      // Se guarda aunque ya no se esté en el estudio.
+      onSubmitted?.();
+    }
+  };
+  /** Si el motor propuesto no hace la medida exacta del hilo, la del menú: la tarjeta no deja cambiarla. */
+  const fitted = (offer: StudioProposal, format: AgentFormat): StudioProposal => {
+    try {
+      const { engine, output } = proposalPlan(current.current, thread, offer).plan;
+      studioRenderOptions(engine, output.width, output.height);
+      return offer;
+    } catch {
+      return { ...offer, ...menuSize(format) };
     }
   };
 
@@ -693,11 +726,12 @@ export function StudioWorkspace({
   const approve = (message: StudioMessage) => {
     const offer = message.proposal;
     if (!offer || offer.state) return;
-    const base = project.assets.find((a) => a.id === offer.refs[0]?.id);
-    if (offer.needsMask && base && !proposalPlan(project, thread, offer).plan.points.length) {
-      locate(base);
+    if (offer.needsMask && !proposalPlan(project, thread, offer).plan.points.length) {
+      // Con varias no se elige por la persona: la marcada es la que se edita.
+      const only = offer.refs.length === 1 && project.assets.find((a) => a.id === offer.refs[0].id);
+      if (only) locate(only);
       setTool("mark");
-      toast.info(`Marca en ${offer.refs[0].tag} la zona que cambia y vuelve a tocar «Crear en el lienzo». Todavía no se cobró nada.`);
+      toast.info(`Marca en ${offer.refs.map((r) => r.tag).join(" o ")} la zona que cambia y vuelve a tocar «Crear en el lienzo». Todavía no se cobró nada.`);
       return;
     }
     void send(undefined, message.id);
@@ -718,7 +752,9 @@ export function StudioWorkspace({
       return;
     }
     const draft = thread.draft;
-    const { plan: next, thread: source } = offer ? proposalPlan(project, thread, offer) : { plan: buildPlan(project, thread), thread };
+    const { plan: next, thread: source, summary } = offer
+      ? proposalPlan(project, thread, offer)
+      : { plan: buildPlan(project, thread), thread, summary: "" };
     if (next.errors.length) return refuse(next.errors.join(" "));
     // El resultado sólo puede recordar una imagen de galería de la que salió (para retirarse con ella).
     const chosen = new Set(next.refs.map((r) => galleryOrigin(project.assets.find((a) => a.id === r.id)!)).filter(Boolean));
@@ -727,6 +763,8 @@ export function StudioWorkspace({
       return refuse(
         "Hay un pedido reciente de este proyecto sin resolver, y todavía puede salir y cobrarse. Toca «Recuperar resultado» en esa conversación antes de crear otro. No se envió este pedido ni hubo cargos.",
       );
+    if (starting.has(project.id) && !project.serverProjectId)
+      return refuse("Este proyecto se está preparando en el servidor. Espera unos segundos y vuelve a crear: no se envió este pedido ni hubo cargos.");
     // Otra pestaña pudo cambiar el pedido con la máscara abierta: sin puntos también se comprueba.
     if (approved && approved.shown !== maskKey(project, next))
       return refuse("El pedido cambió mientras mirabas la máscara. Vuelve a revisarlo: no se subió ni se cobró nada.");
@@ -742,7 +780,7 @@ export function StudioWorkspace({
 
     const requestId = newId("req");
     const request: StudioPlan = { ...next, requestId };
-    append({ from: "user", text: offer?.summary || next.source || next.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request });
+    append({ from: "user", text: summary || next.source || next.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request, ...(offer && { offerId: messageId }) });
     if (!offer) editThread((t) => ({ ...t, draft: "" }), false, threadId);
     // Sin almacenamiento persistente no hay dónde anotar la llave: no se envía nada facturable.
     if (!onSubmitPlan || !saveNow) {
@@ -776,6 +814,7 @@ export function StudioWorkspace({
     sending.current = requestId;
     sendingIn.current = threadId;
     inFlight.add(requestId);
+    if (!project.serverProjectId) starting.add(project.id);
     setOutcome("idle");
     // La propuesta se da por usada junto con la llave: si la pestaña muere, no se puede crear dos veces.
     editThread((t) => ({ ...(messageId ? editProposal(t, messageId, { state: "approved" }) : t), pending: requestId }), true, threadId);
@@ -822,6 +861,7 @@ export function StudioWorkspace({
       settle({ sent: true, text: "No pude confirmar el envío. Revisa el consumo antes de reintentar." });
     } finally {
       inFlight.delete(requestId);
+      starting.delete(project.id);
       if (sending.current === requestId) sending.current = null;
       onSubmitted?.();
     }
@@ -849,6 +889,8 @@ export function StudioWorkspace({
         (t) => {
           // Se resolvió por otro lado mientras se preguntaba.
           if (!t.messages.some((m) => m.order && m.plan?.requestId === requestId)) return t;
+          // Terminó sin imagen: su propuesta se puede volver a aprobar.
+          if (settled && !assetId && !reply.sent && asked.offerId) t = editProposal(t, asked.offerId, { state: undefined });
           return {
             ...t,
             pending: settled && t.pending === requestId ? undefined : t.pending,

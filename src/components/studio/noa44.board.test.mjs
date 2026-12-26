@@ -299,6 +299,30 @@ test("importar: proyecto nuevo equivalente, con otros ids y sin solicitudes pend
     assert.ok(!out.includes(id));
 });
 
+test("importar conserva la conversación con NOA y sus propuestas, con las imágenes de la copia", () => {
+  const p = exported();
+  const offer = (refs, extra = {}) => ({ summary: "De noche", prompt: "Pasa @Imagen 2 a noche", engine: "gpt-image-2.6", width: 1080, height: 1350, refs, needsMask: true, ...extra });
+  const b = { id: "b", tag: "@Imagen 2" };
+  const [t] = p.threads;
+  t.mode = "agent";
+  t.messages = [
+    { id: "q", from: "user", agent: true, text: "hazla de noche", at: 1, refs: [b] },
+    { id: "r", from: "noa", agent: true, text: "Lista", at: 2, refs: [b], proposal: offer([b]), note: "2 piezas ordenadas" },
+    { id: "s", from: "noa", agent: true, text: "Otra", at: 3, refs: [{ id: "borrada", tag: "@Imagen 1" }], proposal: offer([{ id: "borrada", tag: "@Imagen 1" }]) },
+    { id: "u", from: "noa", agent: true, text: "Hecha", at: 4, refs: [b], proposal: offer([b], { state: "approved" }) },
+  ];
+  const copy = parse(projectToJson(p));
+  const [thread] = copy.threads;
+  const mine = { id: copy.assets[1].id, tag: "@Imagen 2" };
+  assert.equal(thread.mode, "agent");
+  assert.ok(thread.messages.every((m) => m.agent));
+  assert.deepEqual(thread.messages[1].proposal, offer([mine]));
+  assert.equal(thread.messages[1].note, "2 piezas ordenadas");
+  assert.deepEqual(thread.messages.map((m) => m.proposal?.state), [undefined, undefined, "discarded", "approved"]);
+  assert.ok(!copy.assets.some((a) => a.id === thread.messages[2].refs[0].id));
+  assert.ok(!JSON.stringify(copy).includes("borrada"));
+});
+
 test("importar rechaza lo que no es una copia válida", () => {
   const bad = [
     "{", "[]", "{}", edited((_, f) => (f.version = 2)), edited((p) => (p.zone = "private")),

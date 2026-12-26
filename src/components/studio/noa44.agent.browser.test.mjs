@@ -236,6 +236,45 @@ describe("Modo Agente", { concurrency: 3 }, () => {
     await ctx.close();
   });
 
+  test("máscara con dos imágenes: no elige por la persona cuál se marca", async () => {
+    const { ctx, page, work, api } = await open();
+    api.answer = propose({ prompt: "Pon el sol de @Imagen 1 en @Imagen 2", ref_tags: ["@Imagen 1", "@Imagen 2"], needs_mask: true });
+    await question(work, "El sol de @Imagen 1 en @Imagen 2");
+    await create(work).click();
+    await page.getByText("Marca en @Imagen 1 o @Imagen 2 la zona que cambia").waitFor();
+    assert.deepEqual(paid(api), []);
+    await ctx.close();
+  });
+
+  test("proyecto sin crear en el servidor: salir y volver mientras NOA responde no crea otro", async () => {
+    const { ctx, page, work, api } = await open();
+    let release;
+    api.wait = new Promise((done) => (release = done));
+    let created;
+    const waiting = new Promise((done) => (created = done));
+    await ctx.route("**/api/noa44/projects", async (route) => {
+      created();
+      await api.wait;
+      await route.fallback();
+    });
+    await question(work, "¿Cuál es mejor?");
+    await waiting;
+    // Al salir y volver, el lienzo no recuerda que había una pregunta en curso.
+    await work.getByRole("button", { name: "Volver" }).click();
+    await page.getByTitle("Campaña").click();
+    await work.getByRole("button", { name: "Modo: Agente" }).click();
+    await page.getByRole("menuitem", { name: /^Imagen/ }).click();
+    await prompt(work).fill("Un afiche");
+    await work.getByRole("button", { name: "Crear imagen (se cobra)" }).click();
+    await work.getByText("Este proyecto se está preparando en el servidor").waitFor();
+    assert.equal(await prompt(work).inputValue(), "Un afiche");
+    release();
+    await page.waitForTimeout(500);
+    assert.equal(api.calls.filter((c) => c === "projects").length, 1);
+    assert.deepEqual(paid(api), []);
+    await ctx.close();
+  });
+
   test("«ordena el lienzo»: mueve las piezas, lo cuenta y se puede deshacer", async () => {
     const { ctx, page, work, api } = await open();
     const spots = () => work.locator("[data-asset]").evaluateAll((all) => all.map((el) => el.getAttribute("style")));

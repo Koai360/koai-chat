@@ -10,6 +10,7 @@ import {
   emptyBrand,
   isEngineId,
   newId,
+  type AgentEngine,
   type BrandIdentity,
   type EngineId,
   type OutputSpec,
@@ -20,8 +21,10 @@ import {
   type StudioPlan,
   type StudioPoint,
   type StudioProject,
+  type StudioProposal,
   type StudioTask,
   type StudioThread,
+  type TaggedRef,
 } from "../../lib/noa44StudioTypes.ts";
 import { NOTE_MAX, plainText } from "./board.ts";
 
@@ -221,6 +224,29 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
       warnings: list(plan.warnings, 20, "Avisos").map((x) => text(x, 400)),
       instructions: text(plan.instructions, 40_000),
       execution: "preview",
+      ...(plan.scrubbed === true && { scrubbed: true }),
+    };
+  };
+
+  /** Una imagen que ya no está conserva su lugar con un id sin dueño: lo dicho sobre ella no vuelve a salir. */
+  const parseTagged = (v: unknown): TaggedRef[] =>
+    list(v, MAX_REFS, "Referencias").map((r) => {
+      const ref = object(r, "Una referencia");
+      return { id: image(ref.id) ?? newId("gone"), tag: text(ref.tag, 40) };
+    });
+  const parseProposal = (v: unknown): StudioProposal => {
+    const offer = object(v, "Una propuesta");
+    const refs = parseTagged(offer.refs);
+    const state = offer.state === "approved" ? "approved" : offer.state === "discarded" || refs.some((r) => !imageIds.has(r.id)) ? "discarded" : undefined;
+    return {
+      summary: text(offer.summary, 2000),
+      prompt: text(offer.prompt, 8000),
+      engine: oneOf<AgentEngine>(offer.engine, ["auto", "gpt-image-2.6", "gemini-nano-banana-3", "grok-imagine-image-2.0"], "auto"),
+      width: finite(offer.width, 64, 8192, "Medida"),
+      height: finite(offer.height, 64, 16384, "Medida"),
+      refs,
+      needsMask: offer.needsMask === true && refs.length > 0,
+      ...(state && { state }),
     };
   };
 
@@ -266,6 +292,10 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
           at: finite(m.at, 0, 8.64e15, "Fecha"),
           ...(m.plan !== undefined && { plan: parsePlan(m.plan, thread) }),
           ...((m.tone === "error" || m.tone === "warning") && { tone: m.tone }),
+          ...(m.agent === true && { agent: true }),
+          ...(m.refs !== undefined && { refs: parseTagged(m.refs) }),
+          ...(m.proposal !== undefined && { proposal: parseProposal(m.proposal) }),
+          ...(typeof m.note === "string" && { note: text(m.note, 400) }),
           ...(result && shown && { result: { assetId: shown, detail: text(result.detail, 200) } }),
         };
       }),
@@ -273,6 +303,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
       selection: [...new Set([...selection, ...points.map((x) => x.assetId)])].slice(0, MAX_REFS),
       points,
       engine: isEngineId(t.engine) ? (t.engine as EngineId) : "auto",
+      ...((t.mode === "agent" || t.mode === "image") && { mode: t.mode }),
       direction: { roles, keep: text(direction.keep, 4000), copy: text(direction.copy, 4000), output: parseOutput(direction.output) },
     };
   });

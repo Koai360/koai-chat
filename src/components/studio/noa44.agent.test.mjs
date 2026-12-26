@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { beforeEach, test } from "node:test";
-import { addPoint, buildPlan, newProject, threadMode } from "../../lib/noa44StudioTypes.ts";
+import { addPoint, buildPlan, newProject, removeAsset, threadMode } from "../../lib/noa44StudioTypes.ts";
 import {
   PLAN_ENGINES,
   agentFormat,
@@ -83,6 +83,7 @@ function context(extra = {}) {
     project: { name: "Proyecto", client: "Cliente", brand: { name: "", ink: "#000c2d", accent: "#d1ff03", paper: "#ffffff" } },
     isOwner: () => true,
     isPresent: () => true,
+    canMention: () => true,
     onProject: (id) => seen.projects.push(id),
     onAsset: (...args) => seen.assets.push(args),
     onOrder: async () => true,
@@ -160,9 +161,40 @@ test("la conversación previa traduce cada @Imagen a la de ahora y omite lo dich
     ],
   });
   assert.deepEqual(asked(s).history, [
-    { role: "user", text: "compara «pieza a» y @Imagen 1" },
-    { role: "assistant", text: "@Imagen 1 gana" },
+    { role: "user", text: "compara «pieza a» y @Imagen 1", about: ["a", "b"] },
+    { role: "assistant", text: "@Imagen 1 gana", about: ["a", "b"] },
   ]);
+});
+
+test("lo hablado de una imagen que se retira mientras se suben las otras tampoco sale", async () => {
+  const talk = (id, about) => ({ id: `m-${id}`, at: 1, from: "user", agent: true, text: `mira ${id}`, refs: [{ id: about, tag: "@Imagen 1" }] });
+  const s = studio([piece("a"), piece("b")], { selection: ["b"], draft: "¿y ahora?", messages: [talk("uno", "a"), talk("dos", "b")] });
+  assert.equal(asked(s).history.length, 2);
+  let retired = false;
+  answers["assets/upload"] = () => ((retired = true), reply({ asset_id: OTHER }));
+  assert.equal((await ask(s, context({ canMention: async (id) => !(retired && id === "a") }))).ok, true);
+  assert.deepEqual(calls.at(-1).body.history, [{ role: "user", text: "mira dos" }]);
+});
+
+test("el pedido al que se le quitó una imagen retirada no vuelve a salir como conversación", () => {
+  const s = studio([piece("a"), piece("b")], { selection: ["a", "b"], draft: "la cara de @Imagen 1 en @Imagen 2" });
+  const plan = { ...buildPlan(s.project, s.thread), requestId: "req-1" };
+  s.thread.messages = [{ id: "1", at: 1, from: "user", text: plan.source, plan }];
+  s.thread.draft = "¿y ahora?";
+  assert.equal(asked(s).history.length, 1);
+  const project = removeAsset(s.project, "a");
+  assert.deepEqual(asked({ project, thread: project.threads[0], visible: project.assets }).history, []);
+});
+
+test("el resumen del lienzo no nombra las piezas que no se mandan ni sus puntos", () => {
+  let s = studio([piece("a"), piece("secreta", { width: 321 })], { draft: "mira @Imagen 1" });
+  const thread = addPoint(s.thread, "secreta", 0.5, 0.5).thread;
+  s = { ...s, thread: { ...thread, selection: [], draft: "mira @Imagen 1", points: thread.points.map((p) => ({ ...p, note: "nota aparte" })) } };
+  const { canvasSummary: summary, refs } = asked(s);
+  assert.deepEqual(refs.map((r) => r.id), ["a"]);
+  assert.match(summary, /pieza a/);
+  assert.match(summary, /Imagen sin enviar · 321 × 1350/);
+  assert.doesNotMatch(summary, /pieza secreta|nota aparte/);
 });
 
 test("propuesta sobre @Imagen 2: se renumera en las referencias y en el texto, y /plans recibe «gpt»", async () => {
@@ -175,6 +207,7 @@ test("propuesta sobre @Imagen 2: se renumera en las referencias y en el texto, y
   assert.deepEqual(plan.errors, []);
   assert.deepEqual(plan.refs.map((r) => [r.id, r.tag]), [["b", "@Imagen 1"]]);
   assert.equal(plan.source, "Pasa @Imagen 1 a una escena nocturna y conserva el logo de @Imagen 1.");
+  assert.equal(proposalPlan(s.project, s.thread, { ...proposal, summary: "@Imagen 2 de noche" }).summary, "@Imagen 1 de noche");
   assert.equal(plan.engine, "gpt-image-2.6-sunburst");
   assert.deepEqual([plan.output.width, plan.output.height, plan.output.count], [1080, 1350, 1]);
 
@@ -243,6 +276,7 @@ test("errores del servidor: motivo claro, sin reintentar y sin cargos", async ()
   for (const [status, detail, expected] of [
     [401, "x", /sesión venció/],
     [403, "Sólo el piloto", /no tiene acceso.*Sólo el piloto/],
+    [403, "Una referencia es privada: no se usa en un proyecto general.", /^Una referencia es privada: no se usa en un proyecto general\. No/],
     [404, "Not Found", /no está activado/],
     [404, "Imagen no encontrada.", /^Imagen no encontrada\. No hubo cargos/],
     [422, "Las imágenes pesan demasiado.", /pesan demasiado\. No/],
@@ -309,5 +343,10 @@ test("formato: el más parecido; si NOA lo respeta queda la medida exacta, y si 
     return [width, height];
   };
   assert.deepEqual(size("4:5"), [1080, 1350]);
+  assert.deepEqual(size("16:9"), [1920, 1080]);
+  // Panorámico: NOA lo recibe como 16:9 y lo respeta; si la persona pidió 16:9, es 16:9.
+  s.thread.direction = { ...s.thread.direction, output: { ...s.thread.direction.output, width: 2520, height: 1080 } };
+  assert.deepEqual(size("16:9"), [2520, 1080]);
+  s.thread.draft = "un afiche en 16:9";
   assert.deepEqual(size("16:9"), [1920, 1080]);
 });

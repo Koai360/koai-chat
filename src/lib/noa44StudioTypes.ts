@@ -247,6 +247,8 @@ export interface StudioMessage {
   proposal?: StudioProposal;
   /** Lo que NOA hizo en el lienzo. */
   note?: string;
+  /** En un pedido que salió de una propuesta: el mensaje que la tiene. */
+  offerId?: string;
 }
 
 export interface StudioThread {
@@ -459,6 +461,7 @@ function scrubPlan(plan: StudioPlan, assetId: string): StudioPlan {
   if (![...plan.refs, ...plan.points].some((x) => x.id === assetId)) return plan;
   const next = {
     ...plan,
+    scrubbed: true as const,
     refs: plan.refs.filter((r) => r.id !== assetId),
     points: plan.points.filter((p) => p.id !== assetId),
   };
@@ -583,6 +586,8 @@ export interface StudioPlan {
   warnings: string[];
   instructions: string;
   execution: "preview";
+  /** Se le quitó una imagen retirada o borrada: su texto puede hablar de ella y no vuelve a salir. */
+  scrubbed?: true;
 }
 
 const MENTIONS: [EngineId, RegExp][] = [

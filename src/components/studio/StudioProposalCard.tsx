@@ -74,7 +74,7 @@ export function StudioProposalCard({
           </dd>
         </div>
       </dl>
-      {unmarked && offer.refs[0] && <p>Cambia una sola zona: al crear te pido que la marques en {offer.refs[0].tag}.</p>}
+      {unmarked && <p>Cambia una sola zona: al crear te pido que la marques en {offer.refs.map((r) => r.tag).join(" o ")}.</p>}
       {[...plan.errors, ...plan.warnings].map((text) => (
         <p key={text} data-tone="warning">
           <CircleAlert aria-hidden />

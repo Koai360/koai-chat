@@ -100,6 +100,10 @@ async function start(names) {
       if (expired) return json({ detail: "sesión vencida" }, 401);
       return json({ items: page, next_cursor: rest.length > page.length ? page.at(-1).created_at : null });
     }
+    if (url.pathname === "/api/chat/images/download")
+      return route.fulfill({ contentType: "image/png", headers: { "access-control-allow-origin": "*" }, body: PIXEL });
+    // El estudio apagado: ningún envío se ejecuta.
+    if (url.pathname.startsWith("/api/noa44/") && req.method() === "POST") return json({ detail: "Service Unavailable" }, 503);
     if (url.pathname === "/api/chat/private/status") return json({ has_pin: true, hasPin: true, configured: true });
     if (url.pathname === "/api/chat/private/verify-pin") return json({ ok: req.postDataJSON().pin === PIN });
     return json({ items: [], conversations: [] });
@@ -232,12 +236,13 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     const work = canvas(page, "gorra");
     await work.locator("input[type=file]").setInputFiles({ name: "local.png", mimeType: "image/png", buffer: PIXEL });
     await work.getByRole("button", { name: "local" }).waitFor();
-    await work.getByRole("button", { name: "Marcar" }).click();
+    await work.getByRole("button", { name: "Marcar", exact: true }).click();
     await work.getByRole("button", { name: "gorra, @Imagen 1" }).press("Enter");
     await work.getByRole("button", { name: "Listo", exact: true }).click();
     await draft(page).fill("texto del hilo con @Imagen 1");
-    await work.getByRole("button", { name: "Preparar solicitud" }).click();
-    await work.getByText("Plan preparado").waitFor();
+    await work.getByRole("button", { name: "Crear (se cobra)" }).click();
+    await page.getByRole("button", { name: "Confirmar máscara y crear" }).click();
+    await work.getByText("todavía no está activada en el servidor").waitFor();
     await typed(page, "gorra", "borrador sobre @Imagen 1");
     assert.equal((await saved(page, "gorra", (p) => p.threads[0].points.length === 1)).assets.length, 2);
 
@@ -263,7 +268,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     // La portada pasa a la pieza que queda.
     assert.match(await page.getByTitle("gorra").locator("img").getAttribute("src"), /^data:/);
     await page.getByTitle("gorra").click();
-    await work.getByText("texto del hilo con @Imagen 1", { exact: true }).waitFor();
+    await work.locator(".nx-user").getByText("texto del hilo con @Imagen 1", { exact: true }).waitFor();
     assert.equal(await work.getByRole("list", { name: "Referencias" }).count(), 0);
     assert.equal(await work.getByRole("list", { name: "Puntos marcados" }).count(), 0);
     assert.equal(await draft(page).inputValue(), "borrador sobre [imagen retirada]");

@@ -9,7 +9,7 @@ import { measureImage } from "@/components/studio/studioFiles";
 import { inTime, reservedPieces, retiredTokens, useStudioData } from "@/components/studio/studioStore";
 import { tokenOwner } from "@/hooks/useAuth";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
-import { localCharges, type StudioSubmitContext } from "@/lib/api";
+import { localCharges, recoverStudioOrder, type StudioSubmitContext } from "@/lib/api";
 import {
   activePage,
   activeThread,
@@ -401,6 +401,11 @@ function Studio({
           update={(change, options) => updateProject(open.id, change, options)}
           onImportEvents={importEvents}
           onSubmitPlan={submitPlan}
+          onRecoverOrder={
+            onSubmitPlan &&
+            ((order, plan) =>
+              recoverStudioOrder(order, plan, { isOwner: () => tokenOwner() === ownerKey, measure: (url) => measureImage(url) }))
+          }
           onPlace={(requestId, change) => {
             // Si hubo choque entre pestañas, la original y la copia esperan la misma respuesta.
             const waiting = waitingFor(requestId);

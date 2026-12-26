@@ -596,6 +596,7 @@ interface NoaAnimatedLogoProps {
   glow?: boolean;
   /** Oculto a lectores de pantalla (cuando el estado ya se dice en texto al lado). */
   decorative?: boolean;
+  id?: string;
   className?: string;
   style?: CSSProperties;
 }
@@ -612,6 +613,7 @@ export function NoaAnimatedLogo({
   progress = 0.5,
   glow = false,
   decorative = false,
+  id,
   className,
   style,
 }: NoaAnimatedLogoProps) {
@@ -644,8 +646,8 @@ export function NoaAnimatedLogo({
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (!w || !h) return;
-      // El motor por píxel se acota: a 2x y pantalla ancha no llegaría a tiempo a cada cuadro.
-      const ratio = Math.min(2, window.devicePixelRatio || 1, luminous ? Math.max(0.5, 720 / w) : 2);
+      // El motor por píxel se acota a 1024 px de ancho, como el prototipo: más no llega a tiempo a cada cuadro.
+      const ratio = Math.min(2, window.devicePixelRatio || 1, luminous ? 1024 / w : 2);
       const width = Math.round(w * ratio);
       const height = Math.round(h * ratio);
       if (canvas.width !== width || canvas.height !== height) {
@@ -717,6 +719,7 @@ export function NoaAnimatedLogo({
   return (
     <canvas
       ref={canvasRef}
+      id={id}
       role={decorative ? undefined : "img"}
       aria-label={decorative ? undefined : variant === "hero" ? "NOA" : `NOA · ${STATE_LABEL[state]}`}
       aria-hidden={decorative || undefined}

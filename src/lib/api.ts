@@ -18,11 +18,15 @@ import type {
 } from "@/types/api";
 // Ruta relativa y con extensión: `noa44.submit.test.mjs` importa este archivo con Node a secas.
 import {
+  maskProblem,
+  ORDER_LIMIT,
   mergeCharges,
   parseCharge,
   type BrandIdentity,
   type ChargeEvent,
   type EngineId,
+  type RecoverResult,
+  type StudioOrder,
   type StudioPlan,
   type StudioProject,
   type SubmitPlanResult,
@@ -892,6 +896,13 @@ export interface StudioSubmitContext {
   isPresent: (assetId: string) => boolean | Promise<boolean>;
   onProject: (serverProjectId: string) => void;
   onAsset: (assetId: string, serverAssetId: string, serverAssetKey: string) => void;
+  /**
+   * Anota la orden en el disco antes de ejecutarla, para poder recuperar su imagen. Si devuelve `false` no se
+   * genera nada.
+   */
+  onOrder: (order: Pick<StudioOrder, "orderId" | "body">) => Promise<boolean>;
+  /** Máscara PNG que la persona vio y confirmó. Obligatoria si el plan trae puntos. */
+  mask?: Blob;
   measure: (url: string) => Promise<{ width: number; height: number }>;
 }
 
@@ -1019,6 +1030,12 @@ interface RenderedImage {
   event?: unknown;
 }
 
+interface ServerOrder {
+  order_id: string;
+  status: string;
+  result?: RenderedImage | null;
+}
+
 /** ¿Hay una imagen de este proyecto generándose? Si no se puede saber, se sigue: el envío dirá por qué. */
 async function inProgress(projectId: string): Promise<boolean> {
   try {
@@ -1044,7 +1061,7 @@ async function inProgress(projectId: string): Promise<boolean> {
   return false;
 }
 
-async function delivered(result: RenderedImage, plan: StudioPlan, context: StudioSubmitContext): Promise<SubmitPlanResult> {
+async function delivered(result: RenderedImage, plan: StudioPlan, context: Pick<StudioSubmitContext, "measure">): Promise<SubmitPlanResult> {
   const { image_url: url, asset_id: assetId } = result;
   if (result.image_generated !== true || !url?.startsWith("https://") || !assetId)
     return { sent: true, text: `El servidor no devolvió una imagen. ${UNVERIFIED}` };
@@ -1062,14 +1079,15 @@ async function delivered(result: RenderedImage, plan: StudioPlan, context: Studi
     (plan.output.format === "jpg" ? " El servidor todavía no permite elegir JPG: revisa el archivo antes de entregarlo." : "");
   return {
     sent: true,
-    text: `Imagen lista en el lienzo (${result.model || plan.model}). ${cost}${variants}`,
+    text: `Imagen lista en el lienzo.${variants}`,
+    detail: `${result.model || plan.model} · ${cost}`,
     image: { url, assetId, ...size },
     event,
   };
 }
 
 /**
- * Proyecto → referencias → plan → orden → render. Sólo el último paso puede costar dinero: nada se
+ * Proyecto → referencias → máscara (si hay zonas) → plan → orden → render. Sólo el último paso puede costar dinero: nada se
  * reintenta solo, y `plan.requestId` es la llave de idempotencia de la orden.
  */
 export async function submitStudioPlan(
@@ -1080,10 +1098,12 @@ export async function submitStudioPlan(
   const stop = (text: string): SubmitPlanResult => ({ sent: false, text });
   if (plan.scope !== "general")
     return stop(`Los proyectos privados no salen a proveedores externos. ${NOTHING_SENT}`);
-  if (plan.points.length)
-    return stop(
-      `Plan preparado (vista previa): la edición por zonas necesita aprobar una máscara y eso todavía no está en el estudio. ${NOTHING_SENT}`,
-    );
+  const { mask } = context;
+  if (plan.points.length) {
+    const problem = maskProblem(plan);
+    if (problem) return stop(`${problem} ${NOTHING_SENT}`);
+    if (!mask) return stop(`La edición por zonas necesita que confirmes la máscara. ${NOTHING_SENT}`);
+  }
   if (!plan.requestId) return stop(`La solicitud no tiene llave. ${NOTHING_SENT}`);
   if (NOT_CONNECTED.includes(plan.engine))
     return stop(`Ese motor todavía no está conectado: elige GPT Image, Nano Banana o Grok. ${NOTHING_SENT}`);
@@ -1128,6 +1148,11 @@ export async function submitStudioPlan(
     });
     if (project.id !== serverProjectId) context.onProject(project.id);
 
+    const upload = async (blob: Blob, name: string) => {
+      const form = new FormData();
+      form.append("file", blob, name);
+      return (await post<{ asset_id: string }>("/api/noa44/assets/upload", { body: form }, UPLOAD_TIMEOUT)).asset_id;
+    };
     const byId = new Map(inputs.map((r) => [r.id, r]));
     const used = new Set<string>();
     const refs: { id: string; name: string; role: string }[] = [];
@@ -1145,10 +1170,7 @@ export async function submitStudioPlan(
         const blob = await referenceBlob(input.src);
         if (!/^image\/(png|jpeg|webp)$/.test(blob.type))
           throw new Error(`${ref.tag}: usa una imagen PNG, JPG o WebP. ${NOTHING_SENT}`);
-        const form = new FormData();
-        form.append("file", blob, `referencia.${blob.type.slice(6)}`);
-        const uploaded = await post<{ asset_id: string }>("/api/noa44/assets/upload", { body: form }, UPLOAD_TIMEOUT);
-        id = uploaded.asset_id;
+        id = await upload(blob, `referencia.${blob.type.slice(6)}`);
         context.onAsset(ref.id, id, key);
       }
       // El servidor nombra por contenido y el plan no admite repetidas.
@@ -1157,13 +1179,15 @@ export async function submitStudioPlan(
       refs.push({ id, name: ref.name.slice(0, 120), role: ref.role });
     }
 
+    const zones = plan.points.length > 0 && mask ? { mask_id: await upload(mask, "mascara.png"), mask_confirmed: true } : {};
     const saved = await post<{ plan_id: string }>("/api/noa44/plans", {
       json: {
         project_id: project.id,
         thread_id: plan.threadId,
         text: plan.source,
         refs,
-        points: [],
+        // Los puntos van todos en la base (`maskProblem`). El servidor admite tolerancias hasta 100.
+        points: plan.points.map((p) => ({ id: refs[0].id, n: p.n, x: p.x, y: p.y, note: p.note, tol: Math.min(100, p.tolerance) })),
         engine: plan.engine,
         output: { count: Math.min(plan.output.count, 10), w: plan.output.width, h: plan.output.height },
         keep: plan.keep.slice(0, 2000),
@@ -1171,12 +1195,14 @@ export async function submitStudioPlan(
         director: "auto",
       },
     });
-    const order = await post<{ order_id: string; status: string; result?: RenderedImage | null }>("/api/noa44/orders", {
-      json: { plan_id: saved.plan_id, variant: 1, idempotency_key: plan.requestId, ...options },
-    });
+    const body = { plan_id: saved.plan_id, variant: 1, idempotency_key: plan.requestId, ...options, ...zones };
+    const order = await post<ServerOrder>("/api/noa44/orders", { json: body });
     if (order.status === "succeeded" && order.result) return await delivered(order.result, plan, context);
+    const noted = await context.onOrder({ orderId: order.order_id, body });
     if (order.status !== "reserved") return { sent: true, text: `Esta solicitud ya se había enviado. ${UNVERIFIED}` };
 
+    if (!noted)
+      return stop(`No se pudo guardar la solicitud en este dispositivo. ${NOTHING_SENT}`);
     if (!(await allowed())) return stop(gone);
     rendering = order.order_id;
     const result = await postStudio<RenderedImage>(
@@ -1193,8 +1219,9 @@ export async function submitStudioPlan(
     const why = reason ? ` (${reason.replace(/[. ]+$/, "")})` : "";
     if (rendering) {
       const state = orderState(err);
-      // `reserved`: no salió nada al proveedor. 401/403 sin estado: se frenó antes de la ruta (p. ej. sesión vieja).
-      if (state === "reserved" || (!state && (status === 401 || status === 403)))
+      // `reserved`: no salió nada al proveedor, salvo con 409: ahí la está preparando otra ejecución y puede cobrarse.
+      // 401/403 sin estado: se frenó antes de la ruta (p. ej. sesión vieja).
+      if ((state === "reserved" && status !== 409) || (!state && (status === 401 || status === 403)))
         return stop(`No se pudo generar${why}. ${NOTHING_SENT}`);
       if (state === "failed")
         return stop(`No se pudo completar la imagen${why}. La orden se cerró: revisa Consumo por si hubo cargo antes de volver a crear.`);
@@ -1203,6 +1230,45 @@ export async function submitStudioPlan(
     if (status === 503) return stop(STUDIO_OFF);
     if (err instanceof Error && err.message.endsWith(NOTHING_SENT)) return stop(err.message);
     return stop(`No se pudo enviar${reason ? `: ${reason}` : ""}. ${NOTHING_SENT}`);
+  }
+}
+
+/**
+ * Pregunta por una orden ya enviada repitiendo su reserva con la misma llave: el servidor devuelve la que existe,
+ * con su imagen si terminó. Nunca llama al render, así que no puede cobrar.
+ */
+export async function recoverStudioOrder(
+  order: StudioOrder,
+  plan: StudioPlan,
+  context: Pick<StudioSubmitContext, "isOwner" | "measure">,
+): Promise<RecoverResult> {
+  const open = (text: string): RecoverResult => ({ state: "open", sent: true, text });
+  const closed = (text: string): RecoverResult => ({ state: "closed", sent: false, text });
+  if (!context.isOwner()) return open("La sesión cambió: entra con la cuenta que hizo el pedido para recuperarlo.");
+  try {
+    const now = await postStudio<ServerOrder>("/api/noa44/orders", { json: order.body }, PREPARE_TIMEOUT);
+    if (now.order_id !== order.orderId) return open("El servidor no encontró esta orden. Revisa Consumo antes de volver a crear.");
+    switch (now.status) {
+      case "succeeded": {
+        const reply = now.result && (await delivered(now.result, plan, context));
+        return reply?.image
+          ? { ...reply, state: "done", text: `${reply.text} La recuperé del servidor sin cobrarla de nuevo.` }
+          : open("La orden terminó, pero el servidor no devolvió la imagen. Revisa Consumo antes de volver a crear.");
+      }
+      case "failed":
+        return closed("La orden terminó sin imagen. Revisa Consumo por si hubo cargo antes de volver a crear.");
+      case "reserved":
+        return Date.now() - order.at > ORDER_LIMIT
+          ? closed(`La orden nunca llegó a ejecutarse. ${NOTHING_SENT}`)
+          : open("El servidor todavía está preparando el pedido: puede salir y cobrarse. No lo repitas; vuelve a intentarlo en unos minutos.");
+      case "dispatched":
+        return open("La imagen todavía se está generando. Vuelve a intentarlo en unos minutos: no se cobra otra vez.");
+      default:
+        return open("El servidor todavía no sabe cómo terminó esta orden. Vuelve a intentarlo más tarde y revisa Consumo.");
+    }
+  } catch (err) {
+    const reason = serverReason(err);
+    return open(`No pude consultar la orden${reason ? ` (${reason.replace(/[. ]+$/, "")})` : ""}. No se generó ni se cobró nada nuevo: vuelve a intentarlo.`);
   }
 }
 

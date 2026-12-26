@@ -144,12 +144,48 @@ export interface ArtDirection {
   output: OutputSpec;
 }
 
+/**
+ * Orden que se mandó a ejecutar. Se guarda ANTES de generar: repetir `body` con la misma llave devuelve su
+ * estado y su imagen sin pagar otra vez.
+ */
+export interface StudioOrder {
+  orderId: string;
+  /** Cuerpo exacto de `POST /orders`: si cambia algo, el servidor lo toma por otro pedido. */
+  body: Record<string, unknown>;
+  at: number;
+  /** Imagen de galería de la que sale: el resultado se retira con ella. */
+  origin?: { id: string; cleared?: string[] };
+}
+
+/**
+ * Mientras el servidor revisa las imágenes (hasta 8 min) la orden sigue «reservada» y todavía puede salir y cobrarse,
+ * aunque se haya cortado la conexión. Pasado esto, una reservada ya no la ejecuta nadie.
+ */
+export const ORDER_LIMIT = 15 * 60_000;
+
+/**
+ * ¿Hay un pedido reciente sin desenlace? Crear otro encima puede terminar en dos cobros. Cuenta también el que
+ * todavía no tiene orden (`pending`): puede estar saliendo desde un lienzo ya cerrado o desde otra pestaña.
+ */
+export const hasRecentOrder = (p: StudioProject, now = Date.now()): boolean =>
+  p.threads.some((t) =>
+    t.messages.some((m) => (m.order || (t.pending && m.plan?.requestId === t.pending)) && now - (m.order?.at ?? m.at) < ORDER_LIMIT),
+  );
+
 export interface StudioMessage {
   id: string;
   from: "user" | "noa";
   text: string;
   at: number;
   plan?: StudioPlan;
+  /** `error`: no se envió o falló. `warning`: quedó sin confirmar. */
+  tone?: "error" | "warning";
+  /** Pieza que llegó con esta respuesta y su modelo y costo. */
+  result?: { assetId: string; detail: string };
+  /** Solicitud (`plan.requestId`) a la que responde. */
+  replyTo?: string;
+  /** En el pedido: su orden, mientras no se sepa cómo terminó. */
+  order?: StudioOrder;
 }
 
 export interface StudioThread {
@@ -624,6 +660,8 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
 export interface SubmitPlanResult {
   /** Mensaje para el hilo. */
   text: string;
+  /** Modelo y costo, para la tarjeta del resultado. */
+  detail?: string;
   /**
    * `false`: no quedó nada pendiente en el servidor, así que borrador y puntos se conservan.
    * `true`: hubo resultado o pudo haberlo (no se reintenta solo).
@@ -633,6 +671,21 @@ export interface SubmitPlanResult {
   image?: { url: string; width: number; height: number; assetId: string };
   /** Movimiento de consumo tal como llegó: falta atarlo a los ids locales. */
   event?: ChargeEvent;
+}
+
+/** Qué pasó con una orden al volver a preguntar por ella. Nunca genera ni cobra. */
+export interface RecoverResult extends SubmitPlanResult {
+  /** `open`: todavía puede dar una imagen; se puede volver a preguntar. */
+  state: "done" | "open" | "closed";
+}
+
+/** Lo que impide editar por zonas, dicho antes de preparar la máscara; `null` si se puede. */
+export function maskProblem(plan: StudioPlan): string | null {
+  if (plan.engine !== "gpt-image-2.6-sunburst")
+    return `La edición por zonas sólo funciona con GPT Image 2.6 Sunburst, y este pedido usa ${engineLabel(plan.engine)}. Cambia el motor o quita los puntos.`;
+  if (plan.points.some((p) => p.id !== plan.refs[0]?.id))
+    return "Las zonas marcadas tienen que estar en @Imagen 1. Quita los puntos de las otras imágenes o elige primero la que quieres editar.";
+  return null;
 }
 
 /* ------------------------------------------------------------- proyectos */

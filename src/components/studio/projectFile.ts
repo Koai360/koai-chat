@@ -253,15 +253,19 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
     return {
       id: thread,
       name: text(t.name, 80) || "Hilo",
-      // `pending` no se copia: esa solicitud es del original.
+      // Ni `pending` ni la orden se copian: esa solicitud es del original.
       messages: list(t.messages, MAX_MESSAGES, "Mensajes").map((r): StudioMessage => {
         const m = object(r, "Un mensaje");
+        const result = m.result === undefined ? undefined : object(m.result, "Un resultado");
+        const shown = result && image(result.assetId);
         return {
           id: newId("msg"),
           from: m.from === "user" ? "user" : "noa",
           text: text(m.text, 40_000),
           at: finite(m.at, 0, 8.64e15, "Fecha"),
           ...(m.plan !== undefined && { plan: parsePlan(m.plan, thread) }),
+          ...((m.tone === "error" || m.tone === "warning") && { tone: m.tone }),
+          ...(result && shown && { result: { assetId: shown, detail: text(result.detail, 200) } }),
         };
       }),
       draft: text(t.draft, 4000),

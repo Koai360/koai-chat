@@ -645,8 +645,7 @@ select:focus-visible {
   box-shadow: 0 0 12px 1px currentColor;
 }
 
-/* El saneador (lib/markdownSanitizeSchema.ts) hoy descarta `callout-<tipo>`: los avisos llegan
-   sólo con `callout`. Sin tipo, lima como [!TIP]; si el tipo llega, manda su regla de abajo. */
+/* Aviso sin tipo conocido: lima como [!TIP]. Con tipo, manda su regla de abajo. */
 .prose-noa .callout:not([class*="callout-"]) { border-color: #d1ff03; }
 .prose-noa .callout:not([class*="callout-"])::before { color: #d1ff03; }
 

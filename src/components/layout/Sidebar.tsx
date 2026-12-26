@@ -13,7 +13,7 @@ import {
   MoreHorizontal,
   MessageCircle,
   Plus,
-  Palette,
+  Layers,
   Pencil,
   Trash2,
   Bell,
@@ -295,7 +295,7 @@ export function Sidebar({
             onClick={() => navigate({ kind: "galeria" })}
           />
           <RailLink
-            icon={<Palette className="size-[20px]" strokeWidth={2} />}
+            icon={<Layers className="size-[20px]" strokeWidth={2} />}
             label="Creación de imágenes"
             active={route.kind === "creacion-imagenes"}
             onClick={() => navigate({ kind: "creacion-imagenes" })}
@@ -536,19 +536,19 @@ function SidebarContent({
       </div>
 
       {/* New chat */}
-      <div className="px-3.5 pb-1.5">
+      <div className="px-3.5 pt-1 pb-3">
         <button
           onClick={onNewChat}
+          title={`Nuevo chat · ${MOD_LABEL}⇧O`}
           className={cn(
-            "w-full flex items-center gap-3 px-3.5 h-11 rounded-xl",
-            "bg-[var(--color-noa)] text-[#111600] text-[14.5px] font-bold",
+            "w-full flex items-center gap-3 px-[13px] h-[43px] [@media(pointer:coarse)]:h-11 rounded-xl",
+            "bg-[var(--color-noa)] text-[#111600] text-[14.64px] font-bold",
             "transition-[filter] duration-200 ease-out hover:brightness-110",
           )}
         >
-          <SquarePen className="size-[18px]" />
+          <SquarePen className="size-5 shrink-0" strokeWidth={1.9} aria-hidden />
           <span className="flex-1 text-left">Nuevo chat</span>
-          <kbd className="hidden xl:inline mono text-[10px] font-medium opacity-60 tracking-tight">{MOD_LABEL}⇧O</kbd>
-          <Plus className="size-4 xl:hidden opacity-60" aria-hidden />
+          <Plus className="size-[17px] shrink-0" strokeWidth={2} aria-hidden />
         </button>
       </div>
 
@@ -557,40 +557,41 @@ function SidebarContent({
         <div className="flex flex-col gap-0.5">
           {/* S332 F1: buscador ⌘K a la vista — el atajo se descubre leyéndolo acá */}
           <button onClick={openPalette} className={cn(NAV_ITEM, NAV_IDLE)}>
-            <Search className="size-[18px] shrink-0" />
+            <Search className="size-5 shrink-0" />
             <span className="flex-1 text-left">Buscar en chats</span>
             <kbd className="mono text-[10px] text-[var(--color-text-subtle)] border border-[var(--color-border-hi)] rounded px-1.5 py-0.5 tracking-tight">{MOD_LABEL === "⌘" ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <NavItem
-            icon={<Inbox className="size-[18px]" />}
+            icon={<Inbox className="size-5" />}
             label="Bandeja"
             active={route.kind === "bandeja"}
             badge={inboxCount}
             onClick={() => navigate({ kind: "bandeja" })}
           />
           <NavItem
-            icon={<Palette className="size-[18px]" />}
+            icon={<Layers className="size-5" />}
             label="Creación de imágenes"
             active={route.kind === "creacion-imagenes"}
             onClick={() => navigate({ kind: "creacion-imagenes" })}
           />
           <NavItem
-            icon={<ImageIcon className="size-[18px]" />}
+            icon={<ImageIcon className="size-5" />}
             label="Galería"
             active={route.kind === "galeria"}
             onClick={() => navigate({ kind: "galeria" })}
           />
-          <NavItem
-            icon={<Clock className="size-[18px]" />}
-            label="Historial"
-            active={route.kind === "historial"}
-            onClick={() => navigate({ kind: "historial" })}
-          />
           <Dropdown
             align="start"
             trigger={
-              <button className={cn(NAV_ITEM, NAV_IDLE, "data-[state=open]:bg-[var(--color-hi)]")}>
-                <LayoutGrid className="size-[18px] shrink-0" />
+              <button
+                className={cn(
+                  NAV_ITEM,
+                  // Historial vive acá dentro: con él abierto, la fila marca dónde se está.
+                  route.kind === "historial" ? "bg-[var(--color-hi)] text-white" : NAV_IDLE,
+                  "data-[state=open]:bg-[var(--color-hi)]",
+                )}
+              >
+                <LayoutGrid className={cn("size-5 shrink-0", route.kind === "historial" && "text-[var(--color-noa)]")} />
                 <span className="flex-1 text-left">Más opciones</span>
               </button>
             }
@@ -598,7 +599,9 @@ function SidebarContent({
             <DropdownItem icon={<Sun className="size-4" />} onClick={onOpenDay}>
               Hoy en KOAI
             </DropdownItem>
-            <DropdownSeparator />
+            <DropdownItem icon={<Clock className="size-4" />} onClick={() => navigate({ kind: "historial" })}>
+              Historial
+            </DropdownItem>
             <DropdownItem icon={<Brain className="size-4" />} onClick={() => navigate({ kind: "config", tab: "memoria" })}>
               Memoria
             </DropdownItem>
@@ -730,7 +733,7 @@ function SidebarContent({
 }
 
 const NAV_ITEM =
-  "w-full flex items-center gap-3 px-3 min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.5px] transition-colors duration-150";
+  "w-full flex items-center gap-3 px-[13px] min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] rounded-[10px] text-[14.64px] transition-colors duration-150";
 const NAV_IDLE = "text-[var(--color-text-body)] hover:bg-[var(--color-hi)] hover:text-white";
 const FOLDER_COLORS = ["#a678ff", "#50bfff", "#b6d94f", "#68d6b4", "#ffb454"];
 
@@ -756,7 +759,7 @@ function NavItem({
         active ? "bg-[var(--color-hi)] text-white" : NAV_IDLE,
       )}
     >
-      <span className={cn("shrink-0", active && "text-[var(--color-noa)]")}>{icon}</span>
+      <span className={cn("shrink-0", active ? "text-[var(--color-noa)]" : "text-[#b8b8c1]")}>{icon}</span>
       <span className="flex-1 text-left">{label}</span>
       {badge ? (
         <span className="min-w-[20px] h-5 px-1.5 rounded-md bg-[var(--color-noa-soft)] text-[var(--color-noa)] text-[12px] font-semibold leading-5 text-center tabular-nums">

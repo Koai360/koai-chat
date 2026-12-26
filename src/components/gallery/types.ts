@@ -11,13 +11,17 @@ export type GalleryImage = ChatImage & {
   projects?: Array<string | { name?: string }> | null;
 };
 
-export type GalleryFilter = "all" | "favorites";
-export type GallerySort = "recent" | "oldest" | "rating";
+/** `designs`: piezas que ya se usan en un lienzo; `chat`: las que siguen solo en la conversación. */
+export type GalleryFilter = "all" | "favorites" | "designs" | "chat";
+export type GallerySort = "recent" | "name" | "oldest" | "rating";
 
 /** Puntos de enganche para integrar la bóveda privada y el lienzo. */
 export interface GalleryIntegrationProps {
   /** Id del usuario: la cuenta cuyos lienzos se avisan y se limpian. */
   ownerKey: string;
+  onBack: () => void;
+  /** Lleva imágenes del dispositivo a un lienzo nuevo. Sin esto no se ofrece «Importar». */
+  onImport?: (files: File[]) => void;
   /** Abre la imagen en el lienzo. Sin esto el botón queda deshabilitado. */
   onOpenInStudio?: (image: GalleryImage) => void;
   /** Reemplaza el traslado por defecto (hideImage + PIN). Devuelve los ids que sí se movieron. */

@@ -16,16 +16,21 @@ export function filterImages(
   filter: GalleryFilter,
   query: string,
   sort: GallerySort,
+  /** Nombres de los lienzos que usan cada imagen; `null` = no se sabe y no se filtra por eso. */
+  designs: ReadonlyMap<string, string[]> | null = null,
 ): GalleryImage[] {
   const needle = normalize(query.trim());
   const matches = items.filter((image) => {
     if (filter === "favorites" && ratingOf(image, ratings) <= 0) return false;
+    const used = designs?.get(image.id);
+    if (designs && ((filter === "designs" && !used) || (filter === "chat" && used))) return false;
     if (!needle) return true;
-    return normalize(`${image.prompt ?? ""} ${image.engine ?? ""}`).includes(needle);
+    return normalize([image.prompt, image.engine, ...(used ?? [])].join(" ")).includes(needle);
   });
   const time = (image: GalleryImage) => Date.parse(image.created_at) || 0;
   return matches.sort((a, b) => {
     if (sort === "oldest") return time(a) - time(b);
+    if (sort === "name") return (a.prompt ?? "").localeCompare(b.prompt ?? "", "es") || time(b) - time(a);
     if (sort === "rating") {
       return ratingOf(b, ratings) - ratingOf(a, ratings) || time(b) - time(a);
     }

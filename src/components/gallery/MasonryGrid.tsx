@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, EyeOff } from "lucide-react";
+import { Check, EyeOff, Heart } from "lucide-react";
 import { cfImageVariant } from "@/lib/imageTransform";
-import { cn } from "@/lib/cn";
 import { ratingOf, type Ratings } from "./imageMeta";
 import type { GalleryImage } from "./types";
 
+/** Teléfono 2 · tablet 3 · laptop 4 · escritorio 6. */
 const BREAKPOINTS = [
-  { query: "(min-width: 1440px)", columns: 5 },
-  { query: "(min-width: 768px)", columns: 4 },
+  { query: "(min-width: 1440px)", columns: 6 },
+  { query: "(min-width: 1024px)", columns: 4 },
+  { query: "(min-width: 681px)", columns: 3 },
 ];
-const MOBILE_COLUMNS = 3;
+const MOBILE_COLUMNS = 2;
 
 const currentColumns = () =>
   BREAKPOINTS.find((b) => window.matchMedia(b.query).matches)?.columns ?? MOBILE_COLUMNS;
@@ -57,9 +58,9 @@ export function MasonryGrid({
   }
 
   return (
-    <div className="flex gap-1.5 md:gap-3 items-start">
+    <div className="art-wall">
       {columns.map((column, index) => (
-        <div key={index} className="flex-1 min-w-0 flex flex-col gap-1.5 md:gap-3">
+        <div key={index}>
           {column.map((image) => (
             <Tile
               key={image.id}
@@ -141,13 +142,9 @@ function Tile({
         if (selectMode || fired.current || origin.current) e.preventDefault();
       }}
       aria-pressed={selectMode ? selected : undefined}
-      aria-label={image.prompt?.slice(0, 120) || "Imagen"}
-      className={cn(
-        "relative w-full block overflow-hidden rounded-lg md:rounded-xl border-2 select-none",
-        "bg-[var(--color-bg-elevated)] transition-colors",
-        selected ? "border-[var(--color-noa)]" : "border-transparent hover:border-[var(--color-border-strong)]",
-      )}
-      style={{ aspectRatio: known ?? natural ?? "1 / 1", WebkitTouchCallout: "none" }}
+      aria-label={`${image.prompt?.slice(0, 120) || "Imagen"}${rating > 0 ? ` · favorita, ${rating} de 5` : ""}`}
+      className="art-tile"
+      style={{ aspectRatio: known ?? natural ?? "1 / 1" }}
     >
       <img
         src={cfImageVariant(image.url || "", 600)}
@@ -161,32 +158,27 @@ function Tile({
             setNatural(`${naturalWidth} / ${naturalHeight}`);
           }
         }}
-        className={cn(
-          "absolute inset-0 size-full block",
-          known || natural ? "object-contain" : "object-cover",
-          selected && "opacity-80",
-        )}
+        className={known || natural ? "object-contain" : "object-cover"}
       />
-      {selectMode && (
-        <span
-          className={cn(
-            "absolute top-1.5 right-1.5 size-6 rounded-full flex items-center justify-center border-2",
-            selected
-              ? "bg-[var(--color-noa)] border-[var(--color-noa)]"
-              : "bg-black/60 border-white/80",
+      {selectMode ? (
+        <span className="art-check">{selected && <Check className="size-4" strokeWidth={3} aria-hidden />}</span>
+      ) : (
+        <>
+          {rating > 0 && (
+            <span className="art-mark right-[9px] max-md:right-1 text-[#d1ff03]">
+              <Heart fill="currentColor" aria-hidden />
+            </span>
           )}
-        >
-          {selected && <Check className="size-4 text-black" strokeWidth={3} />}
-        </span>
+          {image.width && image.height ? (
+            <span className="art-size">
+              {image.width} × {image.height} px
+            </span>
+          ) : null}
+        </>
       )}
       {image.hidden && (
-        <span className="absolute top-1.5 left-1.5 bg-black/70 rounded-full size-6 flex items-center justify-center">
-          <EyeOff className="size-3 text-white" />
-        </span>
-      )}
-      {rating > 0 && !selectMode && (
-        <span className="absolute bottom-1.5 right-1.5 bg-black/70 rounded-full px-1.5 py-0.5 text-[10px] text-white mono">
-          ★ {rating}
+        <span className="art-mark left-[9px] max-md:left-1 text-white">
+          <EyeOff aria-hidden />
         </span>
       )}
     </button>

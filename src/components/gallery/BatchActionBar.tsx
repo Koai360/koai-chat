@@ -1,9 +1,4 @@
 import { Eye, EyeOff, Trash2 } from "lucide-react";
-import { cn } from "@/lib/cn";
-
-const button =
-  "flex items-center justify-center gap-1.5 h-11 px-3.5 rounded-full text-[13px] font-medium whitespace-nowrap transition-colors disabled:opacity-40";
-const quiet = "text-white/75 hover:text-white hover:bg-[var(--color-hi)]";
 
 interface BatchActionBarProps {
   count: number;
@@ -16,6 +11,7 @@ interface BatchActionBarProps {
   onDelete: () => void;
 }
 
+/** Barra de selección: ocupa el lugar de la cabecera de la Galería. */
 export function BatchActionBar({
   count,
   total,
@@ -27,45 +23,28 @@ export function BatchActionBar({
   onDelete,
 }: BatchActionBarProps) {
   const moveLong = privateView ? "Mover a la galería general" : "Mover a privado";
+  const everything = count > 0 && count === total;
   return (
-    <div
-      role="toolbar"
-      aria-label="Selección de imágenes"
-      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
-    >
-      <div className="flex items-center gap-1">
-        <button type="button" onClick={onCancel} className={cn(button, quiet)}>
-          Cancelar
-        </button>
-        <button type="button" onClick={onAll} disabled={count === total} className={cn(button, quiet)}>
-          Todas
-        </button>
-        <button type="button" onClick={onNone} disabled={count === 0} className={cn(button, quiet)}>
-          Ninguna
-        </button>
-      </div>
-      <div className="flex items-center gap-2 ml-auto">
-        <button
-          type="button"
-          onClick={onMove}
-          disabled={count === 0}
-          aria-label={moveLong}
-          className={cn(button, "bg-[var(--color-hi)] hover:bg-[var(--color-border-strong)] text-white")}
-        >
-          {privateView ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
-          <span className="md:hidden">{privateView ? "A general" : "A privado"}</span>
-          <span className="hidden md:inline">{moveLong}</span>
-        </button>
-        <button
-          type="button"
-          onClick={onDelete}
-          disabled={count === 0}
-          className={cn(button, "text-[var(--color-danger)] bg-[var(--color-danger-soft)] hover:bg-[var(--color-danger)]/25")}
-        >
-          <Trash2 className="size-4" />
-          <span aria-live="polite">{count ? `Eliminar (${count})` : "Eliminar"}</span>
-        </button>
-      </div>
+    <div role="toolbar" aria-label="Selección de imágenes" className="art-batch">
+      <button type="button" className="cancel" onClick={onCancel}>
+        Cancelar
+      </button>
+      <button type="button" className="all" onClick={everything ? onNone : onAll}>
+        {everything ? "Ninguna" : "Todas"}
+      </button>
+      {/* En el teléfono no cabe: la cuenta va en «Eliminar (n)» y se sigue leyendo en voz alta. */}
+      <span className="art-count max-md:sr-only" aria-live="polite">
+        {count} de {total} elegidas
+      </span>
+      <button type="button" className="move" onClick={onMove} disabled={count === 0} aria-label={moveLong}>
+        {privateView ? <Eye aria-hidden /> : <EyeOff aria-hidden />}
+        <span className="md:hidden">{privateView ? "A general" : "A privado"}</span>
+        <span className="hidden md:inline">{moveLong}</span>
+      </button>
+      <button type="button" className="erase" onClick={onDelete} disabled={count === 0}>
+        <Trash2 aria-hidden />
+        {count ? `Eliminar (${count})` : "Eliminar"}
+      </button>
     </div>
   );
 }

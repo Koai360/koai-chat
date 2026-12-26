@@ -456,15 +456,23 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
   test("lápiz: el trazo queda como pieza transparente y se deshace", async () => {
     const { ctx, page, api } = await start([]);
     const work = await project(page, "Bocetos", ["uno"]);
+    await piece(work, "uno").click();
     const tools = bar(work, "Herramientas");
     await tools.getByRole("button", { name: /^Lápiz/ }).click();
     const one = await middle(piece(work, "uno"));
+    const refs = work.getByRole("list", { name: "Referencias" });
+    const before = await refs.innerText();
     // Empieza encima de una pieza: dibuja, no la mueve.
     await drag(page, one, 160, 90);
     const made = piece(work, "Boceto");
     await made.waitFor();
     near((await middle(piece(work, "uno"))).x, one.x);
     await saved(page, "Bocetos", (p) => p.assets.length === 2 && at(p, "Boceto").src);
+    // Dibujar no cambia lo que se paga, y el trazo deja ver la foto de abajo.
+    assert.equal(await refs.innerText(), before);
+    assert.match(before, /@Imagen 1/);
+    assert.equal(await made.locator("img").evaluate((e) => getComputedStyle(e).backgroundImage), "none");
+    assert.match(await piece(work, "uno").locator("img").evaluate((e) => getComputedStyle(e).backgroundImage), /conic/);
     // Tras el trazo vuelve a Seleccionar.
     assert.equal(await tools.getByRole("button", { name: /^Seleccionar/ }).getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Control+z");

@@ -169,7 +169,8 @@ function DayBox({
           accent
           icon={ChartColumn}
           title={fin.mora_count === 0 ? "Cobranza al día" : `${formatMoney(fin.mora_total)} por cobrar`}
-          detail={fin.mora_count === 0 ? "Sin facturas vencidas" : `${fin.mora_count} ${fin.mora_count === 1 ? "factura" : "facturas"}`}
+          // El servidor sólo cuenta como mora lo vencido hace más de `mora_dias`: sin decirlo, «al día» sería falso.
+          detail={`${fin.mora_count === 0 ? "Sin facturas vencidas" : `${fin.mora_count} ${fin.mora_count === 1 ? "factura" : "facturas"}`} (+${fin.mora_dias} días)`}
           onClick={() => onPrompt("¿Qué facturas necesitan seguimiento hoy?")}
         />
       )}

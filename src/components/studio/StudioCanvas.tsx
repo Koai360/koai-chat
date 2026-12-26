@@ -11,7 +11,7 @@ import { ImagePlus } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/cn";
-import { MAX_POINTS, type StudioAsset, type StudioNote, type StudioPoint } from "@/lib/noa44StudioTypes";
+import { MAX_POINTS, isSketch, type StudioAsset, type StudioNote, type StudioPoint } from "@/lib/noa44StudioTypes";
 import { CORNERS, boundsOf, boxOf, overlaps, pieceSrc, resizeBox, strokePath, versionOf, type Box, type Corner } from "./board";
 import { TapBar, ToolsBar, ZoomBar, type CanvasTool } from "./CanvasBars";
 import { shortcutBlocked } from "./shortcuts";
@@ -451,8 +451,10 @@ export function StudioCanvas({
         }}
       >
         <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
-          {assets.map((a) => {
+          {assets.map((a, i) => {
             const { x, y, w, h } = shown(a);
+            // El damero es opaco: encima de otra pieza taparía lo que el PNG exportado sí deja ver.
+            const checkered = !a.note && !isSketch(a) && !assets.slice(0, i).some((b) => overlaps(shown(a), shown(b)));
             const order = selection.indexOf(a.id);
             const isPicked = picked.includes(a.id);
             const wide = w * view.k;
@@ -515,13 +517,13 @@ export function StudioCanvas({
                   className="block size-full cursor-[inherit] focus-visible:outline-2 focus-visible:outline-white"
                   style={outline ? { outline: `${1.6 / view.k}px solid ${outline}` } : undefined}
                 >
-                  {/* Lo transparente se ve sobre un damero, siempre del mismo tamaño en pantalla. */}
+                  {/* Lo transparente se ve sobre un damero del mismo tamaño a cualquier zoom. */}
                   <img
                     src={pieceSrc(a)}
                     alt=""
                     draggable={false}
                     className="pointer-events-none size-full object-fill"
-                    style={a.note ? undefined : { background: CHECKERS, backgroundSize: `${18 / view.k}px ${18 / view.k}px` }}
+                    style={checkered ? { background: CHECKERS, backgroundSize: `${18 / view.k}px ${18 / view.k}px` } : undefined}
                   />
                 </button>
                 {/* Con una sola referencia el chat ya dice cuál es; con varias hace falta el número aquí. */}

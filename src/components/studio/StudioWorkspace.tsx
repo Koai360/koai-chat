@@ -475,16 +475,17 @@ export function StudioWorkspace({
     });
   };
 
-  /** El trazo del lápiz queda como una pieza más, transparente, donde se dibujó. */
+  /**
+   * El trazo del lápiz queda como una pieza más, transparente, donde se dibujó. No cambia las referencias:
+   * lo que se paga sigue siendo lo que estaba elegido. Para enviarlo se elige, como cualquier otra pieza.
+   */
   const sketch = (path: { x: number; y: number }[], width: number, scale: number) => {
     setTool("select");
     try {
       const { box, ...image } = strokePng(path, { width, scale, color: project.brand.accent });
       const id = newId("a");
-      trackAdd((p) => ({
-        project: { ...p, assets: [...p.assets, { id, name: "Boceto", operation: "Boceto", page: page.id, ...image, ...box }] },
-        ids: [id],
-      }));
+      track((p) => ({ ...p, assets: [...p.assets, { id, name: "Boceto", operation: "Boceto", page: page.id, ...image, ...box }] }));
+      setPicked([id]);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "No se pudo guardar el trazo.");
     }
@@ -929,7 +930,8 @@ export function StudioWorkspace({
             multi={multi}
             top={(compact) => (
               <TopBar
-                compact={compact}
+                // La cabecera del chat, con su propio botón, sólo se ve desde 768 px.
+                compact={compact || !wide}
                 chatOpen={!collapsed && !(markMode && !wide)}
                 onToggleChat={() => (collapsed || (markMode && !wide) ? openChat() : setCollapsed(true))}
                 pages={pagesOf(project)}

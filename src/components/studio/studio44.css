@@ -685,9 +685,12 @@
   font-size: 11px;
   white-space: nowrap;
 }
+/* El aviso de cobro (86 px) nunca se recorta: ceden el nombre del motor y, después, «Guardado». */
 #nxConnection {
   display: grid;
-  min-width: 0;
+  min-width: 88px;
+  flex-shrink: 1000;
+  grid-template-columns: minmax(0, 1fr);
   margin-left: auto;
   line-height: 13px;
   text-align: right;
@@ -701,8 +704,20 @@
   text-overflow: ellipsis;
 }
 #nxThreadStatus {
+  overflow: hidden;
+  min-width: 0;
   margin-left: 8px;
   color: #a4a4af;
+  text-overflow: ellipsis;
+}
+@media (min-width: 768px) and (max-width: 1300px) {
+  .nx-hint button {
+    gap: 3px;
+    padding: 0 6px;
+  }
+  #nxThreadStatus {
+    margin-left: 4px;
+  }
 }
 
 /* ----------------------------------------------------------------------- menús */

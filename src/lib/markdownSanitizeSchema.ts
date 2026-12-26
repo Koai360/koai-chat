@@ -19,7 +19,8 @@ export const noaSanitizeSchema: Schema = {
     ],
     div: [
       ...(baseAttrs.div ?? []),
-      ["className", /^callout(\s+callout-(info|tip|warn|success|danger))?$/],
+      // Una clase por valor: el saneador compara cada una por separado, no la cadena entera.
+      ["className", "callout", /^callout-(info|tip|warn|success|danger)$/],
     ],
     code: [
       ...(baseAttrs.code ?? []),

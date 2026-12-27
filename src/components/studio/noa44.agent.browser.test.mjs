@@ -243,6 +243,65 @@ describe("Modo Agente", { concurrency: 3 }, () => {
     await ctx.close();
   });
 
+  test("lo que se pregunta después, sin nombrar la imagen, también se calla cuando ella sale", async () => {
+    const { ctx, page, work, api } = await open(DESK, { pieces: 1 });
+    api.answer = answer({ reply: "El código de @Imagen 1 es LIRIO." });
+    await question(work, "¿Qué código lleva @Imagen 1?");
+    await work.locator(".nx-answer").getByText("es LIRIO").waitFor();
+    await work.getByRole("button", { name: "Nueva página" }).click();
+    api.answer = answer({ reply: "Sí, puedo." });
+    await question(work, "¿Puedes usar LIRIO como acabas de sugerir?");
+    await work.locator(".nx-answer").getByText("Sí, puedo.").waitFor();
+    assert.deepEqual(api.bodies.agent.refs, []);
+    assert.equal(api.bodies.agent.history.length, 2);
+    await work.getByRole("button", { name: /^Deshacer/ }).click(); // la página
+    await work.locator("[data-asset] > button").first().click();
+    await page.keyboard.press("Delete");
+    await work.locator("[data-asset]").waitFor({ state: "detached" });
+    await question(work, "Hola");
+    await work.locator(".nx-answer").getByText("Sí, puedo.").nth(1).waitFor();
+    assert.deepEqual(api.bodies.agent.history, []);
+    await ctx.close();
+  });
+
+  test("dos pestañas con la misma propuesta: la segunda no la cobra, ni desde la copia que nace del choque", async () => {
+    const { ctx, page, work, api } = await open();
+    api.answer = propose();
+    await question(work, "Haz @Imagen 2 de noche");
+    await create(work).waitFor();
+    await page.waitForTimeout(800);
+    /** Otra pestaña con la propuesta a la vista, que no se entera de lo que pase en la primera. */
+    const stale = async () => {
+      const tab = await ctx.newPage();
+      await tab.goto(`${base}#/creacion-imagenes`);
+      await tab.getByTitle("Campaña").click({ timeout: 40_000 });
+      const there = tab.getByRole("dialog", { name: "Lienzo de Campaña", exact: true });
+      await create(there).waitFor();
+      return { tab, there };
+    };
+    const [second, third] = [await stale(), await stale()];
+    await create(work).click();
+    await work.locator(".nx-answer .nx-row img").waitFor();
+    await page.waitForTimeout(800);
+    const once = ["plans", "orders", "orders/o-1/render"];
+    assert.deepEqual(paid(api), once);
+
+    await create(second.there).click();
+    const copy = (tab) => tab.getByRole("dialog", { name: /^Lienzo de Campaña/ });
+    await copy(second.tab).getByText("ya se aprobó en otra pestaña").waitFor();
+    assert.equal(await create(copy(second.tab)).count(), 0);
+
+    // Sin la nota compartida: el choque al guardar frena el envío y la copia tampoco la ofrece.
+    await third.tab.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("noa44-offer:")).forEach((k) => localStorage.removeItem(k)));
+    await create(third.there).click();
+    const last = third.tab.getByRole("dialog", { name: "Lienzo de Campaña (copia)", exact: true });
+    await last.getByText("cambió en otra pestaña y esto es una copia").waitFor();
+    await last.getByText("Propuesta ya aprobada en otra copia").waitFor();
+    assert.equal(await create(last).count(), 0);
+    assert.deepEqual(paid(api), once);
+    await ctx.close();
+  });
+
   test("propuesta con máscara: pide marcar la zona, la confirma y recién ahí cobra", async () => {
     const { ctx, page, work, api } = await open(DESK, { pieces: 1 });
     api.answer = propose({ prompt: "Cambia el sol de @Imagen 1 a lima", ref_tags: ["@Imagen 1"], needs_mask: true });

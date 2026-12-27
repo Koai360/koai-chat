@@ -74,6 +74,8 @@ export interface StudioChatProps {
   onAsk: () => void;
   /** Aprueba la propuesta de este mensaje: aquí sí se cobra. */
   onApprove: (message: StudioMessage) => void;
+  /** Propuestas que ya se aprobaron en otra copia de este proyecto. */
+  usedOffers: ReadonlySet<string>;
   onProposal: (messageId: string, change: Partial<StudioProposal>) => void;
   /** Hubo un envío cuya respuesta se perdió (se salió del lienzo). */
   unconfirmed: boolean;
@@ -95,7 +97,7 @@ export interface StudioChatProps {
   onEngine: (engine: EngineId) => void;
   onOutput: (change: { width: number; height: number } | { count: number }) => void;
   onDirection: () => void;
-  onReuse: (plan: StudioPlan) => void;
+  onReuse: (message: StudioMessage) => void;
   onOpenPiece: (assetId: string) => void;
   onThreads: () => void;
   onNewThread: () => void;
@@ -171,6 +173,8 @@ export function StudioChat(props: StudioChatProps) {
             project={project}
             thread={thread}
             offer={m.proposal}
+            heard={m.heard}
+            usedElsewhere={props.usedOffers.has(m.id)}
             disabled={busy || asking !== null}
             onChange={(change) => props.onProposal(m.id, change)}
             onApprove={() => props.onApprove(m)}
@@ -271,7 +275,7 @@ export function StudioChat(props: StudioChatProps) {
                     <summary title="Ver lo que se envió">{m.plan.selection === "auto" ? "Auto" : engineLabel(m.plan.engine)}</summary>
                     <p>{m.plan.instructions}</p>
                   </details>
-                  <button type="button" onClick={() => props.onReuse(m.plan!)}>
+                  <button type="button" onClick={() => props.onReuse(m)}>
                     <RotateCcw />
                     Reutilizar
                   </button>

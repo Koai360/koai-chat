@@ -6,10 +6,10 @@ import { StudioWorkspace, type AskAgent, type CanvasSubmitContext, type PlanInpu
 import { checkProjectSize, parseProject } from "@/components/studio/projectFile";
 import { importCopy, importPiece, reconcileRetired } from "@/components/studio/retiredSync";
 import { measureImage, readImageFile } from "@/components/studio/studioFiles";
-import { inTime, reservedPieces, retiredTokens, useStudioData } from "@/components/studio/studioStore";
+import { exclusive, inTime, reservedPieces, retiredTokens, useStudioData } from "@/components/studio/studioStore";
 import { tokenOwner } from "@/hooks/useAuth";
 import { usePrivateMode } from "@/hooks/usePrivateMode";
-import { askStudioAgent, localCharges, recoverStudioOrder, type StudioSubmitContext } from "@/lib/api";
+import { askStudioAgent, heldBack, localCharges, recoverStudioOrder, type StudioSubmitContext } from "@/lib/api";
 import {
   activePage,
   activeThread,
@@ -214,37 +214,33 @@ function Studio({
   }, [ready, ownerKey, reload]);
 
   /** Lo que se comprueba antes de cada llamada, sea para crear o para preguntarle a NOA. */
-  const guard = ({ origins, isPresent }: Pick<CanvasSubmitContext, "origins" | "isPresent">) => ({
-    isPresent: async (id: string) => (await isPresent(id)) && canLeave(origins),
+  const guard = ({ originsOf, isPresent }: Pick<CanvasSubmitContext, "originsOf" | "isPresent">) => ({
+    owner: ownerKey,
     isOwner: () => tokenOwner() === ownerKey,
+    heldBack: (ids: readonly string[]) =>
+      heldBack(ids, {
+        isPresent,
+        originsOf,
+        // El lienzo puede haberse cerrado: las retiradas se leen del almacén. Si no se puede, no se envía.
+        retired: async (origin) => (await retiredTokens(ownerKey, origin)).tokens,
+        // Un traslado a privado sin confirmar todavía también frena.
+        moving: async () => (await reservedPieces(ownerKey)).map((r) => r.id),
+      }),
+    // El turno en que la Galería reserva los traslados.
+    inTurn: <T,>(run: () => Promise<T>) => exclusive(ownerKey, run),
   });
-  /** El lienzo puede haberse cerrado: las retiradas se leen del almacén. Si no se puede, no se envía. */
-  const canLeave = async (origins: CanvasSubmitContext["origins"]) => {
-    // Un traslado a privado sin confirmar todavía también frena.
-    const moving = new Set((await reservedPieces(ownerKey)).map((r) => r.id));
-    if (origins.some((o) => moving.has(o.origin))) return false;
-    for (const { origin, cleared } of origins) {
-      const { tokens } = await retiredTokens(ownerKey, origin);
-      if (tokens.some((token) => !cleared?.includes(token))) return false;
-    }
-    return true;
-  };
   const submitPlan: SubmitPlan | undefined =
     onSubmitPlan &&
-    ((plan, inputs, { origins, ...context }) =>
+    ((plan, inputs, { originsOf, isPresent, ...context }) =>
       onSubmitPlan(plan, inputs, {
         ...context,
-        ...guard({ origins, isPresent: context.isPresent }),
+        ...guard({ originsOf, isPresent }),
         measure: (url) => measureImage(url),
       }));
   const askAgent: AskAgent | undefined =
     onSubmitPlan &&
-    ((request, inputs, { origins, originsOf, ...context }) =>
-      askStudioAgent(request, inputs, {
-        ...context,
-        ...guard({ origins, isPresent: context.isPresent }),
-        canMention: async (id) => (await context.isPresent(id)) && canLeave(originsOf(id)),
-      }));
+    ((request, inputs, { originsOf, isPresent, ...context }) =>
+      askStudioAgent(request, inputs, { ...context, ...guard({ originsOf, isPresent }) }));
   /** Proyectos tocados por una respuesta (la original y, si hubo choque, la copia). */
   const touched = useRef(new Set<string>());
   const waitingFor = (requestId: string) => {
@@ -447,6 +443,7 @@ function Studio({
       {open && (
         <StudioWorkspace
           key={open.id}
+          ownerKey={ownerKey}
           project={open}
           projects={visible}
           ledger={ledger}

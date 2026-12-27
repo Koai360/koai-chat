@@ -11,6 +11,8 @@ export function StudioProposalCard({
   project,
   thread,
   offer,
+  heard,
+  usedElsewhere,
   disabled,
   onChange,
   onApprove,
@@ -19,20 +21,26 @@ export function StudioProposalCard({
   project: StudioProject;
   thread: StudioThread;
   offer: StudioProposal;
+  /** Imágenes que NOA conocía al escribirla. */
+  heard?: readonly string[];
+  /** Ya se aprobó en otra pestaña o en otra copia de este proyecto. */
+  usedElsewhere: boolean;
   /** Hay otra solicitud o pregunta en curso. */
   disabled: boolean;
   onChange: (change: Partial<StudioProposal>) => void;
   onApprove: () => void;
   onOpenPiece: (assetId: string) => void;
 }) {
-  if (offer.state)
+  if (offer.state || usedElsewhere)
     return (
-      <details className="nx-proposal" data-state={offer.state}>
-        <summary>{offer.state === "approved" ? "Propuesta aprobada" : "Propuesta descartada · sin cargos"}</summary>
+      <details className="nx-proposal" data-state={offer.state ?? "approved"}>
+        <summary>
+          {offer.state === "approved" ? "Propuesta aprobada" : offer.state ? "Propuesta descartada · sin cargos" : "Propuesta ya aprobada en otra copia"}
+        </summary>
         <p>{offer.prompt}</p>
       </details>
     );
-  const { plan } = proposalPlan(project, thread, offer);
+  const { plan } = proposalPlan(project, thread, offer, heard);
   const { width, height } = plan.output;
   const format = formatOf(width, height);
   const unmarked = offer.needsMask && !plan.points.length;

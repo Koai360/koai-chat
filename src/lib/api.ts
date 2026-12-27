@@ -890,11 +890,18 @@ export interface StudioSubmitInput {
 }
 
 export interface StudioSubmitContext {
-  project: { name: string; client: string; brand: BrandIdentity; serverProjectId?: string };
+  /** `localId`: el proyecto en este navegador. Con él, dos pestañas no crean dos en el servidor. */
+  project: { localId: string; name: string; client: string; brand: BrandIdentity; serverProjectId?: string };
+  /** La cuenta que pidió: lo que se acuerda entre pestañas no se mezcla con el de otra. */
+  owner: string;
   /** La sesión sigue siendo la de quien pidió. Se mira antes de CADA llamada. */
   isOwner: () => boolean;
-  /** La pieza sigue en el proyecto (no pasó a privada ni se eliminó mientras tanto). */
-  isPresent: (assetId: string) => boolean | Promise<boolean>;
+  /** De estas piezas, las que NO pueden salir ahora: ni la imagen ni lo que se habló de ella. Ver `heldBack`. */
+  heldBack: (assetIds: readonly string[]) => Promise<ReadonlySet<string>>;
+  /** Corre en el mismo turno en que se reservan los traslados a privado: mientras dura no puede empezar ninguno. */
+  inTurn: <T>(run: () => Promise<T>) => Promise<T>;
+  /** Todas las imágenes de las que pudo salir el texto del pedido, aunque no las lleve. */
+  heard?: readonly string[];
   onProject: (serverProjectId: string) => void;
   onAsset: (assetId: string, serverAssetId: string, serverAssetKey: string) => void;
   /**
@@ -1024,40 +1031,159 @@ function serverCharge(raw: unknown): ChargeEvent | null {
   }
 }
 
-type StudioGuard = Pick<StudioSubmitContext, "isOwner" | "isPresent">;
+type StudioGuard = Pick<StudioSubmitContext, "owner" | "isOwner" | "heldBack" | "inTurn">;
 type StudioPost = <T>(path: string, init: FetchOpts, timeout?: number) => Promise<T>;
 
 const GONE = `La sesión cambió o una referencia salió del proyecto antes de enviar. ${NOTHING_SENT}`;
 
-/** ¿Se puede seguir? Se mira antes de CADA llamada. */
-const stillAllowed = async (inputs: readonly StudioSubmitInput[], context: StudioGuard) => {
-  for (const r of inputs) if (!(await context.isPresent(r.id))) return false;
-  // Al final: la llamada que sigue toma el token de la sesión de AHORA.
-  return context.isOwner();
+/**
+ * De `ids`, las que no pueden salir: ya no están en el proyecto, se retiraron de la galería o se están moviendo.
+ * Lo lento (el disco) va primero; los traslados en curso se miran al final y de una sola vez, para que uno que
+ * empieza mientras se revisa otra imagen también cuente.
+ */
+export async function heldBack(
+  ids: readonly string[],
+  look: {
+    isPresent: (assetId: string) => boolean;
+    /** Imágenes de galería de las que sale la pieza, con las retiradas que ya se conocían. */
+    originsOf: (assetId: string) => { origin: string; cleared?: string[] }[];
+    retired: (origin: string) => Promise<readonly string[]>;
+    moving: () => Promise<readonly string[]>;
+  },
+): Promise<ReadonlySet<string>> {
+  const held = new Set<string>();
+  await Promise.all(
+    ids.map(async (id) => {
+      for (const { origin, cleared } of look.originsOf(id))
+        if ((await look.retired(origin)).some((token) => !cleared?.includes(token))) held.add(id);
+    }),
+  );
+  const moving = new Set(await look.moving());
+  for (const id of ids) if (!look.isPresent(id) || look.originsOf(id).some((o) => moving.has(o.origin))) held.add(id);
+  return held;
+}
+
+/**
+ * Comprueba y despacha en el mismo turno: entre una cosa y la otra no puede empezar un traslado. `send` recibe las
+ * que no pueden salir. El turno se suelta con el pedido ya en camino, sin esperar la respuesta.
+ */
+async function dispatch<T>(ids: readonly string[], context: StudioGuard, send: (held: ReadonlySet<string>) => Promise<T>): Promise<T> {
+  const { sent } = await context.inTurn(async () => {
+    const held = await context.heldBack(ids);
+    // Al final: la llamada que sigue toma el token de la sesión de AHORA.
+    if (!context.isOwner()) throw new Error(GONE);
+    const sent = send(held);
+    sent.catch(() => {}); // lo atiende quien espera la respuesta
+    return { sent };
+  });
+  return sent;
+}
+
+/** Sólo sale si pueden salir TODAS: las imágenes del pedido y las que dieron origen a su texto. */
+const guardedPost =
+  (ids: readonly string[], context: StudioGuard): StudioPost =>
+  (path, init, timeout = PREPARE_TIMEOUT) =>
+    dispatch(ids, context, async (held) => {
+      if (held.size) throw new Error(GONE);
+      return postStudio(path, init, timeout);
+    });
+
+/* Acuerdos entre pestañas: un Web Lock para ir de a una y una nota en localStorage para la que llega después. */
+
+const sharedKey = (kind: "project" | "offer", owner: string, id: string) => `noa44-${kind}:${encodeURIComponent(owner)}:${id}`;
+const oneAtATime = <T>(name: string, run: () => Promise<T>): Promise<T> =>
+  globalThis.navigator?.locks
+    ? // El plazo sólo corta la espera del turno.
+      (navigator.locks.request(name, { signal: AbortSignal.timeout(PREPARE_TIMEOUT) }, run) as Promise<T>)
+    : run();
+const readShared = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const writeShared = (key: string, value: string): boolean => {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
-const guardedPost =
-  (inputs: readonly StudioSubmitInput[], context: StudioGuard): StudioPost =>
-  async (path, init, timeout = PREPARE_TIMEOUT) => {
-    if (!(await stillAllowed(inputs, context))) throw new Error(GONE);
-    return postStudio(path, init, timeout);
-  };
+/** Altas de esta pestaña, por si no hay Web Locks o localStorage. */
+const created = new Map<string, Promise<string>>();
+/**
+ * El proyecto del servidor para `from` (el id local, o uno del servidor que ya no existe). Lo crea la primera pestaña
+ * que lo pide; `shared`: lo había creado otro pedido.
+ */
+async function sharedProject(owner: string, from: string, create: () => Promise<{ id: string }>): Promise<{ id: string; shared: boolean }> {
+  const key = sharedKey("project", owner, from);
+  const going = created.get(key);
+  if (going) return { id: await going, shared: true };
+  let shared = false;
+  const next = oneAtATime(key, async () => {
+    const known = readShared(key);
+    if (known && UUID.test(known)) {
+      shared = true;
+      return known;
+    }
+    const { id } = await create();
+    writeShared(key, id);
+    return id;
+  });
+  created.set(key, next);
+  next.catch(() => created.delete(key));
+  return { id: await next, shared };
+}
+
+interface OfferClaim {
+  requestId: string;
+  /** Intento: sólo sube si el anterior llegó a reservar una orden que no se ejecutó. */
+  n: number;
+  state: "claimed" | "free" | "used";
+}
+const readClaim = (key: string): OfferClaim | null => {
+  try {
+    return JSON.parse(readShared(key) ?? "null") as OfferClaim | null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Toma una propuesta para crearla, una sola vez entre pestañas y copias: el mensaje que la tiene conserva su id en
+ * todas. La llave sale de ese id, así que aunque se pierda la nota el servidor reconoce el pedido repetido.
+ */
+export function claimOffer(owner: string, messageId: string): Promise<{ requestId: string } | { problem: "used" | "storage" }> {
+  const key = sharedKey("offer", owner, messageId);
+  return oneAtATime(key, async () => {
+    const last = readClaim(key);
+    if (last && last.state !== "free") return { problem: "used" };
+    const n = last?.n ?? 1;
+    const requestId = `req-${messageId}-${n}`;
+    return writeShared(key, JSON.stringify({ requestId, n, state: "claimed" } satisfies OfferClaim)) ? { requestId } : { problem: "storage" };
+  });
+}
+
+/**
+ * Cómo terminó: `free` si seguro no se ejecutó (se puede volver a aprobar); `used` si salió o pudo cobrarse. Sin orden
+ * reservada la llave se conserva: si otra copia ya la había usado, el servidor rechaza la segunda.
+ */
+export function settleOffer(owner: string, messageId: string, requestId: string, state: "free" | "used", reserved: boolean): Promise<void> {
+  const key = sharedKey("offer", owner, messageId);
+  return oneAtATime(key, async () => {
+    const last = readClaim(key);
+    if (last?.requestId !== requestId || last.state === "used") return;
+    writeShared(key, JSON.stringify({ ...last, state, n: last.n + (state === "free" && reserved ? 1 : 0) } satisfies OfferClaim));
+  });
+}
 
 const saveStudioProject = (post: StudioPost, { name, client, brand }: StudioSubmitContext["project"], id?: string) => {
   const fields = { name: name.slice(0, 120), client, brand: { ...brand, tone: "" } };
   return post<{ id: string }>("/api/noa44/projects", { json: id ? { id, ...fields } : { ...fields, private: false } });
 };
-
-/** Proyecto que el servidor ya no tiene → el que lo reemplaza: una pregunta y un envío a la vez crearían dos. */
-const replacements = new Map<string, Promise<{ id: string }>>();
-function replaceProject(staleId: string, create: () => Promise<{ id: string }>) {
-  const made = replacements.get(staleId);
-  if (made) return { next: made, shared: true };
-  const next = create();
-  replacements.set(staleId, next);
-  next.catch(() => replacements.delete(staleId));
-  return { next, shared: false };
-}
 
 async function uploadStudioImage(post: StudioPost, blob: Blob, name: string): Promise<string> {
   const form = new FormData();
@@ -1180,8 +1306,8 @@ export async function submitStudioPlan(
     return stop(`${(err as Error).message} ${NOTHING_SENT}`);
   }
 
-  const allowed = () => stillAllowed(inputs, context);
-  const post = guardedPost(inputs, context);
+  const involved = [...new Set([...inputs.map((r) => r.id), ...(context.heard ?? [])])];
+  const post = guardedPost(involved, context);
   /** Orden enviada a ejecutar: desde aquí puede haber cargo. */
   let rendering = "";
   try {
@@ -1192,15 +1318,17 @@ export async function submitStudioPlan(
         "Todavía hay una imagen de este proyecto generándose en el servidor. Espera unos minutos para no pagar dos veces. No se envió esta solicitud.",
       );
     // El plan toma cliente y marca del proyecto del servidor: se ponen al día en cada envío.
-    const saveProject = (id?: string): Promise<{ id: string }> =>
-      saveStudioProject(post, context.project, id).catch(async (err) => {
+    const newProject = async (from: string): Promise<{ id: string }> => {
+      const { id, shared } = await sharedProject(context.owner, from, () => saveStudioProject(post, context.project));
+      return shared ? saveProject(id) : { id };
+    };
+    const saveProject = (id: string): Promise<{ id: string }> =>
+      saveStudioProject(post, context.project, id).catch((err) => {
         // El proyecto guardado ya no existe (o es de otra cuenta): se crea otro. Apagado, también da 404.
-        if (!id || !(err instanceof ApiError) || err.status !== 404) throw err;
-        const { next, shared } = replaceProject(id, () => saveStudioProject(post, context.project));
-        const project = await next;
-        return shared ? saveProject(project.id) : project;
+        if (err instanceof ApiError && err.status === 404) return newProject(id);
+        throw err;
       });
-    const project = await saveProject(serverProjectId);
+    const project = await (serverProjectId ? saveProject(serverProjectId) : newProject(context.project.localId));
     if (project.id !== serverProjectId) context.onProject(project.id);
 
     const byId = new Map(inputs.map((r) => [r.id, r]));
@@ -1233,20 +1361,24 @@ export async function submitStudioPlan(
       },
     });
     const body = { plan_id: saved.plan_id, variant: 1, idempotency_key: plan.requestId, ...options, ...zones };
-    const order = await post<ServerOrder>("/api/noa44/orders", { json: body });
+    const order = await post<ServerOrder>("/api/noa44/orders", { json: body }).catch((err) => {
+      if (err instanceof ApiError && err.status === 409 && /clave ya se us/i.test(serverReason(err))) return null;
+      throw err;
+    });
+    // La nota de este navegador se perdió, pero el servidor recuerda la llave: ese pedido ya se había hecho.
+    if (!order)
+      return { ...stop(`Este pedido ya se había enviado antes y no lo repetí. Revisa Consumo. ${NOTHING_SENT}`), ran: true };
     if (order.status === "succeeded" && order.result) return await delivered(order.result, plan, context);
     const noted = await context.onOrder({ orderId: order.order_id, body });
     if (order.status !== "reserved") return { sent: true, text: `Esta solicitud ya se había enviado. ${UNVERIFIED}` };
 
     if (!noted)
       return stop(`No se pudo guardar la solicitud en este dispositivo. ${NOTHING_SENT}`);
-    if (!(await allowed())) return stop(GONE);
-    rendering = order.order_id;
-    const result = await postStudio<RenderedImage>(
-      `/api/noa44/orders/${encodeURIComponent(order.order_id)}/render`,
-      {},
-      RENDER_TIMEOUT,
-    );
+    const result = await dispatch(involved, context, async (held) => {
+      if (held.size) throw new Error(GONE);
+      rendering = order.order_id;
+      return postStudio<RenderedImage>(`/api/noa44/orders/${encodeURIComponent(order.order_id)}/render`, {}, RENDER_TIMEOUT);
+    });
     return await delivered(result, plan, context);
   } catch (err) {
     const status = err instanceof ApiError ? err.status : 0;
@@ -1312,11 +1444,7 @@ export async function recoverStudioOrder(
   }
 }
 
-export type StudioAgentContext = StudioGuard &
-  Pick<StudioSubmitContext, "project" | "onProject" | "onAsset"> & {
-    /** ¿Se puede contar lo que se habló de esta imagen? Falso si salió del proyecto o se está moviendo a privado. */
-    canMention: (assetId: string) => boolean | Promise<boolean>;
-  };
+export type StudioAgentContext = StudioGuard & Pick<StudioSubmitContext, "project" | "onProject" | "onAsset">;
 
 export type StudioAgentResult =
   /** `refs`: las imágenes que NOA miró de verdad. */
@@ -1358,15 +1486,16 @@ export async function askStudioAgent(
   context: StudioAgentContext,
 ): Promise<StudioAgentResult> {
   if (request.scope !== "general") return { ok: false, text: `Los proyectos privados no salen a proveedores externos. ${FREE}` };
-  const post = guardedPost(inputs, context);
+  const shown = inputs.map((r) => r.id);
+  const post = guardedPost(shown, context);
   try {
     const { serverProjectId } = context.project;
-    const createProject = () => saveStudioProject(post, context.project);
-    let projectId = serverProjectId;
-    if (!projectId) {
-      projectId = (await createProject()).id;
-      context.onProject(projectId);
-    }
+    const newProject = async (from: string) => {
+      const made = await sharedProject(context.owner, from, () => saveStudioProject(post, context.project));
+      context.onProject(made.id);
+      return made;
+    };
+    const project = serverProjectId ? { id: serverProjectId, shared: true } : await newProject(context.project.localId);
 
     const byId = new Map(inputs.map((r) => [r.id, r]));
     const ids = await Promise.all(
@@ -1377,7 +1506,7 @@ export async function askStudioAgent(
           return await serverReference(post, input, ref.tag, context.onAsset);
         } catch (err) {
           // Nadie la nombró y no se puede leer (un SVG, un enlace caído): se pregunta sin ella.
-          if (ref.optional && (await stillAllowed(inputs, context)) && !(err instanceof ApiError && err.status === 401)) return null;
+          if (ref.optional && context.isOwner() && !(await context.heldBack(shown)).size && !(err instanceof ApiError && err.status === 401)) return null;
           throw err;
         }
       }),
@@ -1385,12 +1514,10 @@ export async function askStudioAgent(
     // Dos piezas con los mismos píxeles son una sola imagen allá: cuenta la primera.
     const refs = request.refs.filter((_, i) => ids[i] && ids.indexOf(ids[i]) === i);
     const mentioned = [...new Set(request.history.flatMap((turn) => turn.about))];
-    const send = async (id: string) => {
-      // Todo a la vez y pegado al envío: mientras se subían las imágenes, cualquiera pudo pasar a privada.
-      const [allowed, ...clear] = await Promise.all([stillAllowed(inputs, context), ...mentioned.map((assetId) => context.canMention(assetId))]);
-      if (!allowed || !context.isOwner()) throw new Error(GONE);
-      const quiet = new Set(mentioned.filter((_, i) => !clear[i]));
-      const history = request.history.filter((turn) => !turn.about.some((assetId) => quiet.has(assetId))).map(({ role, text }) => ({ role, text }));
+    const send = (id: string) => dispatch([...new Set([...shown, ...mentioned])], context, async (held) => {
+      if (shown.some((assetId) => held.has(assetId))) throw new Error(GONE);
+      // Mientras se subían las imágenes, otra de la que se habló pudo pasar a privada: esos turnos no salen.
+      const history = request.history.filter((turn) => !turn.about.some((assetId) => held.has(assetId))).map(({ role, text }) => ({ role, text }));
       return postStudio<unknown>(
         "/api/noa44/agent",
         {
@@ -1407,17 +1534,15 @@ export async function askStudioAgent(
         },
         AGENT_TIMEOUT,
       );
-    };
+    });
     const ask = (id: string, saved: boolean): Promise<unknown> =>
       send(id).catch(async (err) => {
         // El proyecto guardado ya no existe en el servidor (o es de otra cuenta): se crea otro y se pregunta ahí.
         if (!saved || !(err instanceof ApiError) || err.status !== 404 || !/proyecto no encontrado/i.test(serverReason(err))) throw err;
-        const { next, shared } = replaceProject(id, createProject);
-        const project = await next;
-        context.onProject(project.id);
-        return ask(project.id, shared);
+        const next = await newProject(id);
+        return ask(next.id, next.shared);
       });
-    const raw = await ask(projectId, projectId === serverProjectId);
+    const raw = await ask(project.id, project.shared);
     const answer = parseAgentAnswer(raw, refs.map((r) => r.tag));
     return answer ? { ok: true, answer, refs } : { ok: false, text: `No entendí la respuesta de NOA. Vuelve a preguntar. ${FREE}` };
   } catch (err) {

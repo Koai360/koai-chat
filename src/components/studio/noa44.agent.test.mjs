@@ -17,14 +17,21 @@ import {
 registerHooks({
   load(url, context, nextLoad) {
     const loaded = nextLoad(url, context);
-    if (!url.endsWith("/src/lib/api.ts")) return loaded;
+    if (!/\/src\/lib\/api\.ts(\?|$)/.test(url)) return loaded;
     return { ...loaded, source: String(loaded.source).replaceAll("import.meta.env", "({})") };
   },
 });
-Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => "token", setItem() {}, removeItem() {} }, configurable: true });
+/** Lo comparten las «pestañas» de la prueba. */
+const store = new Map();
+Object.defineProperty(globalThis, "localStorage", {
+  value: { getItem: (k) => (k.startsWith("noa44-") ? (store.get(k) ?? null) : "token"), setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) },
+  configurable: true,
+});
 // Un 401 avisa a la app para que vuelva al ingreso.
 globalThis.window = new EventTarget();
-const { askStudioAgent, submitStudioPlan } = await import("../../lib/api.ts");
+const { askStudioAgent, claimOffer, heldBack, settleOffer, submitStudioPlan } = await import("../../lib/api.ts");
+/** Otra pestaña: el mismo código con su propia memoria. */
+const otherTab = await import("../../lib/api.ts?otra");
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 const OTHER = "99999999-9999-4999-8999-999999999999";
@@ -45,6 +52,7 @@ let calls, answers;
 const paths = () => calls.map((c) => c.path);
 beforeEach(() => {
   calls = [];
+  store.clear();
   let uploads = 0;
   answers = {
     projects: () => reply({ id: PROJECT }, 201),
@@ -76,14 +84,16 @@ function asked({ project, thread, visible }) {
   assert.equal(problem, undefined);
   return agentRequest(project, thread, "Página 1", visible, refs, buildPlan(project, thread).output);
 }
+let projects = 0;
 function context(extra = {}) {
   const seen = { projects: [], assets: [], orders: [] };
   return {
     seen,
-    project: { name: "Proyecto", client: "Cliente", brand: { name: "", ink: "#000c2d", accent: "#d1ff03", paper: "#ffffff" } },
+    project: { localId: `p-${++projects}`, name: "Proyecto", client: "Cliente", brand: { name: "", ink: "#000c2d", accent: "#d1ff03", paper: "#ffffff" } },
     isOwner: () => true,
-    isPresent: () => true,
-    canMention: () => true,
+    owner: "u1",
+    heldBack: async () => new Set(),
+    inTurn: (run) => run(),
     onProject: (id) => seen.projects.push(id),
     onAsset: (...args) => seen.assets.push(args),
     onOrder: async () => true,
@@ -91,7 +101,10 @@ function context(extra = {}) {
     ...extra,
   };
 }
-const ask = (s, ctx = context()) => askStudioAgent(asked(s), s.project.assets, ctx);
+const ask = (s, ctx = context()) => {
+  const request = asked(s);
+  return askStudioAgent(request, request.refs.map((r) => s.project.assets.find((a) => a.id === r.id)), ctx);
+};
 
 test("Agente es el modo de fábrica en general; en privado, no", () => {
   assert.equal(threadMode({ zone: "general" }, {}), "agent");
@@ -140,11 +153,11 @@ test("proyecto privado: ni una llamada", async () => {
 
 test("si la sesión cambia o la pieza se retira, no sale nada más", async () => {
   assert.equal((await ask(studio(), context({ isOwner: () => false }))).ok, false);
-  assert.equal((await ask(studio(), context({ isPresent: () => false }))).ok, false);
+  assert.equal((await ask(studio(), context({ heldBack: async (ids) => new Set(ids) }))).ok, false);
   assert.equal(calls.length, 0);
   let present = true;
   answers["assets/upload"] = () => ((present = false), reply({ asset_id: OTHER }));
-  assert.equal((await ask(studio([piece("a")]), context({ isPresent: () => present }))).ok, false);
+  assert.equal((await ask(studio([piece("a")]), context({ heldBack: async (ids) => new Set(present ? [] : ids) }))).ok, false);
   assert.ok(!paths().includes("agent"));
 });
 
@@ -172,30 +185,81 @@ test("lo hablado de una imagen que se retira mientras se suben las otras tampoco
   assert.equal(asked(s).history.length, 2);
   let retired = false;
   answers["assets/upload"] = () => ((retired = true), reply({ asset_id: OTHER }));
-  assert.equal((await ask(s, context({ canMention: async (id) => !(retired && id === "a") }))).ok, true);
+  assert.equal((await ask(s, context({ heldBack: async (ids) => new Set(ids.filter((id) => retired && id === "a")) }))).ok, true);
   assert.deepEqual(calls.at(-1).body.history, [{ role: "user", text: "mira dos" }]);
 });
 
-test("lo hablado se comprueba todo junto y pegado al envío: un traslado que empieza a mitad también frena", async () => {
-  const talk = (id) => ({ id: `m-${id}`, at: 1, from: "user", agent: true, text: `mira ${id}`, refs: [{ id, tag: "@Imagen 1" }] });
-  const s = studio([piece("a"), piece("b"), piece("c")], { draft: "¿y ahora?", messages: [talk("a"), talk("b")] });
-  s.visible = [];
-  const asked = [];
-  let moving = false;
-  const canMention = async (id) => {
-    asked.push(id);
-    await new Promise((done) => setTimeout(done, id === "b" ? 20 : 0));
-    if (id === "b") assert.deepEqual(asked, ["a", "b"], "se preguntan a la vez");
-    return !moving;
+/** Lo que revisa la página: de cada pieza sale una imagen de galería; `moving` son los traslados en curso. */
+const look = (extra = {}) => ({
+  isPresent: () => true,
+  originsOf: (id) => [{ origin: `g-${id}` }],
+  retired: async () => [],
+  moving: async () => [],
+  ...extra,
+});
+const talk = (id) => ({ id: `m-${id}`, at: 1, from: "user", agent: true, text: `mira ${id}`, refs: [{ id, tag: "@Imagen 1" }] });
+const later = (ms) => new Promise((done) => setTimeout(done, ms));
+
+test("si A empieza a pasar a privada mientras se revisa B, lo hablado de A no sale", async () => {
+  const s = { ...studio([piece("a"), piece("b")], { draft: "¿y ahora?", messages: [talk("a"), talk("b")] }), visible: [] };
+  const seen = [];
+  let moving = [];
+  const retired = async (origin) => {
+    if (origin === "g-b") {
+      await later(5);
+      assert.deepEqual(seen, ["g-a"], "A ya se había revisado");
+      moving = ["g-a"];
+    }
+    seen.push(origin);
+    return [];
   };
-  await ask(s, context({ canMention }));
-  assert.equal(calls.at(-1).body.history.length, 2);
-  // La sesión cambia mientras se comprueba: no sale.
-  calls = [];
+  assert.equal((await ask(s, context({ heldBack: (ids) => heldBack(ids, look({ retired, moving: async () => moving })) }))).ok, true);
+  assert.deepEqual(calls.at(-1).body.history, [{ role: "user", text: "mira b" }]);
+});
+
+test("la revisión y el envío van en el turno de los traslados: uno que se pide a mitad espera a que salga", async () => {
+  const s = { ...studio([piece("a")], { draft: "¿y ahora?", messages: [talk("a")] }), visible: [] };
+  const order = [];
+  let move, release;
+  answers.agent = () => (order.push("agent"), new Promise((done) => (release = () => done(reply(ANSWER)))));
+  const retired = async () => {
+    move ??= navigator.locks.request("traslados", async () => void order.push("traslado"));
+    await later(5);
+    return [];
+  };
+  const known = { ...context().project, serverProjectId: PROJECT };
+  const asking = ask(s, context({ project: known, heldBack: (ids) => heldBack(ids, look({ retired })), inTurn: (run) => navigator.locks.request("traslados", run) }));
+  // El turno se suelta con el pedido en camino: el traslado no espera la respuesta de NOA.
+  while (!move) await later(1);
+  await move;
+  assert.deepEqual(order, ["agent", "traslado"]);
+  release();
+  assert.equal((await asking).ok, true);
+});
+
+test("si la sesión cambia mientras se revisa, no sale", async () => {
   let owner = true;
-  const out = await ask(s, context({ project: { ...context().project, serverProjectId: PROJECT }, isOwner: () => owner, canMention: async () => ((owner = false), true) }));
+  const known = { ...context().project, serverProjectId: PROJECT };
+  const out = await ask(studio([]), context({ project: known, isOwner: () => owner, heldBack: async () => ((owner = false), new Set()) }));
   assert.equal(out.ok, false);
   assert.deepEqual(paths(), []);
+});
+
+test("propuesta sin imágenes que salió de lo hablado de A: con A en traslado no se envía nada", async () => {
+  const s = studio([piece("a")], { draft: "" });
+  const offered = { summary: "Cartel", prompt: "Un cartel que diga LIRIO", engine: "auto", width: 1080, height: 1350, refs: [], needsMask: false };
+  const { plan } = proposalPlan(s.project, s.thread, offered, ["a"]);
+  assert.deepEqual([plan.errors, plan.refs], [[], []]);
+  let moving = ["g-a"];
+  const submit = () =>
+    submitStudioPlan({ ...plan, requestId: "req-1" }, [], context({ heard: ["a"], heldBack: (ids) => heldBack(ids, look({ moving: async () => moving })) }));
+  const stopped = await submit();
+  assert.deepEqual([stopped.sent, paths()], [false, []]);
+  // Empieza con la orden ya reservada: no se genera.
+  moving = [];
+  answers.orders = () => ((moving = ["g-a"]), reply({ order_id: "o-1", status: "reserved", result: null }, 201));
+  const late = await submit();
+  assert.deepEqual([late.sent, paths()], [false, ["projects", "plans", "orders"]]);
 });
 
 test("lo que NOA dijo conociendo una imagen se calla con ella, aunque ese mensaje no la muestre", () => {
@@ -209,11 +273,13 @@ test("lo que NOA dijo conociendo una imagen se calla con ella, aunque ese mensaj
   });
   assert.deepEqual(asked(s).history.map((t) => t.about), [["a"], ["b", "a"]]);
   const after = (project) => ({ project, thread: project.threads[0], visible: project.assets });
-  // Quitada del lienzo: no se cuenta, pero la propuesta sigue, a la vista de la persona.
+  // Quitada del lienzo: no se cuenta ni se crea nada que salga de ella. Si se deshace, la propuesta vuelve a servir.
   const removed = after(removeAsset(s.project, "a"));
   assert.deepEqual(asked(removed).history, []);
-  assert.equal(removed.thread.messages[1].proposal.state, undefined);
-  // Pasó a privada: tampoco queda una propuesta que pueda describirla.
+  const { proposal, heard } = removed.thread.messages[1];
+  assert.equal(proposal.state, undefined);
+  assert.match(proposalPlan(removed.project, removed.thread, proposal, heard).plan.errors.join(" "), /conociendo una imagen que ya no está/);
+  // Pasó a privada: la propuesta que pueda describirla se descarta.
   const retired = after(retireGalleryPieces(s.project, new Map([["g-a", ["t"]]])));
   assert.deepEqual(asked(retired).history, []);
   assert.equal(retired.thread.messages[1].proposal.state, "discarded");
@@ -227,6 +293,27 @@ test("lo escrito sobre una imagen retirada no sale hasta que se revisa", () => {
   assert.match(agentLooks(project, thread, project.assets, thread.draft).problem, /ya no está.*No se envió nada/);
   const next = { project, thread: { ...thread, draft: "¿qué ves?" }, visible: project.assets };
   assert.doesNotMatch(asked(next).canvasSummary, /LIRIO/);
+  // Tampoco al aprobar una propuesta: «Conservar» entra en el plan.
+  const offered = { summary: "x", prompt: "Un afiche", engine: "auto", width: 1080, height: 1350, refs: [], needsMask: false };
+  const errors = (t, offer = offered) => proposalPlan(project, t, offer).plan.errors.join(" ");
+  assert.match(errors(thread), /«Conservar».*ya no está.*borra «\[imagen retirada\]»/);
+  assert.match(errors({ ...thread, direction: { ...thread.direction, keep: "" } }, { ...offered, prompt: "LIRIO de [imagen retirada]" }), /El texto de la propuesta/);
+  assert.equal(errors({ ...thread, direction: { ...thread.direction, keep: "" } }), "");
+  // Una que sigue en el proyecto pero no va en este pedido se explica distinto.
+  assert.match(errors({ ...thread, direction: { ...thread.direction, keep: "el logo de @Imagen 1" } }), /no es parte de esta propuesta/);
+});
+
+test("la pregunta de la persona también recuerda de qué se venía hablando", () => {
+  const s = studio([piece("a")], {
+    draft: "¿y ahora?",
+    messages: [
+      { id: "1", at: 1, from: "noa", agent: true, text: "Dice LIRIO", heard: ["a"] },
+      { id: "2", at: 2, from: "user", agent: true, text: "¿Puedes usar LIRIO como sugeriste?", heard: ["a"] },
+    ],
+  });
+  assert.equal(asked(s).history.length, 2);
+  const project = removeAsset(s.project, "a");
+  assert.deepEqual(asked({ project, thread: project.threads[0], visible: [] }).history, []);
 });
 
 test("el pedido al que se le quitó una imagen retirada no vuelve a salir como conversación", () => {
@@ -375,6 +462,59 @@ test("preguntar y crear a la vez con un proyecto que ya no existe crean uno solo
   assert.ok((await create("req-2")).image);
   assert.equal(calls.filter((c) => c.path === "projects" && !c.body.id).length, 1);
   assert.deepEqual([...new Set(calls.filter((c) => c.path === "plans").map((c) => c.body.project_id))], [PROJECT]);
+});
+
+test("dos pestañas con el mismo proyecto que ya no existe, o todavía sin crear, dan de alta uno solo", async () => {
+  const stale = "77777777-7777-4777-8777-777777777777";
+  let made = 0;
+  const missing = () => reply({ detail: "Proyecto no encontrado." }, 404);
+  answers.projects = async ({ body }) => {
+    if (body.id === stale) return missing();
+    await later(5);
+    return reply({ id: body.id ?? [PROJECT, OTHER][made++] }, 201);
+  };
+  answers.agent = ({ body }) => (body.project_id === stale ? missing() : reply(ANSWER));
+  const s = studio([], { draft: "un afiche" });
+  for (const serverProjectId of [stale, undefined]) {
+    calls = [];
+    made = 0;
+    const project = { ...context().project, serverProjectId };
+    const [here, there] = [context({ project }), context({ project })];
+    const [asking, creating] = await Promise.all([
+      ask(s, here),
+      otherTab.submitStudioPlan({ ...buildPlan(s.project, s.thread), requestId: "req-1" }, [], there),
+    ]);
+    assert.ok(asking.ok && creating.image);
+    assert.equal(calls.filter((c) => c.path === "projects" && !c.body.id).length, 1);
+    assert.deepEqual([here.seen.projects.at(-1), there.seen.projects.at(-1)], [PROJECT, PROJECT]);
+    assert.equal(calls.findLast((c) => c.path === "agent").body.project_id, PROJECT);
+    assert.equal(calls.find((c) => c.path === "plans").body.project_id, PROJECT);
+    // Otra cuenta en el mismo navegador no hereda el proyecto.
+    await ask(s, context({ project, owner: "u2" }));
+    assert.equal(calls.filter((c) => c.path === "projects" && !c.body.id).length, 2);
+  }
+});
+
+test("una propuesta se toma una sola vez entre pestañas; si no se envió, se puede volver a tomar", async () => {
+  const both = await Promise.all([claimOffer("u1", "msg-1"), otherTab.claimOffer("u1", "msg-1")]);
+  assert.deepEqual(both, [{ requestId: "req-msg-1-1" }, { problem: "used" }]);
+  // No llegó a reservar: la misma llave. Reservó y no se ejecutó: una nueva.
+  await settleOffer("u1", "msg-1", "req-msg-1-1", "free", false);
+  assert.deepEqual(await otherTab.claimOffer("u1", "msg-1"), { requestId: "req-msg-1-1" });
+  await otherTab.settleOffer("u1", "msg-1", "req-msg-1-1", "free", true);
+  assert.deepEqual(await claimOffer("u1", "msg-1"), { requestId: "req-msg-1-2" });
+  await settleOffer("u1", "msg-1", "req-msg-1-2", "used", true);
+  assert.deepEqual(await otherTab.claimOffer("u1", "msg-1"), { problem: "used" });
+  assert.deepEqual(await claimOffer("u2", "msg-1"), { requestId: "req-msg-1-1" });
+});
+
+test("si se perdió la nota pero el servidor recuerda la llave, no se repite ni se vuelve a ofrecer", async () => {
+  answers.orders = () => reply({ detail: "Esa clave ya se usó con otro pedido." }, 409);
+  const s = studio([], { draft: "un afiche" });
+  const out = await submitStudioPlan({ ...buildPlan(s.project, s.thread), requestId: "req-msg-1-1" }, [], context());
+  assert.deepEqual([out.sent, out.ran], [false, true]);
+  assert.match(out.text, /ya se había enviado antes/);
+  assert.ok(!paths().some((p) => p.endsWith("render")));
 });
 
 test("una imagen del lienzo que no se puede leer no frena la pregunta; si se la nombró, sí", async () => {

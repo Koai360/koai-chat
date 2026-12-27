@@ -29,8 +29,9 @@ function PrivateCanvas() {
     const p = newProject("Privado", "", "private", Date.now());
     return { ...p, threads: p.threads.map((t) => ({ ...t, mode: "agent" })) };
   });
-  const owned = { isOwner: () => true };
+  const owned = { owner: ownerKey, isOwner: () => true, heldBack: async () => new Set(), inTurn: (run) => run() };
   return h(StudioWorkspace, {
+    ownerKey,
     project,
     projects: [project],
     ledger: [],
@@ -38,7 +39,7 @@ function PrivateCanvas() {
     update: (change) => setProject(change),
     onImportEvents: async () => [],
     onSubmitPlan: (plan, inputs, context) => submitStudioPlan(plan, inputs, { ...context, ...owned }),
-    onAskAgent: (request, inputs, context) => askStudioAgent(request, inputs, { ...context, ...owned, canMention: () => true }),
+    onAskAgent: (request, inputs, context) => askStudioAgent(request, inputs, { ...context, ...owned }),
     saveNow: async () => "saved",
     onSettle: nothing,
     onPlace: nothing,

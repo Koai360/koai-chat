@@ -268,10 +268,14 @@ export function proposalPlan(
   project: StudioProject,
   thread: StudioThread,
   offer: StudioProposal,
+  /** Todo lo que NOA conocía al escribirla (`StudioMessage.heard`): su texto puede salir de cualquiera de ellas. */
+  heard: readonly string[] = [],
 ): { plan: StudioPlan; thread: StudioThread; summary: string } {
   const errors: string[] = [];
-  if (offer.refs.some((r) => !project.assets.some((a) => a.id === r.id)))
-    errors.push("Una imagen de esta propuesta ya no está en el proyecto. Pídele otra a NOA.");
+  const present = new Set(project.assets.map((a) => a.id));
+  if (offer.refs.some((r) => !present.has(r.id))) errors.push("Una imagen de esta propuesta ya no está en el proyecto. Pídele otra a NOA.");
+  else if (heard.some((id) => !present.has(id)))
+    errors.push("NOA escribió esta propuesta conociendo una imagen que ya no está en el proyecto. Pídele otra.");
   const before: string[] = [];
   for (const r of offer.refs) before[tagNumber(r.tag) - 1] = r.id;
   for (const n of mentions(offer.prompt))
@@ -287,6 +291,16 @@ export function proposalPlan(
   const draft = renumber(offer.prompt);
   // Las notas de las zonas y «Conservar» se escribieron con los números del compositor.
   const rest = renumberMentions({ ...thread, draft: "", points }, thread.selection, selection);
+  /** Lo escrito sobre una imagen que salió, o que no va en este pedido, no se envía hasta que la persona lo revise. */
+  const review = (where: string, written: string, sent: string) => {
+    if (written.includes(REMOVED_REF))
+      errors.push(`${where} habla de una imagen que ya no está: revísalo y borra «${REMOVED_REF}» antes de crear.`);
+    else if (sent.includes(REMOVED_REF)) errors.push(`${where} nombra una imagen que no es parte de esta propuesta: cámbialo antes de crear.`);
+  };
+  review("El texto de la propuesta", offer.prompt, "");
+  review("«Conservar», en Dirección de arte,", thread.direction.keep, rest.direction.keep);
+  review("«Texto exacto», en Dirección de arte,", thread.direction.copy, "");
+  points.forEach((p, i) => review(`La nota del punto ${p.n}`, p.note, rest.points[i].note));
 
   // «Auto» se resuelve aquí y sólo entre motores conectados: por una palabra suelta («textura», «amplia») iría a otro.
   const wanted = PLAN_ENGINES[offer.engine];

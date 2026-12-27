@@ -456,6 +456,40 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await ctx.close();
   });
 
+  test("mientras se mueve a privado, el Agente no la manda ni crea desde ella; si no se movió, sí", async () => {
+    const { ctx, page, api } = await start(["ancla"]);
+    await openInStudio(page, "ancla");
+    const work = canvas(page, "ancla");
+    const posts = [];
+    page.on("request", (r) => r.method() === "POST" && r.url().includes("/api/noa44/") && posts.push(new URL(r.url()).pathname));
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/galeria`);
+    let answer;
+    api.wait.set("g-ancla", new Promise((resolve) => (answer = resolve)));
+    api.fail.add("g-ancla");
+    await tile(B, "ancla").click();
+    await info(B);
+    await B.getByRole("button", { name: "Mover a privado" }).click();
+    await givePin(B);
+    const sent = B.waitForRequest((r) => r.method() === "PATCH");
+    await accept(B, "Mover");
+    await sent;
+    const ask = async () => {
+      await draft(page).fill("¿Qué dice @Imagen 1?");
+      await work.getByRole("button", { name: "Preguntar a NOA (gratis)" }).click();
+    };
+    await ask();
+    await work.getByText("una referencia salió del proyecto antes de enviar").waitFor();
+    assert.deepEqual(posts, []);
+    answer();
+    await page.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("noa44-retired")));
+    await ask();
+    // El servidor de esta prueba tiene el estudio apagado: basta con que haya salido.
+    await page.waitForFunction(() => document.querySelectorAll('[data-tone="error"]').length > 1);
+    assert.deepEqual(posts, ["/api/noa44/projects"]);
+    await ctx.close();
+  });
+
   test("se cierra la pestaña o se corta la respuesta: el listado del servidor decide", async () => {
     const { ctx, page, api } = await start(["jarra", "copa"]);
     for (const name of ["jarra", "copa"]) {

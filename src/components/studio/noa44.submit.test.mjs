@@ -64,13 +64,16 @@ function order(assets = [piece("a")], { draft = "cambia el fondo de @Imagen 1", 
   return { plan, inputs: assets };
 }
 
+let projects = 0;
 function context(extra = {}) {
   const seen = { projects: [], assets: [], orders: [] };
   return {
     seen,
-    project: { name: "Proyecto", client: "Cliente", brand: { name: "", ink: "#000c2d", accent: "#d1ff03", paper: "#ffffff" } },
+    project: { localId: `p-${++projects}`, name: "Proyecto", client: "Cliente", brand: { name: "", ink: "#000c2d", accent: "#d1ff03", paper: "#ffffff" } },
     isOwner: () => true,
-    isPresent: () => true,
+    owner: "u1",
+    heldBack: async () => new Set(),
+    inTurn: (run) => run(),
     onProject: (id) => seen.projects.push(id),
     onAsset: (...args) => seen.assets.push(args),
     onOrder: async (order) => (seen.orders.push([order, paths()]), true),
@@ -349,14 +352,14 @@ test("una orden ya despachada no se renderiza otra vez; una ya lograda entrega s
 });
 
 test("si cambia la cuenta o se retira una referencia, no sale ninguna llamada más", async () => {
-  for (const key of ["isOwner", "isPresent"]) {
+  for (const guard of [(ok) => ({ isOwner: ok }), (ok) => ({ heldBack: async (ids) => new Set(ok() ? [] : ids) })]) {
     calls = [];
     let ok = true;
     answers["/api/noa44/plans"] = () => {
       ok = false;
       return reply({ plan_id: "plan-1" }, 201);
     };
-    const out = await send(order(), context({ [key]: () => ok }));
+    const out = await send(order(), context(guard(() => ok)));
     assert.equal(out.sent, false);
     assert.deepEqual(paths(), ["projects", "assets/upload", "plans"]);
   }

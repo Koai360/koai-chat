@@ -240,6 +240,8 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await work.getByRole("button", { name: "gorra, @Imagen 1" }).press("Enter");
     await work.getByRole("button", { name: "Listo", exact: true }).click();
     await draft(page).fill("texto del hilo con @Imagen 1");
+    await work.getByRole("button", { name: "Modo: Agente" }).click();
+    await page.getByRole("menuitem", { name: /^Imagen/ }).click();
     await work.getByRole("button", { name: "Crear imagen (se cobra)" }).click();
     await page.getByRole("button", { name: "Confirmar máscara y crear" }).click();
     await work.getByText("todavía no está activada en el servidor").waitFor();
@@ -451,6 +453,40 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
     await gallery(B);
     await openInStudio(B, "cesta");
     assert.deepEqual(pieces((await saved(B, "cesta", () => true))), ["g-cesta"]);
+    await ctx.close();
+  });
+
+  test("mientras se mueve a privado, el Agente no la manda ni crea desde ella; si no se movió, sí", async () => {
+    const { ctx, page, api } = await start(["ancla"]);
+    await openInStudio(page, "ancla");
+    const work = canvas(page, "ancla");
+    const posts = [];
+    page.on("request", (r) => r.method() === "POST" && r.url().includes("/api/noa44/") && posts.push(new URL(r.url()).pathname));
+    const B = await ctx.newPage();
+    await B.goto(`${base}#/galeria`);
+    let answer;
+    api.wait.set("g-ancla", new Promise((resolve) => (answer = resolve)));
+    api.fail.add("g-ancla");
+    await tile(B, "ancla").click();
+    await info(B);
+    await B.getByRole("button", { name: "Mover a privado" }).click();
+    await givePin(B);
+    const sent = B.waitForRequest((r) => r.method() === "PATCH");
+    await accept(B, "Mover");
+    await sent;
+    const ask = async () => {
+      await draft(page).fill("¿Qué dice @Imagen 1?");
+      await work.getByRole("button", { name: "Preguntar a NOA (gratis)" }).click();
+    };
+    await ask();
+    await work.getByText("de su conversación se retiró o se está moviendo").waitFor();
+    assert.deepEqual(posts, []);
+    answer();
+    await page.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("noa44-retired")));
+    await ask();
+    // El servidor de esta prueba tiene el estudio apagado: basta con que haya salido.
+    await page.waitForFunction(() => document.querySelectorAll('[data-tone="error"]').length > 1);
+    assert.deepEqual(posts, ["/api/noa44/projects"]);
     await ctx.close();
   });
 

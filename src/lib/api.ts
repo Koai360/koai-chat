@@ -31,6 +31,7 @@ import {
   type StudioProject,
   type SubmitPlanResult,
 } from "./noa44StudioTypes.ts";
+import { parseAgentAnswer, type AgentAnswer, type AgentLook, type AgentRequest } from "./noa44Agent.ts";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "https://api.koai360.com";
 
@@ -889,11 +890,18 @@ export interface StudioSubmitInput {
 }
 
 export interface StudioSubmitContext {
-  project: { name: string; client: string; brand: BrandIdentity; serverProjectId?: string };
+  /** `localId`: el proyecto en este navegador. Con él, dos pestañas no crean dos en el servidor. */
+  project: { localId: string; name: string; client: string; brand: BrandIdentity; serverProjectId?: string };
+  /** La cuenta que pidió: lo que se acuerda entre pestañas no se mezcla con el de otra. */
+  owner: string;
   /** La sesión sigue siendo la de quien pidió. Se mira antes de CADA llamada. */
   isOwner: () => boolean;
-  /** La pieza sigue en el proyecto (no pasó a privada ni se eliminó mientras tanto). */
-  isPresent: (assetId: string) => boolean | Promise<boolean>;
+  /** De estas piezas, las que NO pueden salir ahora: ni la imagen ni lo que se habló de ella. Ver `heldBack`. */
+  heldBack: (assetIds: readonly string[]) => Promise<ReadonlySet<string>>;
+  /** Corre en el mismo turno en que se reservan los traslados a privado: mientras dura no puede empezar ninguno. */
+  inTurn: <T>(run: () => Promise<T>) => Promise<T>;
+  /** Todas las imágenes de las que pudo salir el texto del pedido, aunque no las lleve. */
+  heard?: readonly string[];
   onProject: (serverProjectId: string) => void;
   onAsset: (assetId: string, serverAssetId: string, serverAssetKey: string) => void;
   /**
@@ -918,6 +926,9 @@ const PREPARE_TIMEOUT = 60_000;
 const UPLOAD_TIMEOUT = 120_000;
 const RENDER_TIMEOUT = 300_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** El servidor corta a los 85 s. */
+const AGENT_TIMEOUT = 90_000;
 
 /** Huella del `src`: un recorte o ajuste cambia los píxeles y obliga a subir de nuevo. */
 export async function studioAssetKey(src: string): Promise<string> {
@@ -1020,6 +1031,192 @@ function serverCharge(raw: unknown): ChargeEvent | null {
   }
 }
 
+type StudioGuard = Pick<StudioSubmitContext, "owner" | "isOwner" | "heldBack" | "inTurn">;
+type StudioPost = <T>(path: string, init: FetchOpts, timeout?: number) => Promise<T>;
+
+const GONE = `La sesión cambió, o una imagen de este pedido o de su conversación se retiró o se está moviendo. Revisa tu texto antes de repetirlo. ${NOTHING_SENT}`;
+
+/**
+ * De `ids`, las que no pueden salir: ya no están en el proyecto, se retiraron de la galería o se están moviendo.
+ * Los traslados en curso se miran antes y después de lo lento (el disco): al final, para que cuente uno que empieza
+ * mientras se revisa otra imagen; al principio, porque uno que se confirma a mitad ya no figura como en curso y el
+ * disco pudo leerse antes.
+ */
+export async function heldBack(
+  ids: readonly string[],
+  look: {
+    isPresent: (assetId: string) => boolean;
+    /** Imágenes de galería de las que sale la pieza, con las retiradas que ya se conocían. */
+    originsOf: (assetId: string) => { origin: string; cleared?: string[] }[];
+    retired: (origin: string) => Promise<readonly string[]>;
+    moving: () => Promise<readonly string[]>;
+  },
+): Promise<ReadonlySet<string>> {
+  const held = new Set<string>();
+  const before = await look.moving();
+  await Promise.all(
+    ids.map(async (id) => {
+      for (const { origin, cleared } of look.originsOf(id))
+        if ((await look.retired(origin)).some((token) => !cleared?.includes(token))) held.add(id);
+    }),
+  );
+  const moving = new Set([...before, ...(await look.moving())]);
+  for (const id of ids) if (!look.isPresent(id) || look.originsOf(id).some((o) => moving.has(o.origin))) held.add(id);
+  return held;
+}
+
+/**
+ * Comprueba y despacha en el mismo turno: entre una cosa y la otra no puede empezar un traslado. Sólo sale si pueden
+ * salir TODAS las de `ids`. El turno se suelta con el pedido ya en camino, sin esperar la respuesta.
+ */
+async function dispatch<T>(ids: readonly string[], context: StudioGuard, send: () => Promise<T>): Promise<T> {
+  const { sent } = await context.inTurn(async () => {
+    const held = await context.heldBack(ids);
+    // Al final: la llamada que sigue toma el token de la sesión de AHORA.
+    if (held.size || !context.isOwner()) throw new Error(GONE);
+    const sent = send();
+    sent.catch(() => {}); // lo atiende quien espera la respuesta
+    return { sent };
+  });
+  return sent;
+}
+
+/** `ids`: las imágenes del pedido y las que dieron origen a su texto. */
+const guardedPost =
+  (ids: readonly string[], context: StudioGuard): StudioPost =>
+  (path, init, timeout = PREPARE_TIMEOUT) =>
+    dispatch(ids, context, () => postStudio(path, init, timeout));
+
+/* Acuerdos entre pestañas: un Web Lock para ir de a una y una nota en localStorage para la que llega después. */
+
+const sharedKey = (kind: "project" | "offer", owner: string, id: string) => `noa44-${kind}:${encodeURIComponent(owner)}:${id}`;
+const oneAtATime = <T>(name: string, run: () => Promise<T>): Promise<T> =>
+  globalThis.navigator?.locks
+    ? // El plazo sólo corta la espera del turno.
+      (navigator.locks.request(name, { signal: AbortSignal.timeout(PREPARE_TIMEOUT) }, run) as Promise<T>)
+    : run();
+const readShared = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const writeShared = (key: string, value: string): boolean => {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Altas de esta pestaña, por si no hay Web Locks o localStorage. */
+const created = new Map<string, Promise<string>>();
+/**
+ * El proyecto del servidor para `from` (el id local, o uno del servidor que ya no existe). Lo crea la primera pestaña
+ * que lo pide; `shared`: lo había creado otro pedido.
+ */
+async function sharedProject(owner: string, from: string, create: () => Promise<{ id: string }>): Promise<{ id: string; shared: boolean }> {
+  const key = sharedKey("project", owner, from);
+  const going = created.get(key);
+  if (going) return { id: await going, shared: true };
+  let shared = false;
+  const next = oneAtATime(key, async () => {
+    const known = readShared(key);
+    if (known && UUID.test(known)) {
+      shared = true;
+      return known;
+    }
+    const { id } = await create();
+    writeShared(key, id);
+    return id;
+  });
+  created.set(key, next);
+  next.catch(() => created.delete(key));
+  return { id: await next, shared };
+}
+
+interface OfferClaim {
+  requestId: string;
+  /** Intento: sólo sube si el anterior llegó a reservar una orden que no se ejecutó. */
+  n: number;
+  state: "claimed" | "free" | "used";
+  /** No había nota antes de tomarla. */
+  first?: boolean;
+}
+const readClaim = (key: string): OfferClaim | null => {
+  try {
+    return JSON.parse(readShared(key) ?? "null") as OfferClaim | null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Toma una propuesta para crearla, una sola vez entre pestañas y copias: el mensaje que la tiene conserva su id en
+ * todas. La llave sale de ese id, así que aunque se pierda la nota el servidor reconoce el pedido repetido.
+ * `busy`: otra pestaña la está enviando y todavía puede quedar libre.
+ */
+export function claimOffer(owner: string, messageId: string): Promise<{ requestId: string } | { problem: "used" | "busy" | "storage" }> {
+  const key = sharedKey("offer", owner, messageId);
+  return oneAtATime(key, async () => {
+    const last = readClaim(key);
+    if (last && last.state !== "free") return { problem: last.state === "claimed" ? "busy" : "used" };
+    const n = last?.n ?? 1;
+    const requestId = `req-${messageId}-${n}`;
+    return writeShared(key, JSON.stringify({ requestId, n, state: "claimed", first: !last } satisfies OfferClaim)) ? { requestId } : { problem: "storage" };
+  });
+}
+
+/** ¿Se sabe que esta propuesta quedó libre? Una copia guardada mientras se enviaba la sigue dando por aprobada. */
+export const offerIsFree = (owner: string, messageId: string): boolean => readClaim(sharedKey("offer", owner, messageId))?.state === "free";
+
+/**
+ * Cómo terminó: `free` si seguro no se ejecutó (se puede volver a aprobar); `used` si salió o pudo cobrarse. Sin orden
+ * reservada la llave se conserva: si otra copia ya la había usado, el servidor rechaza la segunda.
+ * `undo`: no se envió porque el proyecto había cambiado en otra pestaña. Eso no dice si allá se usó: la nota vuelve a
+ * lo que era.
+ */
+export function settleOffer(owner: string, messageId: string, requestId: string, state: "free" | "used" | "undo", reserved: boolean): Promise<void> {
+  const key = sharedKey("offer", owner, messageId);
+  return oneAtATime(key, async () => {
+    const last = readClaim(key);
+    if (last?.requestId !== requestId || last.state === "used") return;
+    if (state === "undo" && last.first) return localStorage.removeItem(key);
+    const next = state === "used" ? "used" : "free";
+    writeShared(key, JSON.stringify({ requestId, n: last.n + (next === "free" && reserved ? 1 : 0), state: next } satisfies OfferClaim));
+  });
+}
+
+const saveStudioProject = (post: StudioPost, { name, client, brand }: StudioSubmitContext["project"], id?: string) => {
+  const fields = { name: name.slice(0, 120), client, brand: { ...brand, tone: "" } };
+  return post<{ id: string }>("/api/noa44/projects", { json: id ? { id, ...fields } : { ...fields, private: false } });
+};
+
+async function uploadStudioImage(post: StudioPost, blob: Blob, name: string): Promise<string> {
+  const form = new FormData();
+  form.append("file", blob, name);
+  return (await post<{ asset_id: string }>("/api/noa44/assets/upload", { body: form }, UPLOAD_TIMEOUT)).asset_id;
+}
+
+/** Id en el servidor de una referencia; sólo se sube si todavía no está allá con estos píxeles. */
+async function serverReference(
+  post: StudioPost,
+  input: StudioSubmitInput,
+  tag: string,
+  onAsset: StudioSubmitContext["onAsset"],
+): Promise<string> {
+  const key = await studioAssetKey(input.src);
+  if (input.serverAssetId && input.serverAssetKey === key) return input.serverAssetId;
+  if (input.sourceId && UUID.test(input.sourceId)) return input.sourceId;
+  const blob = await referenceBlob(input.src);
+  if (!/^image\/(png|jpeg|webp)$/.test(blob.type)) throw new Error(`${tag}: usa una imagen PNG, JPG o WebP. ${NOTHING_SENT}`);
+  const id = await uploadStudioImage(post, blob, `referencia.${blob.type.slice(6)}`);
+  onAsset(input.id, id, key);
+  return id;
+}
+
 interface RenderedImage {
   image_generated?: boolean;
   image_url?: string;
@@ -1118,68 +1315,45 @@ export async function submitStudioPlan(
     return stop(`${(err as Error).message} ${NOTHING_SENT}`);
   }
 
-  const gone = `La sesión cambió o una referencia salió del proyecto antes de enviar. ${NOTHING_SENT}`;
-  const allowed = async () => {
-    for (const r of inputs) if (!(await context.isPresent(r.id))) return false;
-    // Al final: la llamada que sigue toma el token de la sesión de AHORA.
-    return context.isOwner();
-  };
-  const post = async <T>(path: string, init: FetchOpts, timeout = PREPARE_TIMEOUT): Promise<T> => {
-    if (!(await allowed())) throw new Error(gone);
-    return postStudio<T>(path, init, timeout);
-  };
+  const involved = [...new Set([...inputs.map((r) => r.id), ...(context.heard ?? [])])];
+  const post = guardedPost(involved, context);
   /** Orden enviada a ejecutar: desde aquí puede haber cargo. */
   let rendering = "";
   try {
-    const { name, client, brand, serverProjectId } = context.project;
+    const { serverProjectId } = context.project;
     // Si la conexión se cortó con la imagen en marcha, otra orden sería un segundo cargo.
     if (serverProjectId && context.isOwner() && (await inProgress(serverProjectId)))
       return stop(
         "Todavía hay una imagen de este proyecto generándose en el servidor. Espera unos minutos para no pagar dos veces. No se envió esta solicitud.",
       );
-    const fields = { name: name.slice(0, 120), client, brand: { ...brand, tone: "" } };
-    const saveProject = (id?: string) =>
-      post<{ id: string }>("/api/noa44/projects", { json: id ? { id, ...fields } : { ...fields, private: false } });
     // El plan toma cliente y marca del proyecto del servidor: se ponen al día en cada envío.
-    const project = await saveProject(serverProjectId).catch((err) => {
-      // El proyecto guardado ya no existe (o es de otra cuenta): se crea otro. Apagado, también da 404.
-      if (serverProjectId && err instanceof ApiError && err.status === 404) return saveProject();
-      throw err;
-    });
+    const newProject = async (from: string): Promise<{ id: string }> => {
+      const { id, shared } = await sharedProject(context.owner, from, () => saveStudioProject(post, context.project));
+      return shared ? saveProject(id) : { id };
+    };
+    const saveProject = (id: string): Promise<{ id: string }> =>
+      saveStudioProject(post, context.project, id).catch((err) => {
+        // El proyecto guardado ya no existe (o es de otra cuenta): se crea otro. Apagado, también da 404.
+        if (err instanceof ApiError && err.status === 404) return newProject(id);
+        throw err;
+      });
+    const project = await (serverProjectId ? saveProject(serverProjectId) : newProject(context.project.localId));
     if (project.id !== serverProjectId) context.onProject(project.id);
 
-    const upload = async (blob: Blob, name: string) => {
-      const form = new FormData();
-      form.append("file", blob, name);
-      return (await post<{ asset_id: string }>("/api/noa44/assets/upload", { body: form }, UPLOAD_TIMEOUT)).asset_id;
-    };
     const byId = new Map(inputs.map((r) => [r.id, r]));
     const used = new Set<string>();
     const refs: { id: string; name: string; role: string }[] = [];
     for (const ref of plan.refs) {
       const input = byId.get(ref.id);
       if (!input) throw new Error(`Falta la imagen de ${ref.tag}. ${NOTHING_SENT}`);
-      const key = await studioAssetKey(input.src);
-      let id =
-        input.serverAssetId && input.serverAssetKey === key
-          ? input.serverAssetId
-          : input.sourceId && UUID.test(input.sourceId)
-            ? input.sourceId
-            : undefined;
-      if (!id) {
-        const blob = await referenceBlob(input.src);
-        if (!/^image\/(png|jpeg|webp)$/.test(blob.type))
-          throw new Error(`${ref.tag}: usa una imagen PNG, JPG o WebP. ${NOTHING_SENT}`);
-        id = await upload(blob, `referencia.${blob.type.slice(6)}`);
-        context.onAsset(ref.id, id, key);
-      }
+      const id = await serverReference(post, input, ref.tag, context.onAsset);
       // El servidor nombra por contenido y el plan no admite repetidas.
       if (used.has(id)) throw new Error(`Dos referencias son la misma imagen: quita una y vuelve a crear. ${NOTHING_SENT}`);
       used.add(id);
       refs.push({ id, name: ref.name.slice(0, 120), role: ref.role });
     }
 
-    const zones = plan.points.length > 0 && mask ? { mask_id: await upload(mask, "mascara.png"), mask_confirmed: true } : {};
+    const zones = plan.points.length > 0 && mask ? { mask_id: await uploadStudioImage(post, mask, "mascara.png"), mask_confirmed: true } : {};
     const saved = await post<{ plan_id: string }>("/api/noa44/plans", {
       json: {
         project_id: project.id,
@@ -1188,7 +1362,7 @@ export async function submitStudioPlan(
         refs,
         // Los puntos van todos en la base (`maskProblem`). El servidor admite tolerancias hasta 100.
         points: plan.points.map((p) => ({ id: refs[0].id, n: p.n, x: p.x, y: p.y, note: p.note, tol: Math.min(100, p.tolerance) })),
-        engine: plan.engine,
+        engine: plan.engineKey ?? plan.engine,
         output: { count: Math.min(plan.output.count, 10), w: plan.output.width, h: plan.output.height },
         keep: plan.keep.slice(0, 2000),
         copy: plan.copy.slice(0, 2000),
@@ -1196,20 +1370,23 @@ export async function submitStudioPlan(
       },
     });
     const body = { plan_id: saved.plan_id, variant: 1, idempotency_key: plan.requestId, ...options, ...zones };
-    const order = await post<ServerOrder>("/api/noa44/orders", { json: body });
+    const order = await post<ServerOrder>("/api/noa44/orders", { json: body }).catch((err) => {
+      if (err instanceof ApiError && err.status === 409 && /clave ya se us/i.test(serverReason(err))) return null;
+      throw err;
+    });
+    // La nota de este navegador se perdió, pero el servidor recuerda la llave: ese pedido ya se había hecho.
+    if (!order)
+      return { ...stop(`Este pedido ya se había enviado antes y no lo repetí. Revisa Consumo. ${NOTHING_SENT}`), ran: true };
     if (order.status === "succeeded" && order.result) return await delivered(order.result, plan, context);
     const noted = await context.onOrder({ orderId: order.order_id, body });
     if (order.status !== "reserved") return { sent: true, text: `Esta solicitud ya se había enviado. ${UNVERIFIED}` };
 
     if (!noted)
       return stop(`No se pudo guardar la solicitud en este dispositivo. ${NOTHING_SENT}`);
-    if (!(await allowed())) return stop(gone);
-    rendering = order.order_id;
-    const result = await postStudio<RenderedImage>(
-      `/api/noa44/orders/${encodeURIComponent(order.order_id)}/render`,
-      {},
-      RENDER_TIMEOUT,
-    );
+    const result = await dispatch(involved, context, () => {
+      rendering = order.order_id;
+      return postStudio<RenderedImage>(`/api/noa44/orders/${encodeURIComponent(order.order_id)}/render`, {}, RENDER_TIMEOUT);
+    });
     return await delivered(result, plan, context);
   } catch (err) {
     const status = err instanceof ApiError ? err.status : 0;
@@ -1224,7 +1401,10 @@ export async function submitStudioPlan(
       if ((state === "reserved" && status !== 409) || (!state && (status === 401 || status === 403)))
         return stop(`No se pudo generar${why}. ${NOTHING_SENT}`);
       if (state === "failed")
-        return stop(`No se pudo completar la imagen${why}. La orden se cerró: revisa Consumo por si hubo cargo antes de volver a crear.`);
+        return {
+          ...stop(`No se pudo completar la imagen${why}. La orden se cerró: revisa Consumo por si hubo cargo antes de volver a crear.`),
+          ran: true,
+        };
       return { sent: true, text: `No pude confirmar la imagen${why}. ${UNVERIFIED} Referencia: ${rendering}.` };
     }
     if (status === 503) return stop(STUDIO_OFF);
@@ -1256,7 +1436,7 @@ export async function recoverStudioOrder(
           : open("La orden terminó, pero el servidor no devolvió la imagen. Revisa Consumo antes de volver a crear.");
       }
       case "failed":
-        return closed("La orden terminó sin imagen. Revisa Consumo por si hubo cargo antes de volver a crear.");
+        return { ...closed("La orden terminó sin imagen. Revisa Consumo por si hubo cargo antes de volver a crear."), ran: true };
       case "reserved":
         return Date.now() - order.at > ORDER_LIMIT
           ? closed(`La orden nunca llegó a ejecutarse. ${NOTHING_SENT}`)
@@ -1269,6 +1449,109 @@ export async function recoverStudioOrder(
   } catch (err) {
     const reason = serverReason(err);
     return open(`No pude consultar la orden${reason ? ` (${reason.replace(/[. ]+$/, "")})` : ""}. No se generó ni se cobró nada nuevo: vuelve a intentarlo.`);
+  }
+}
+
+export type StudioAgentContext = StudioGuard & Pick<StudioSubmitContext, "project" | "onProject" | "onAsset">;
+
+export type StudioAgentResult =
+  /** `refs`: las imágenes que NOA miró de verdad. */
+  { ok: true; answer: AgentAnswer; refs: AgentLook[] } | { ok: false; text: string };
+
+const FREE = "No hubo cargos.";
+
+/** Por qué no contestó NOA, en palabras de la persona. */
+function agentFailure(err: unknown): string {
+  if (err instanceof DOMException && err.name === "TimeoutError") return `NOA tardó demasiado en responder. Vuelve a preguntar. ${FREE}`;
+  if (!(err instanceof ApiError))
+    return err instanceof Error && err.message.endsWith(NOTHING_SENT) ? err.message : `No pude conectar con NOA. Revisa tu conexión y vuelve a preguntar. ${FREE}`;
+  const reason = serverReason(err).replace(/[. ]+$/, "");
+  switch (err.status) {
+    case 401:
+      return `Tu sesión venció. Entra de nuevo y repite la pregunta. ${FREE}`;
+    case 403:
+      // El servidor también lo usa para una imagen que no puede mirar.
+      if (/referencia|imagen/i.test(reason)) return `${reason}. ${FREE}`;
+      return `Tu cuenta no tiene acceso al modo Agente${reason ? ` (${reason})` : ""}. ${FREE}`;
+    case 404:
+      return !reason || /no habilitada|^not found$/i.test(reason)
+        ? `El modo Agente todavía no está activado en el servidor. Puedes crear con el modo Imagen. ${FREE}`
+        : `${reason}. ${FREE}`;
+    case 422:
+      return `${reason || "NOA no pudo leer este mensaje. Cámbialo y vuelve a preguntar"}. ${FREE}`;
+    default:
+      return `${reason || "NOA no está disponible en este momento. Vuelve a preguntar en unos minutos"}. ${FREE}`;
+  }
+}
+
+/**
+ * Modo Agente: NOA mira hasta 4 imágenes y responde, pide un cambio en el lienzo o PROPONE. Prepara el proyecto y
+ * las imágenes, que no cuestan, y pregunta. Nunca crea planes ni órdenes: no puede generar ni cobrar.
+ */
+export async function askStudioAgent(
+  request: AgentRequest,
+  inputs: StudioSubmitInput[],
+  context: StudioAgentContext,
+): Promise<StudioAgentResult> {
+  if (request.scope !== "general") return { ok: false, text: `Los proyectos privados no salen a proveedores externos. ${FREE}` };
+  // También las imágenes de las que se venía hablando: la pregunta puede repetir lo que NOA leyó en ellas, y callar
+  // sólo los turnos anteriores no alcanza.
+  const about = [...new Set([...inputs.map((r) => r.id), ...request.history.flatMap((turn) => turn.about)])];
+  const post = guardedPost(about, context);
+  try {
+    const { serverProjectId } = context.project;
+    const newProject = async (from: string) => {
+      const made = await sharedProject(context.owner, from, () => saveStudioProject(post, context.project));
+      context.onProject(made.id);
+      return made;
+    };
+    const project = serverProjectId ? { id: serverProjectId, shared: true } : await newProject(context.project.localId);
+
+    const byId = new Map(inputs.map((r) => [r.id, r]));
+    const ids = await Promise.all(
+      request.refs.map(async (ref) => {
+        const input = byId.get(ref.id);
+        if (!input) throw new Error(`Falta la imagen de ${ref.tag}. ${NOTHING_SENT}`);
+        try {
+          return await serverReference(post, input, ref.tag, context.onAsset);
+        } catch (err) {
+          // Nadie la nombró y no se puede leer (un SVG, un enlace caído): se pregunta sin ella.
+          if (ref.optional && context.isOwner() && !(await context.heldBack(about)).size && !(err instanceof ApiError && err.status === 401)) return null;
+          throw err;
+        }
+      }),
+    );
+    // Dos piezas con los mismos píxeles son una sola imagen allá: cuenta la primera.
+    const refs = request.refs.filter((_, i) => ids[i] && ids.indexOf(ids[i]) === i);
+    const send = (id: string) =>
+      post<unknown>(
+        "/api/noa44/agent",
+        {
+          json: {
+            project_id: id,
+            message: request.message,
+            history: request.history.map(({ role, text }) => ({ role, text })),
+            refs: refs.map((r) => ({ id: ids[request.refs.indexOf(r)], tag: r.tag, name: r.name.slice(0, 120), role: r.role })),
+            canvas_summary: request.canvasSummary || null,
+            engine: request.engine,
+            format: request.format,
+            private: false,
+          },
+        },
+        AGENT_TIMEOUT,
+      );
+    const ask = (id: string, saved: boolean): Promise<unknown> =>
+      send(id).catch(async (err) => {
+        // El proyecto guardado ya no existe en el servidor (o es de otra cuenta): se crea otro y se pregunta ahí.
+        if (!saved || !(err instanceof ApiError) || err.status !== 404 || !/proyecto no encontrado/i.test(serverReason(err))) throw err;
+        const next = await newProject(id);
+        return ask(next.id, next.shared);
+      });
+    const raw = await ask(project.id, project.shared);
+    const answer = parseAgentAnswer(raw, refs.map((r) => r.tag));
+    return answer ? { ok: true, answer, refs } : { ok: false, text: `No entendí la respuesta de NOA. Vuelve a preguntar. ${FREE}` };
+  } catch (err) {
+    return { ok: false, text: agentFailure(err) };
   }
 }
 

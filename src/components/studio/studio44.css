@@ -381,6 +381,123 @@
 .nx-answer time {
   color: #7d7d88;
 }
+.nx-thinking {
+  color: #a5a5af;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .nx-thinking {
+    animation: nx-thinking 1.6s ease-in-out infinite;
+  }
+}
+@keyframes nx-thinking {
+  50% {
+    opacity: 0.45;
+  }
+}
+/* Propuesta de NOA: superficie de las tarjetas del hilo; lima sólo en lo que cobra. */
+.nx-proposal {
+  display: grid;
+  gap: 9px;
+  margin-top: 11px;
+  padding: 13px;
+  border: 1px solid #34343c;
+  border-radius: 14px;
+  background: #101014;
+  color: #dedee6;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.nx-proposal > b {
+  color: #fff;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.nx-proposal .msgRefs44 {
+  margin: 0;
+}
+.nx-proposal textarea {
+  display: block;
+  width: 100%;
+  min-height: 84px;
+  max-height: 190px;
+  resize: none;
+  padding: 9px 10px;
+  border: 1px solid #2c2c33;
+  border-radius: 10px;
+  background: #08080a;
+  color: #dedee6;
+  field-sizing: content;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.nx-proposal textarea:focus-visible {
+  border-color: #696977;
+  outline: none;
+}
+.nx-proposal dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  font-size: 12px;
+}
+.nx-proposal dl > div {
+  display: flex;
+  gap: 6px;
+}
+.nx-proposal dt {
+  color: #a5a5af;
+}
+.nx-proposal > p {
+  color: #a5a5af;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.nx-proposal > p[data-tone="warning"] {
+  display: flex;
+  gap: 7px;
+  color: #fbbf24;
+}
+.nx-proposal > p svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-top: 2px;
+}
+.nx-proposal .nx-actions {
+  margin-top: 2px;
+}
+.nx-proposal .nx-actions button {
+  padding: 0 8px;
+}
+.nx-proposal .nx-create {
+  border-color: transparent;
+  background: #d1ff03;
+  color: #0b0b0c;
+  font-weight: 600;
+}
+.nx-proposal .nx-create:hover {
+  background: #e0ff4d;
+}
+.nx-proposal .nx-create svg {
+  color: inherit;
+}
+.nx-proposal .nx-create:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.nx-proposal[data-state] {
+  display: block;
+  padding: 8px 13px;
+  color: #a5a5af;
+  font-size: 12px;
+}
+.nx-proposal[data-state] summary {
+  cursor: pointer;
+}
+.nx-proposal[data-state] p {
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
 /* El prototipo no trae errores: misma tarjeta que la de generar, con el color de cada severidad. */
 .nx-note {
   display: grid;
@@ -624,6 +741,9 @@
   min-width: 0;
   color: #dddde6;
 }
+.nx-line #nxMode {
+  flex: none;
+}
 #nxModel span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -698,6 +818,10 @@
 #nxConnection b {
   color: #dddde6;
   font-weight: 500;
+}
+/* Gratis: es la frase entera la que tiene que leerse. */
+#nxConnection[data-free] {
+  flex-shrink: 0;
 }
 #nxConnection span {
   overflow: hidden;
@@ -868,6 +992,10 @@
   }
   .nx-row > button {
     max-width: 118px;
+  }
+  /* Con menos de 16 px, iOS acerca la página al escribir. */
+  .nx-proposal textarea {
+    font-size: 16px;
   }
   .nx-row img {
     max-height: 110px;

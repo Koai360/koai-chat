@@ -5,7 +5,19 @@ import { toast } from "sonner";
 import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
 import { NoaAnimatedLogo, type NoaLogoState } from "@/components/brand/NoaAnimatedLogo";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { studioAssetKey, type StudioSubmitContext, type StudioSubmitInput } from "@/lib/api";
+import { claimOffer, offerIsFree, settleOffer, studioAssetKey, studioRenderOptions, type StudioAgentResult, type StudioSubmitContext, type StudioSubmitInput } from "@/lib/api";
+import {
+  AGENT_MAX_MESSAGE,
+  agentLooks,
+  agentRequest,
+  editProposal,
+  menuSize,
+  proposalPlan,
+  studioProposal,
+  type AgentFormat,
+  type AgentRequest,
+  type CanvasCommand,
+} from "@/lib/noa44Agent";
 import {
   MAX_POINTS,
   MAX_REFS,
@@ -28,6 +40,7 @@ import {
   projectToJson,
   removeReference,
   renumberMentions,
+  threadMode,
   toggleSelection,
   updateThread,
   type ChargeEvent,
@@ -41,6 +54,7 @@ import {
   type StudioPlan,
   type StudioPoint,
   type StudioProject,
+  type StudioProposal,
   type StudioThread,
   type SubmitPlanResult,
 } from "@/lib/noa44StudioTypes";
@@ -84,6 +98,8 @@ import type { SaveOutcome } from "./studioStore";
 import { useBackLayer } from "./useBackLayer";
 
 const inFlight = new Set<string>();
+/** Proyectos que todavía no existen en el servidor y tienen un envío o una pregunta creándolos: a la vez saldrían dos. */
+const starting = new Set<string>();
 
 /** Imagen que acompaña a la solicitud, en el orden de `plan.refs`. */
 export interface PlanInput extends StudioSubmitInput {
@@ -91,10 +107,19 @@ export interface PlanInput extends StudioSubmitInput {
 }
 
 /** Lo que el lienzo sabe del envío; la página añade de quién es la sesión y cómo medir. */
-export type CanvasSubmitContext = Omit<StudioSubmitContext, "isOwner" | "measure"> & {
-  /** Imágenes de galería de las que salen las referencias, con las retiradas que ya se conocían. */
-  origins: { origin: string; cleared?: string[] }[];
+export type CanvasSubmitContext = Omit<StudioSubmitContext, "owner" | "isOwner" | "heldBack" | "inTurn" | "measure"> & {
+  /** La pieza sigue en el proyecto. */
+  isPresent: (assetId: string) => boolean;
+  /** Imagen de galería de la que sale una pieza, con las retiradas que ya se conocían. */
+  originsOf: (assetId: string) => { origin: string; cleared?: string[] }[];
 };
+
+/** Le pregunta a NOA por lo que hay en el lienzo. No genera ni cobra. */
+export type AskAgent = (
+  request: AgentRequest,
+  inputs: PlanInput[],
+  context: Omit<CanvasSubmitContext, "onOrder" | "mask" | "heard">,
+) => Promise<StudioAgentResult>;
 
 export type RecoverOrder = (order: StudioOrder, plan: StudioPlan) => Promise<RecoverResult>;
 
@@ -114,7 +139,7 @@ type Panel =
   | "direction"
   | "page"
   /** Confirmar la zona antes de cobrar; `shown` es lo que se va a editar tal como se vio. */
-  | { mask: StudioPoint[]; shown: string }
+  | { mask: StudioPoint[]; shown: string; output: OutputSpec; proposal?: string }
   | { point: number }
   | { newNote: StudioNote["kind"]; at: { x: number; y: number } }
   /** Sobre una pieza: se cierra solo si la pieza desaparece. */
@@ -129,6 +154,7 @@ const maskKey = (p: StudioProject, plan: StudioPlan) =>
 
 /** Lienzo a pantalla completa de un proyecto. */
 export function StudioWorkspace({
+  ownerKey,
   project,
   projects,
   ledger,
@@ -136,6 +162,7 @@ export function StudioWorkspace({
   update,
   onImportEvents,
   onSubmitPlan,
+  onAskAgent,
   onRecoverOrder,
   saveNow,
   onSettle,
@@ -145,6 +172,7 @@ export function StudioWorkspace({
   notice,
   onClose,
 }: {
+  ownerKey: string;
   project: StudioProject;
   projects: StudioProject[];
   ledger: ChargeEvent[];
@@ -153,6 +181,7 @@ export function StudioWorkspace({
   update: ProjectUpdater;
   onImportEvents: (text: string, bytes: number) => Promise<ChargeEvent[]>;
   onSubmitPlan?: SubmitPlan;
+  onAskAgent?: AskAgent;
   /** Pregunta por una orden ya enviada, sin generar ni cobrar. */
   onRecoverOrder?: RecoverOrder;
   /** Guardado inmediato; ausente si no hay almacenamiento persistente. */
@@ -179,6 +208,17 @@ export function StudioWorkspace({
   const sending = useRef<string | null>(null);
   /** Hilo del envío en curso. */
   const sendingIn = useRef("");
+  /** Hilo que espera una respuesta de NOA. La llave es síncrona: un doble toque no pregunta dos veces. */
+  const [asking, setAsking] = useState<string | null>(null);
+  const consulting = useRef(false);
+  /** Se está tomando una propuesta: un doble toque no es otro intento. */
+  const claiming = useRef(false);
+  /** Falso al salir del lienzo: una respuesta que llega después no puede abrir nada en él. */
+  const open = useRef(false);
+  useEffect(() => {
+    open.current = true;
+    return () => void (open.current = false);
+  }, []);
   const [recovering, setRecovering] = useState<string | null>(null);
   /** Cómo terminó lo último que se pidió aquí: lo cuenta el logotipo. */
   const [outcome, setOutcome] = useState<NoaLogoState>("idle");
@@ -206,6 +246,16 @@ export function StudioWorkspace({
     setPurged(retired);
     if (project.zone !== "private") setHistory((h) => forgetPieces(h, (a) => isRetired(retired, a)));
   }
+  /** Propuestas aprobadas en otra copia: al chocar dos pestañas la copia conserva el mensaje, pero ya se usó. */
+  const usedOffers = useMemo(
+    () =>
+      new Set(
+        projects
+          .filter((p) => p.id !== project.id)
+          .flatMap((p) => p.threads.flatMap((t) => t.messages.flatMap((m) => (m.proposal?.state === "approved" && !offerIsFree(ownerKey, m.id) ? [m.id] : [])))),
+      ),
+    [projects, project.id, ownerKey],
+  );
   const markMode = tool === "mark";
   const plan = buildPlan(project, thread);
   const busy = Boolean(thread.pending);
@@ -344,6 +394,14 @@ export function StudioWorkspace({
       setWorking(false);
     }
   };
+  /** Deja una versión nueva, girada o volteada, junto a la original. */
+  const turn = async (piece: StudioAsset, action: "rotate" | "flip") => {
+    const image = await turnPiece(piece, action);
+    trackAdd((p) => {
+      const added = addVersion(p, piece.id, action === "rotate" ? "Giro de 90°" : "Volteada", image);
+      return added && { project: added.project, ids: [added.id] };
+    });
+  };
   const exportPng = (name: string, make: () => Promise<Blob>) => {
     if (project.zone === "private") {
       toast.info("Un proyecto privado no se exporta: quedaría sin cifrar en el dispositivo.");
@@ -373,13 +431,7 @@ export function StudioWorkspace({
         return ask(first.id, (tag) => `Vectoriza ${tag} en SVG sin rediseñarla.`, "svg");
       case "rotate":
       case "flip":
-        return void work(async () => {
-          const image = await turnPiece(first, action);
-          trackAdd((p) => {
-            const added = addVersion(p, first.id, action === "rotate" ? "Giro de 90°" : "Volteada", image);
-            return added && { project: added.project, ids: [added.id] };
-          });
-        });
+        return void work(() => turn(first, action));
       case "front":
       case "back":
         return track((p) => stackPieces(p, ids, action));
@@ -542,27 +594,193 @@ export function StudioWorkspace({
     messages.map((m) => (m.order && m.plan?.requestId === requestId ? { ...m, order: undefined } : m));
 
   /** El motivo queda en la conversación y lo escrito sigue en su campo. */
-  const refuse = (text: string) => {
+  const refuse = (text: string, agent?: true) => {
     openChat();
     setOutcome("error");
     editThread((t) => {
       const last = t.messages.at(-1);
       return last?.tone === "error" && last.text === text
         ? t
-        : { ...t, messages: [...t.messages, { id: newId("msg"), at: Date.now(), from: "noa", tone: "error", text }] };
+        : { ...t, messages: [...t.messages, { id: newId("msg"), at: Date.now(), from: "noa", tone: "error", text, ...(agent && { agent }) }] };
     });
   };
 
-  /** `approved`: la máscara que se confirmó y lo que se veía al confirmarla. */
-  const send = async (approved?: { mask: Blob; shown: string }) => {
-    if (thread.pending) return;
+  /** Lo que acompaña a las imágenes `ids` al salir del lienzo, para crear o para preguntar. */
+  const outgoing = (ids: string[], tags: string[]) => {
+    const assets = new Map(project.assets.map((a) => [a.id, a]));
+    const inputs: PlanInput[] = ids.map((id, i) => {
+      const { sourceId, src, serverAssetId, serverAssetKey } = assets.get(id)!;
+      return { id, tag: tags[i], sourceId, src, serverAssetId, serverAssetKey };
+    });
+    const context: Omit<CanvasSubmitContext, "onOrder" | "mask"> = {
+      originsOf: (id) => {
+        const asset = current.current.assets.find((a) => a.id === id);
+        const from = asset && galleryOrigin(asset);
+        return from ? [{ origin: from, cleared: asset.cleared }] : [];
+      },
+      project: { localId: project.id, name: project.name, client: project.client, brand: project.brand, serverProjectId: project.serverProjectId },
+      isPresent: (id) => current.current.assets.some((a) => a.id === id),
+      // Se anotan en el acto: un fallo posterior no crea otro proyecto ni vuelve a subir lo mismo.
+      onProject: (serverProjectId) => update((p) => ({ ...p, serverProjectId }), { touch: false }),
+      onAsset: (id, serverAssetId, serverAssetKey) =>
+        update((p) => ({ ...p, assets: p.assets.map((a) => (a.id === id ? { ...a, serverAssetId, serverAssetKey } : a)) }), {
+          touch: false,
+        }),
+    };
+    return { inputs, context };
+  };
+
+  /** Lo que NOA pidió hacer en el lienzo. Se hace con las herramientas de siempre y se deshace igual. */
+  const runCommand = async (command: CanvasCommand, looked: string[], pageId: string): Promise<{ note: string } | { problem: string }> => {
+    if (command === "arrange") {
+      const ids = pageAssets(current.current, pageId).filter((a) => !a.hidden).map((a) => a.id);
+      if (ids.length < 2) return { problem: "Hacen falta al menos dos piezas visibles en esta página para ordenarlas. No cambié nada." };
+      track((p) => arrangeGrid(p, ids));
+      return { note: `${ids.length} piezas ordenadas. Puedes deshacerlo.` };
+    }
+    const target = looked.length === 1 ? current.current.assets.find((a) => a.id === looked[0]) : undefined;
+    if (!target) return { problem: "No sé cuál: elige una sola imagen en el lienzo o nómbrala con @ y repítelo. No cambié nada." };
+    if (command === "rotate") {
+      try {
+        await turn(target, "rotate");
+      } catch (err) {
+        return { problem: `${err instanceof Error ? err.message : "No se pudo girar la imagen."} No cambié nada.` };
+      }
+      return { note: `«${target.name}» girada 90° en una versión nueva. Puedes deshacerlo.` };
+    }
+    if (!open.current) return { note: `Para encuadrar «${target.name}», selecciónala y toca «Recortar».` };
+    // El encuadre lo decide la persona. Si ya abrió otra cosa, no se le tapa.
+    setPanel((now) => now ?? { piece: target.id, task: "crop" });
+    return { note: `Ajusta el encuadre de «${target.name}» y guárdalo: queda como versión nueva.` };
+  };
+
+  /** Modo Agente: le pregunta a NOA. Aquí no se genera ni se cobra; como mucho, vuelve con una propuesta. */
+  const consult = async () => {
+    const draft = thread.draft;
+    if (consulting.current || !draft.trim()) return;
+    if (project.zone !== "general") return refuse("Los proyectos privados no salen a proveedores externos. No se envió nada.", true);
+    if (!onAskAgent) return refuse("El modo Agente todavía no está conectado. No se envió nada.", true);
+    if (draft.trim().length > AGENT_MAX_MESSAGE)
+      return refuse(`El mensaje pasa de ${AGENT_MAX_MESSAGE} caracteres. Acórtalo y vuelve a preguntar.`, true);
+    if (starting.has(project.id) && !project.serverProjectId) {
+      toast.info("Este proyecto se está preparando. Pregunta de nuevo en unos segundos.");
+      return;
+    }
+    const look = agentLooks(project, thread, shown, draft);
+    if (look.problem) return refuse(look.problem, true);
+    const threadId = thread.id;
+    const pageId = page.id;
+    const { output } = plan;
+    const request = agentRequest(project, thread, page.name, shown, look.refs, output);
+    const { inputs, context } = outgoing(look.refs.map((r) => r.id), look.refs.map((r) => r.tag));
+    const say = (message: Omit<StudioMessage, "id" | "at" | "agent">, change: (t: StudioThread) => StudioThread = (t) => t) =>
+      editThread((t) => ({ ...change(t), messages: [...t.messages, { ...message, agent: true, id: newId("msg"), at: Date.now() }] }), true, threadId);
+    const heard = [...new Set([...look.refs.map((r) => r.id), ...request.history.flatMap((turn) => turn.about)])];
+    const tagged = (refs: typeof look.refs) => (refs.length ? { refs: refs.map(({ id, tag }) => ({ id, tag })) } : {});
+
+    consulting.current = true;
+    if (!project.serverProjectId) starting.add(project.id);
+    setAsking(threadId);
+    setOutcome("idle");
+    // También lo que escribe la persona: pregunta sobre lo que se viene hablando, aunque no nombre la imagen.
+    say({ from: "user", text: request.message, ...tagged(look.refs), ...(heard.length > 0 && { heard }) }, (t) => ({ ...t, draft: "" }));
+    try {
+      const reply = await onAskAgent(request, inputs, context);
+      if (!reply.ok) {
+        setOutcome("error");
+        say({ from: "noa", tone: "error", text: reply.text }, (t) =>
+          // Lo escrito vuelve a su campo, nombrando a las mismas imágenes.
+          t.draft
+            ? t
+            : {
+                ...t,
+                draft: renumberMentions(
+                  { ...t, draft, points: [], direction: { ...t.direction, keep: "" } },
+                  look.pool,
+                  t.selection.length ? t.selection : look.pool,
+                ).draft,
+              },
+        );
+        return;
+      }
+      const { answer, refs } = reply;
+      const looked = { ...tagged(refs), ...(heard.length > 0 && { heard }) };
+      if (answer.action === "canvas_action") {
+        const done = await runCommand(answer.command, refs.map((r) => r.id), pageId);
+        // Si no se pudo, la respuesta de NOA («listo, ordené…») sería falsa.
+        say({ from: "noa", text: "problem" in done ? done.problem : answer.reply, ...("note" in done && { note: done.note }), ...looked });
+      } else
+        say({
+          from: "noa",
+          text: answer.reply,
+          ...looked,
+          ...(answer.action === "propose_render" && {
+            proposal: {
+              ...fitted(studioProposal(answer.proposal, { ...request, refs }, output), answer.proposal.format),
+              // Una imagen que conocía salió mientras respondía: la propuesta puede describirla.
+              ...(heard.some((id) => !current.current.assets.some((a) => a.id === id)) && { state: "discarded" as const }),
+            },
+          }),
+        });
+      setOutcome("done");
+    } catch (err) {
+      console.warn("[Studio] agent", err);
+      setOutcome("error");
+      say({ from: "noa", tone: "error", text: "No pude completar la respuesta. No hubo cargos: vuelve a preguntar." });
+    } finally {
+      consulting.current = false;
+      starting.delete(project.id);
+      setAsking(null);
+      // Se guarda aunque ya no se esté en el estudio.
+      onSubmitted?.();
+    }
+  };
+  /** Si el motor propuesto no hace la medida exacta del hilo, la del menú: la tarjeta no deja cambiarla. */
+  const fitted = (offer: StudioProposal, format: AgentFormat): StudioProposal => {
+    try {
+      const { engine, output } = proposalPlan(current.current, thread, offer).plan;
+      studioRenderOptions(engine, output.width, output.height);
+      return offer;
+    } catch {
+      return { ...offer, ...menuSize(format) };
+    }
+  };
+
+  /** La persona aprobó una propuesta: desde aquí es un envío normal, con su cobro. */
+  const approve = (message: StudioMessage) => {
+    const offer = message.proposal;
+    if (!offer || offer.state) return;
+    if (offer.needsMask && !proposalPlan(project, thread, offer, message.heard).plan.points.length) {
+      // Con varias no se elige por la persona: la marcada es la que se edita.
+      const only = offer.refs.length === 1 && project.assets.find((a) => a.id === offer.refs[0].id);
+      if (only) locate(only);
+      setTool("mark");
+      toast.info(`Marca en ${offer.refs.map((r) => r.tag).join(" o ")} la zona que cambia y vuelve a tocar «Crear en el lienzo». Todavía no se cobró nada.`);
+      return;
+    }
+    void send(undefined, message.id);
+  };
+
+  /**
+   * `approved`: la máscara que se confirmó y lo que se veía al confirmarla.
+   * `messageId`: el mensaje con la propuesta aprobada; sin él se envía lo escrito en el campo.
+   */
+  const send = async (approved?: { mask: Blob; shown: string }, messageId?: string) => {
+    if (thread.pending || consulting.current || claiming.current) return;
+    const asked = messageId ? thread.messages.find((m) => m.id === messageId) : undefined;
+    const offer = asked?.proposal;
+    const heard = asked?.heard;
+    // Ya aprobada (aquí o en otra copia), descartada o retirada: no se envía de nuevo.
+    if (messageId && (!offer || offer.state || usedOffers.has(messageId))) return;
     if (sending.current) {
       // Un doble toque en el mismo hilo no es otro pedido.
       if (sendingIn.current !== thread.id) refuse("Todavía se está creando la imagen de otra conversación. Espera a que termine: no se envió este pedido ni hubo cargos.");
       return;
     }
     const draft = thread.draft;
-    const next = buildPlan(project, thread);
+    const { plan: next, thread: source, summary } = offer
+      ? proposalPlan(project, thread, offer, heard)
+      : { plan: buildPlan(project, thread), thread, summary: "" };
     if (next.errors.length) return refuse(next.errors.join(" "));
     // El resultado sólo puede recordar una imagen de galería de la que salió (para retirarse con ella).
     const chosen = new Set(next.refs.map((r) => galleryOrigin(project.assets.find((a) => a.id === r.id)!)).filter(Boolean));
@@ -571,22 +789,41 @@ export function StudioWorkspace({
       return refuse(
         "Hay un pedido reciente de este proyecto sin resolver, y todavía puede salir y cobrarse. Toca «Recuperar resultado» en esa conversación antes de crear otro. No se envió este pedido ni hubo cargos.",
       );
+    if (starting.has(project.id) && !project.serverProjectId)
+      return refuse("Este proyecto se está preparando en el servidor. Espera unos segundos y vuelve a crear: no se envió este pedido ni hubo cargos.");
     // Otra pestaña pudo cambiar el pedido con la máscara abierta: sin puntos también se comprueba.
     if (approved && approved.shown !== maskKey(project, next))
       return refuse("El pedido cambió mientras mirabas la máscara. Vuelve a revisarlo: no se subió ni se cobró nada.");
     if (onSubmitPlan && saveNow && next.points.length) {
       const problem = maskProblem(next);
       if (problem) return refuse(problem);
-      if (!approved) return setPanel({ mask: thread.points, shown: maskKey(project, next) });
+      if (!approved)
+        return setPanel({ mask: source.points, shown: maskKey(project, next), output: source.direction.output, proposal: messageId });
     }
     const threadId = thread.id;
     const append = (message: Omit<StudioMessage, "id" | "at">) =>
       editThread((t) => ({ ...t, messages: [...t.messages, { ...message, id: newId("msg"), at: Date.now() }] }), true, threadId);
 
-    const requestId = newId("req");
+    let requestId = newId("req");
+    if (messageId && onSubmitPlan && saveNow) {
+      claiming.current = true;
+      const claim = await claimOffer(ownerKey, messageId)
+        .catch(() => ({ problem: "storage" as const }))
+        .finally(() => (claiming.current = false));
+      if ("problem" in claim) {
+        if (claim.problem === "storage")
+          return refuse("Este navegador no pudo anotar el pedido, y sin eso podría cobrarse dos veces. No se envió ni hubo cargos: libera espacio o recarga.");
+        // Todavía puede quedar libre: aquí no se anota como aprobada.
+        if (claim.problem === "busy")
+          return refuse("Esta propuesta se está enviando desde otra pestaña, o quedó sin respuesta allá. Revisa esa conversación: desde aquí no se envió ni hubo cargos.");
+        editThread((t) => editProposal(t, messageId, { state: "approved" }), true, threadId);
+        return refuse("Esta propuesta ya se aprobó en otra pestaña o en otra copia del proyecto: no la envié de nuevo. Si quieres otra imagen, pídesela a NOA.");
+      }
+      requestId = claim.requestId;
+    }
     const request: StudioPlan = { ...next, requestId };
-    append({ from: "user", text: next.source || next.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request });
-    editThread((t) => ({ ...t, draft: "" }), false, threadId);
+    append({ from: "user", text: summary || next.source || next.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request, ...(offer && { offerId: messageId, heard }) });
+    if (!offer) editThread((t) => ({ ...t, draft: "" }), false, threadId);
     // Sin almacenamiento persistente no hay dónde anotar la llave: no se envía nada facturable.
     if (!onSubmitPlan || !saveNow) {
       append({
@@ -597,34 +834,29 @@ export function StudioWorkspace({
       });
       return;
     }
-    const sentPoints = new Set(thread.points.map((p) => p.id));
+    const sentPoints = new Set(source.points.map((p) => p.id));
     const assets = new Map(project.assets.map((a) => [a.id, a]));
-    const inputs: PlanInput[] = request.refs.map((r) => {
-      const asset = assets.get(r.id)!;
-      const { sourceId, src, serverAssetId, serverAssetKey } = asset;
-      return { id: r.id, tag: r.tag, sourceId, src, serverAssetId, serverAssetKey };
-    });
+    const { inputs, context: shared } = outgoing(request.refs.map((r) => r.id), request.refs.map((r) => r.tag));
     const from = request.refs.map((r) => assets.get(r.id)!).find((a) => galleryOrigin(a));
     const origin = from && { id: galleryOrigin(from)!, cleared: from.cleared };
+    /** El servidor ya reservó una orden con esta llave. */
+    let reserved = false;
+    /** El proyecto cambió en otra pestaña: aquí queda una copia, y la original pudo haber usado la propuesta. */
+    let clashed = false;
     const context: CanvasSubmitContext = {
-      origins: request.refs.flatMap((r) => {
-        const asset = assets.get(r.id)!;
-        const from = galleryOrigin(asset);
-        return from ? [{ origin: from, cleared: asset.cleared }] : [];
-      }),
-      project: { name: project.name, client: project.client, brand: project.brand, serverProjectId: project.serverProjectId },
-      isPresent: (id) => current.current.assets.some((a) => a.id === id),
-      // Se anotan en el acto: un fallo posterior no crea otro proyecto ni vuelve a subir lo mismo.
-      onProject: (serverProjectId) => update((p) => ({ ...p, serverProjectId }), { touch: false }),
-      onAsset: (id, serverAssetId, serverAssetKey) =>
-        update((p) => ({ ...p, assets: p.assets.map((a) => (a.id === id ? { ...a, serverAssetId, serverAssetKey } : a)) }), {
-          touch: false,
-        }),
+      ...shared,
+      // La propuesta pudo salir también de imágenes que no lleva: si una se retiró, no se envía.
+      heard,
       // En el disco ANTES de generar: si la respuesta se pierde, con esto se recupera la imagen sin pagarla otra vez.
       onOrder: async (order) => {
+        reserved = true;
         const ticket: StudioOrder = { ...order, at: Date.now(), origin };
         editThread(
-          (t) => ({ ...t, messages: t.messages.map((m) => (m.plan?.requestId === requestId ? { ...m, order: ticket } : m)) }),
+          (t) => {
+            // Un intento anterior de la misma propuesta pudo llevar la misma llave.
+            const at = t.messages.map((m) => m.plan?.requestId).lastIndexOf(requestId);
+            return { ...t, messages: t.messages.map((m, i) => (i === at ? { ...m, order: ticket } : m)) };
+          },
           false,
           threadId,
         );
@@ -635,13 +867,20 @@ export function StudioWorkspace({
     sending.current = requestId;
     sendingIn.current = threadId;
     inFlight.add(requestId);
+    if (!project.serverProjectId) starting.add(project.id);
     setOutcome("idle");
-    editThread((t) => ({ ...t, pending: requestId }), true, threadId);
+    // La propuesta se da por usada junto con la llave: si la pestaña muere, no se puede crear dos veces.
+    editThread((t) => ({ ...(messageId ? editProposal(t, messageId, { state: "approved" }) : t), pending: requestId }), true, threadId);
     /** Responde y libera la llave. Lo que no se envió devuelve el borrador; lo enviado se lleva sus puntos. */
     const settle = (reply: SubmitPlanResult, assetId?: string) => {
+      if (messageId) noteOffer(messageId, requestId, reply, reserved, clashed);
       if (sending.current === requestId) setOutcome(assetId ? "done" : "error");
       onSettle(requestId, (t) => {
-        const back = !reply.sent && !t.draft && draft;
+        const back = !offer && !reply.sent && !t.draft && draft;
+        const reopens = offer && !reply.sent && !reply.ran;
+        const text = `${reply.text}${back ? " Tu texto volvió al campo de abajo." : reopens && !clashed ? " La propuesta sigue disponible." : ""}`;
+        // Lo que no se envió se puede volver a aprobar.
+        const messages = messageId && reopens ? editProposal(t, messageId, { state: undefined }).messages : t.messages;
         return {
           ...t,
           pending: undefined,
@@ -657,16 +896,24 @@ export function StudioWorkspace({
           points: reply.sent ? t.points.filter((p) => !sentPoints.has(p.id)) : t.points,
           messages: [
             // Sin imagen y con la orden viva, se conserva para poder recuperarla.
-            ...(assetId || !reply.sent ? withoutOrder(t.messages, requestId) : t.messages),
-            answerTo(requestId, back ? { ...reply, text: `${reply.text} Tu texto volvió al campo de abajo.` } : reply, assetId),
+            ...(assetId || !reply.sent ? withoutOrder(messages, requestId) : messages),
+            answerTo(requestId, { ...reply, text }, assetId),
           ],
         };
       });
     };
     try {
       // La llave queda escrita ANTES de enviar: si la pestaña muere, se sabe que hubo un envío.
-      if ((await saveNow()) !== "saved") {
-        settle({ sent: false, text: "No se envió: no se pudo guardar la solicitud. Revisa el aviso y vuelve a intentarlo." });
+      const outcome = await saveNow();
+      if (outcome !== "saved") {
+        clashed = outcome === "conflict";
+        settle({
+          sent: false,
+          text:
+            clashed && offer
+              ? "No se envió: este proyecto cambió en otra pestaña y esto es una copia. Si la propuesta ya se aprobó allá, aquí no se puede repetir."
+              : "No se envió: no se pudo guardar la solicitud. Revisa el aviso y vuelve a intentarlo.",
+        });
         return;
       }
       const reply = await onSubmitPlan(request, inputs, context);
@@ -677,10 +924,17 @@ export function StudioWorkspace({
       settle({ sent: true, text: "No pude confirmar el envío. Revisa el consumo antes de reintentar." });
     } finally {
       inFlight.delete(requestId);
+      starting.delete(project.id);
       if (sending.current === requestId) sending.current = null;
       onSubmitted?.();
     }
   };
+
+  /** Lo que sepan las otras pestañas y copias: libre sólo si seguro no se ejecutó. */
+  const noteOffer = (messageId: string, requestId: string, reply: SubmitPlanResult, reserved: boolean, clashed = false) =>
+    void settleOffer(ownerKey, messageId, requestId, clashed ? "undo" : reply.sent || reply.ran ? "used" : "free", reserved).catch((err) =>
+      console.warn("[Studio] offer", err),
+    );
 
   /** Trae el resultado de una orden ya enviada. Sólo pregunta: no puede generar ni cobrar. */
   const recover = async (requestId: string) => {
@@ -700,10 +954,13 @@ export function StudioWorkspace({
       // Llegó por aquí: si la respuesta original sigue colgada, ya no bloquea ni repite nada.
       if (settled && sending.current === requestId) sending.current = null;
       if (settled) setOutcome(assetId ? "done" : "error");
+      if (settled && asked.offerId) noteOffer(asked.offerId, requestId, reply, true);
       editThread(
         (t) => {
           // Se resolvió por otro lado mientras se preguntaba.
           if (!t.messages.some((m) => m.order && m.plan?.requestId === requestId)) return t;
+          // Nunca se ejecutó: su propuesta se puede volver a aprobar.
+          if (settled && !assetId && !reply.sent && !reply.ran && asked.offerId) t = editProposal(t, asked.offerId, { state: undefined });
           return {
             ...t,
             pending: settled && t.pending === requestId ? undefined : t.pending,
@@ -724,7 +981,12 @@ export function StudioWorkspace({
   };
 
   /** Vuelve a dejar en el campo lo que se pidió, con las imágenes que sigan en el proyecto y sus zonas. */
-  const reuse = (old: StudioPlan) => {
+  const reuse = ({ plan: old, heard }: StudioMessage) => {
+    if (!old) return;
+    if (heard?.some((id) => !project.assets.some((a) => a.id === id))) {
+      toast.info("Ese pedido salió de una conversación sobre una imagen que ya no está. Escríbelo de nuevo.");
+      return;
+    }
     const { draft: written, points: marked, selection: chosen, engine: used } = thread;
     if ((written.trim() && written !== old.source) || marked.length)
       toast.info("Se reemplazó lo que tenías preparado.", {
@@ -772,7 +1034,7 @@ export function StudioWorkspace({
 
   const newConversation = () =>
     update((p) => {
-      const next = newThread(`Hilo ${p.threads.length + 1}`, thread.engine);
+      const next = { ...newThread(`Hilo ${p.threads.length + 1}`, thread.engine), mode: thread.mode };
       return { ...p, threads: [...p.threads, next], activeThreadId: next.id };
     });
 
@@ -834,7 +1096,7 @@ export function StudioWorkspace({
         <button type="button" className="nx-btn nx-back" aria-label="Volver" title="Volver" onClick={close}>
           <ArrowLeft />
         </button>
-        <NoaAnimatedLogo id="studioLogo" variant="studio" decorative state={live ? "tool" : outcome} />
+        <NoaAnimatedLogo id="studioLogo" variant="studio" decorative state={live ? "tool" : asking ? "thinking" : outcome} />
         <b>Creación de imágenes</b>
         <i className="nx-sep" />
         <Dropdown
@@ -993,6 +1255,12 @@ export function StudioWorkspace({
             thread={thread}
             plan={plan}
             busy={busy}
+            asking={asking === null ? null : asking === thread.id ? "here" : "elsewhere"}
+            mode={threadMode(project, thread)}
+            onMode={(mode) => editThread((t) => ({ ...t, mode }))}
+            onAsk={() => void consult()}
+            onApprove={approve}
+            onProposal={(messageId, change) => editThread((t) => editProposal(t, messageId, change))}
             unconfirmed={busy && !live}
             recovering={recovering}
             saved={saved}
@@ -1016,6 +1284,7 @@ export function StudioWorkspace({
             onMention={mention}
             onOutput={setOutput}
             onReuse={reuse}
+            usedOffers={usedOffers}
             onOpenPiece={(id) => {
               const target = project.assets.find((a) => a.id === id);
               if (target) locate(target);
@@ -1201,10 +1470,10 @@ export function StudioWorkspace({
         <MaskDialog
           asset={maskBase}
           points={mask.mask}
-          output={thread.direction.output}
+          output={mask.output}
           onConfirm={(blob) => {
             closePanel();
-            void send({ mask: blob, shown: mask.shown });
+            void send({ mask: blob, shown: mask.shown }, mask.proposal);
           }}
           onClose={closePanel}
         />

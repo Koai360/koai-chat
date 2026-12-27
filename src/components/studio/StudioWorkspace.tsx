@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
 import { NoaAnimatedLogo, type NoaLogoState } from "@/components/brand/NoaAnimatedLogo";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { claimOffer, settleOffer, studioAssetKey, studioRenderOptions, type StudioAgentResult, type StudioSubmitContext, type StudioSubmitInput } from "@/lib/api";
+import { claimOffer, offerIsFree, settleOffer, studioAssetKey, studioRenderOptions, type StudioAgentResult, type StudioSubmitContext, type StudioSubmitInput } from "@/lib/api";
 import {
   AGENT_MAX_MESSAGE,
   agentLooks,
@@ -252,9 +252,9 @@ export function StudioWorkspace({
       new Set(
         projects
           .filter((p) => p.id !== project.id)
-          .flatMap((p) => p.threads.flatMap((t) => t.messages.flatMap((m) => (m.proposal?.state === "approved" ? [m.id] : [])))),
+          .flatMap((p) => p.threads.flatMap((t) => t.messages.flatMap((m) => (m.proposal?.state === "approved" && !offerIsFree(ownerKey, m.id) ? [m.id] : [])))),
       ),
-    [projects, project.id],
+    [projects, project.id, ownerKey],
   );
   const markMode = tool === "mark";
   const plan = buildPlan(project, thread);
@@ -813,6 +813,9 @@ export function StudioWorkspace({
       if ("problem" in claim) {
         if (claim.problem === "storage")
           return refuse("Este navegador no pudo anotar el pedido, y sin eso podría cobrarse dos veces. No se envió ni hubo cargos: libera espacio o recarga.");
+        // Todavía puede quedar libre: aquí no se anota como aprobada.
+        if (claim.problem === "busy")
+          return refuse("Esta propuesta se está enviando desde otra pestaña, o quedó sin respuesta allá. Revisa esa conversación: desde aquí no se envió ni hubo cargos.");
         editThread((t) => editProposal(t, messageId, { state: "approved" }), true, threadId);
         return refuse("Esta propuesta ya se aprobó en otra pestaña o en otra copia del proyecto: no la envié de nuevo. Si quieres otra imagen, pídesela a NOA.");
       }
@@ -870,7 +873,7 @@ export function StudioWorkspace({
     editThread((t) => ({ ...(messageId ? editProposal(t, messageId, { state: "approved" }) : t), pending: requestId }), true, threadId);
     /** Responde y libera la llave. Lo que no se envió devuelve el borrador; lo enviado se lleva sus puntos. */
     const settle = (reply: SubmitPlanResult, assetId?: string) => {
-      if (messageId) noteOffer(messageId, requestId, reply, reserved);
+      if (messageId) noteOffer(messageId, requestId, reply, reserved, clashed);
       if (sending.current === requestId) setOutcome(assetId ? "done" : "error");
       onSettle(requestId, (t) => {
         const back = !offer && !reply.sent && !t.draft && draft;
@@ -928,8 +931,8 @@ export function StudioWorkspace({
   };
 
   /** Lo que sepan las otras pestañas y copias: libre sólo si seguro no se ejecutó. */
-  const noteOffer = (messageId: string, requestId: string, reply: SubmitPlanResult, reserved: boolean) =>
-    void settleOffer(ownerKey, messageId, requestId, reply.sent || reply.ran ? "used" : "free", reserved).catch((err) =>
+  const noteOffer = (messageId: string, requestId: string, reply: SubmitPlanResult, reserved: boolean, clashed = false) =>
+    void settleOffer(ownerKey, messageId, requestId, clashed ? "undo" : reply.sent || reply.ran ? "used" : "free", reserved).catch((err) =>
       console.warn("[Studio] offer", err),
     );
 

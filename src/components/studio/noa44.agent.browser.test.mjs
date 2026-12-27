@@ -297,8 +297,47 @@ describe("Modo Agente", { concurrency: 3 }, () => {
     const last = third.tab.getByRole("dialog", { name: "Lienzo de Campaña (copia)", exact: true });
     await last.getByText("cambió en otra pestaña y esto es una copia").waitFor();
     await last.getByText("Propuesta ya aprobada en otra copia").waitFor();
+    await third.tab.waitForTimeout(500); // que la nota termine de asentarse
     assert.equal(await create(last).count(), 0);
     assert.deepEqual(paid(api), once);
+    await ctx.close();
+  });
+
+  test("dos pestañas a la vez y el plan se rechaza: la propuesta queda disponible en las dos, también al recargar", async () => {
+    const { ctx, page, work, api } = await open();
+    api.answer = propose();
+    await question(work, "Haz @Imagen 2 de noche");
+    await create(work).waitFor();
+    await page.waitForTimeout(800);
+    const canvas = (tab, name = /^Lienzo de Campaña/) => tab.getByRole("dialog", { name });
+    const enter = async (tab, title = "Campaña") => {
+      await tab.goto(`${base}#/creacion-imagenes`);
+      await tab.getByTitle(title, { exact: true }).click({ timeout: 40_000 });
+    };
+    const second = await ctx.newPage();
+    await enter(second);
+    await create(canvas(second)).waitFor();
+    let reject;
+    const waiting = new Promise((done) => (reject = done));
+    await ctx.route("**/api/noa44/plans", async (route) => {
+      await waiting;
+      await route.fulfill({ status: 422, headers: { "access-control-allow-origin": "*" }, json: { detail: "Motor no reconocido." } });
+    });
+    const asked = page.waitForRequest((r) => r.url().endsWith("/plans"));
+    await create(work).click();
+    await asked;
+    await create(canvas(second)).click();
+    await canvas(second).getByText("se está enviando desde otra pestaña").waitFor();
+    reject();
+    await work.locator('[data-tone="error"]').getByText("La propuesta sigue disponible").waitFor();
+    await page.waitForTimeout(800);
+    assert.ok(!paid(api).includes("orders"));
+    for (const [tab, title] of [[page, "Campaña"], [second, "Campaña (copia)"]]) {
+      await tab.reload();
+      await enter(tab, title);
+      await create(canvas(tab)).waitFor();
+      assert.ok(await create(canvas(tab)).isEnabled(), title);
+    }
     await ctx.close();
   });
 

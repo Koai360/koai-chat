@@ -29,7 +29,7 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 // Un 401 avisa a la app para que vuelva al ingreso.
 globalThis.window = new EventTarget();
-const { askStudioAgent, claimOffer, heldBack, settleOffer, submitStudioPlan } = await import("../../lib/api.ts");
+const { askStudioAgent, claimOffer, heldBack, offerIsFree, settleOffer, submitStudioPlan } = await import("../../lib/api.ts");
 /** Otra pestaña: el mismo código con su propia memoria. */
 const otherTab = await import("../../lib/api.ts?otra");
 
@@ -179,14 +179,14 @@ test("la conversación previa traduce cada @Imagen a la de ahora y omite lo dich
   ]);
 });
 
-test("lo hablado de una imagen que se retira mientras se suben las otras tampoco sale", async () => {
+test("si una imagen de la que se habló se retira mientras se suben las otras, la pregunta no sale", async () => {
   const talk = (id, about) => ({ id: `m-${id}`, at: 1, from: "user", agent: true, text: `mira ${id}`, refs: [{ id: about, tag: "@Imagen 1" }] });
   const s = studio([piece("a"), piece("b")], { selection: ["b"], draft: "¿y ahora?", messages: [talk("uno", "a"), talk("dos", "b")] });
   assert.equal(asked(s).history.length, 2);
   let retired = false;
   answers["assets/upload"] = () => ((retired = true), reply({ asset_id: OTHER }));
-  assert.equal((await ask(s, context({ heldBack: async (ids) => new Set(ids.filter((id) => retired && id === "a")) }))).ok, true);
-  assert.deepEqual(calls.at(-1).body.history, [{ role: "user", text: "mira dos" }]);
+  assert.equal((await ask(s, context({ heldBack: async (ids) => new Set(ids.filter((id) => retired && id === "a")) }))).ok, false);
+  assert.deepEqual(paths(), ["projects", "assets/upload"]);
 });
 
 /** Lo que revisa la página: de cada pieza sale una imagen de galería; `moving` son los traslados en curso. */
@@ -200,7 +200,7 @@ const look = (extra = {}) => ({
 const talk = (id) => ({ id: `m-${id}`, at: 1, from: "user", agent: true, text: `mira ${id}`, refs: [{ id, tag: "@Imagen 1" }] });
 const later = (ms) => new Promise((done) => setTimeout(done, ms));
 
-test("si A empieza a pasar a privada mientras se revisa B, lo hablado de A no sale", async () => {
+test("si A empieza a pasar a privada mientras se revisa B, no sale nada", async () => {
   const s = { ...studio([piece("a"), piece("b")], { draft: "¿y ahora?", messages: [talk("a"), talk("b")] }), visible: [] };
   const seen = [];
   let moving = [];
@@ -213,8 +213,37 @@ test("si A empieza a pasar a privada mientras se revisa B, lo hablado de A no sa
     seen.push(origin);
     return [];
   };
-  assert.equal((await ask(s, context({ heldBack: (ids) => heldBack(ids, look({ retired, moving: async () => moving })) }))).ok, true);
-  assert.deepEqual(calls.at(-1).body.history, [{ role: "user", text: "mira b" }]);
+  assert.equal((await ask(s, context({ heldBack: (ids) => heldBack(ids, look({ retired, moving: async () => moving })) }))).ok, false);
+  assert.deepEqual(paths(), []);
+});
+
+test("si el traslado de A se confirma mientras se revisa B, tampoco sale nada", async () => {
+  const s = { ...studio([piece("a"), piece("b")], { draft: "¿y ahora?", messages: [talk("a"), talk("b")] }), visible: [] };
+  // A está reservada: su retirada no figura en el disco cuando se lee, y al confirmarse deja de estar en curso.
+  let moving = ["g-a"];
+  const retired = async (origin) => {
+    if (origin === "g-b") {
+      await later(5);
+      moving = [];
+    }
+    return [];
+  };
+  assert.equal((await ask(s, context({ heldBack: (ids) => heldBack(ids, look({ retired, moving: async () => moving })) }))).ok, false);
+  assert.deepEqual(paths(), []);
+});
+
+test("la pregunta que repite lo leído en A no sale con A en traslado, aunque no la nombre ni la lleve", async () => {
+  const s = { ...studio([piece("a")], { draft: "¿Puedes usar LIRIO como sugeriste?", messages: [talk("a")] }), visible: [] };
+  assert.deepEqual(asked(s).refs, []);
+  let moving = ["g-a"];
+  const guard = { heldBack: (ids) => heldBack(ids, look({ moving: async () => moving })) };
+  const out = await ask(s, context(guard));
+  assert.equal(out.ok, false);
+  assert.match(out.text, /de su conversación se retiró o se está moviendo/);
+  assert.deepEqual(paths(), []);
+  moving = [];
+  assert.equal((await ask(s, context(guard))).ok, true);
+  assert.equal(calls.at(-1).body.message, "¿Puedes usar LIRIO como sugeriste?");
 });
 
 test("la revisión y el envío van en el turno de los traslados: uno que se pide a mitad espera a que salga", async () => {
@@ -497,15 +526,25 @@ test("dos pestañas con el mismo proyecto que ya no existe, o todavía sin crear
 
 test("una propuesta se toma una sola vez entre pestañas; si no se envió, se puede volver a tomar", async () => {
   const both = await Promise.all([claimOffer("u1", "msg-1"), otherTab.claimOffer("u1", "msg-1")]);
-  assert.deepEqual(both, [{ requestId: "req-msg-1-1" }, { problem: "used" }]);
+  assert.deepEqual(both, [{ requestId: "req-msg-1-1" }, { problem: "busy" }]);
+  assert.equal(offerIsFree("u1", "msg-1"), false);
   // No llegó a reservar: la misma llave. Reservó y no se ejecutó: una nueva.
   await settleOffer("u1", "msg-1", "req-msg-1-1", "free", false);
+  assert.equal(offerIsFree("u1", "msg-1"), true);
   assert.deepEqual(await otherTab.claimOffer("u1", "msg-1"), { requestId: "req-msg-1-1" });
   await otherTab.settleOffer("u1", "msg-1", "req-msg-1-1", "free", true);
   assert.deepEqual(await claimOffer("u1", "msg-1"), { requestId: "req-msg-1-2" });
   await settleOffer("u1", "msg-1", "req-msg-1-2", "used", true);
   assert.deepEqual(await otherTab.claimOffer("u1", "msg-1"), { problem: "used" });
   assert.deepEqual(await claimOffer("u2", "msg-1"), { requestId: "req-msg-1-1" });
+  // El proyecto había cambiado en otra pestaña: sin nota previa sigue sin saberse; con ella, queda como estaba.
+  await settleOffer("u2", "msg-1", "req-msg-1-1", "undo", false);
+  assert.equal(offerIsFree("u2", "msg-1"), false);
+  assert.deepEqual(await claimOffer("u2", "msg-1"), { requestId: "req-msg-1-1" });
+  await settleOffer("u2", "msg-1", "req-msg-1-1", "free", false);
+  await claimOffer("u2", "msg-1");
+  await settleOffer("u2", "msg-1", "req-msg-1-1", "undo", false);
+  assert.equal(offerIsFree("u2", "msg-1"), true);
 });
 
 test("si se perdió la nota pero el servidor recuerda la llave, no se repite ni se vuelve a ofrecer", async () => {

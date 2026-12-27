@@ -1034,12 +1034,13 @@ function serverCharge(raw: unknown): ChargeEvent | null {
 type StudioGuard = Pick<StudioSubmitContext, "owner" | "isOwner" | "heldBack" | "inTurn">;
 type StudioPost = <T>(path: string, init: FetchOpts, timeout?: number) => Promise<T>;
 
-const GONE = `La sesión cambió o una referencia salió del proyecto antes de enviar. ${NOTHING_SENT}`;
+const GONE = `La sesión cambió, o una imagen de este pedido o de su conversación se retiró o se está moviendo. Revisa tu texto antes de repetirlo. ${NOTHING_SENT}`;
 
 /**
  * De `ids`, las que no pueden salir: ya no están en el proyecto, se retiraron de la galería o se están moviendo.
- * Lo lento (el disco) va primero; los traslados en curso se miran al final y de una sola vez, para que uno que
- * empieza mientras se revisa otra imagen también cuente.
+ * Los traslados en curso se miran antes y después de lo lento (el disco): al final, para que cuente uno que empieza
+ * mientras se revisa otra imagen; al principio, porque uno que se confirma a mitad ya no figura como en curso y el
+ * disco pudo leerse antes.
  */
 export async function heldBack(
   ids: readonly string[],
@@ -1052,41 +1053,39 @@ export async function heldBack(
   },
 ): Promise<ReadonlySet<string>> {
   const held = new Set<string>();
+  const before = await look.moving();
   await Promise.all(
     ids.map(async (id) => {
       for (const { origin, cleared } of look.originsOf(id))
         if ((await look.retired(origin)).some((token) => !cleared?.includes(token))) held.add(id);
     }),
   );
-  const moving = new Set(await look.moving());
+  const moving = new Set([...before, ...(await look.moving())]);
   for (const id of ids) if (!look.isPresent(id) || look.originsOf(id).some((o) => moving.has(o.origin))) held.add(id);
   return held;
 }
 
 /**
- * Comprueba y despacha en el mismo turno: entre una cosa y la otra no puede empezar un traslado. `send` recibe las
- * que no pueden salir. El turno se suelta con el pedido ya en camino, sin esperar la respuesta.
+ * Comprueba y despacha en el mismo turno: entre una cosa y la otra no puede empezar un traslado. Sólo sale si pueden
+ * salir TODAS las de `ids`. El turno se suelta con el pedido ya en camino, sin esperar la respuesta.
  */
-async function dispatch<T>(ids: readonly string[], context: StudioGuard, send: (held: ReadonlySet<string>) => Promise<T>): Promise<T> {
+async function dispatch<T>(ids: readonly string[], context: StudioGuard, send: () => Promise<T>): Promise<T> {
   const { sent } = await context.inTurn(async () => {
     const held = await context.heldBack(ids);
     // Al final: la llamada que sigue toma el token de la sesión de AHORA.
-    if (!context.isOwner()) throw new Error(GONE);
-    const sent = send(held);
+    if (held.size || !context.isOwner()) throw new Error(GONE);
+    const sent = send();
     sent.catch(() => {}); // lo atiende quien espera la respuesta
     return { sent };
   });
   return sent;
 }
 
-/** Sólo sale si pueden salir TODAS: las imágenes del pedido y las que dieron origen a su texto. */
+/** `ids`: las imágenes del pedido y las que dieron origen a su texto. */
 const guardedPost =
   (ids: readonly string[], context: StudioGuard): StudioPost =>
   (path, init, timeout = PREPARE_TIMEOUT) =>
-    dispatch(ids, context, async (held) => {
-      if (held.size) throw new Error(GONE);
-      return postStudio(path, init, timeout);
-    });
+    dispatch(ids, context, () => postStudio(path, init, timeout));
 
 /* Acuerdos entre pestañas: un Web Lock para ir de a una y una nota en localStorage para la que llega después. */
 
@@ -1143,6 +1142,8 @@ interface OfferClaim {
   /** Intento: sólo sube si el anterior llegó a reservar una orden que no se ejecutó. */
   n: number;
   state: "claimed" | "free" | "used";
+  /** No había nota antes de tomarla. */
+  first?: boolean;
 }
 const readClaim = (key: string): OfferClaim | null => {
   try {
@@ -1155,28 +1156,36 @@ const readClaim = (key: string): OfferClaim | null => {
 /**
  * Toma una propuesta para crearla, una sola vez entre pestañas y copias: el mensaje que la tiene conserva su id en
  * todas. La llave sale de ese id, así que aunque se pierda la nota el servidor reconoce el pedido repetido.
+ * `busy`: otra pestaña la está enviando y todavía puede quedar libre.
  */
-export function claimOffer(owner: string, messageId: string): Promise<{ requestId: string } | { problem: "used" | "storage" }> {
+export function claimOffer(owner: string, messageId: string): Promise<{ requestId: string } | { problem: "used" | "busy" | "storage" }> {
   const key = sharedKey("offer", owner, messageId);
   return oneAtATime(key, async () => {
     const last = readClaim(key);
-    if (last && last.state !== "free") return { problem: "used" };
+    if (last && last.state !== "free") return { problem: last.state === "claimed" ? "busy" : "used" };
     const n = last?.n ?? 1;
     const requestId = `req-${messageId}-${n}`;
-    return writeShared(key, JSON.stringify({ requestId, n, state: "claimed" } satisfies OfferClaim)) ? { requestId } : { problem: "storage" };
+    return writeShared(key, JSON.stringify({ requestId, n, state: "claimed", first: !last } satisfies OfferClaim)) ? { requestId } : { problem: "storage" };
   });
 }
+
+/** ¿Se sabe que esta propuesta quedó libre? Una copia guardada mientras se enviaba la sigue dando por aprobada. */
+export const offerIsFree = (owner: string, messageId: string): boolean => readClaim(sharedKey("offer", owner, messageId))?.state === "free";
 
 /**
  * Cómo terminó: `free` si seguro no se ejecutó (se puede volver a aprobar); `used` si salió o pudo cobrarse. Sin orden
  * reservada la llave se conserva: si otra copia ya la había usado, el servidor rechaza la segunda.
+ * `undo`: no se envió porque el proyecto había cambiado en otra pestaña. Eso no dice si allá se usó: la nota vuelve a
+ * lo que era.
  */
-export function settleOffer(owner: string, messageId: string, requestId: string, state: "free" | "used", reserved: boolean): Promise<void> {
+export function settleOffer(owner: string, messageId: string, requestId: string, state: "free" | "used" | "undo", reserved: boolean): Promise<void> {
   const key = sharedKey("offer", owner, messageId);
   return oneAtATime(key, async () => {
     const last = readClaim(key);
     if (last?.requestId !== requestId || last.state === "used") return;
-    writeShared(key, JSON.stringify({ ...last, state, n: last.n + (state === "free" && reserved ? 1 : 0) } satisfies OfferClaim));
+    if (state === "undo" && last.first) return localStorage.removeItem(key);
+    const next = state === "used" ? "used" : "free";
+    writeShared(key, JSON.stringify({ requestId, n: last.n + (next === "free" && reserved ? 1 : 0), state: next } satisfies OfferClaim));
   });
 }
 
@@ -1374,8 +1383,7 @@ export async function submitStudioPlan(
 
     if (!noted)
       return stop(`No se pudo guardar la solicitud en este dispositivo. ${NOTHING_SENT}`);
-    const result = await dispatch(involved, context, async (held) => {
-      if (held.size) throw new Error(GONE);
+    const result = await dispatch(involved, context, () => {
       rendering = order.order_id;
       return postStudio<RenderedImage>(`/api/noa44/orders/${encodeURIComponent(order.order_id)}/render`, {}, RENDER_TIMEOUT);
     });
@@ -1486,8 +1494,10 @@ export async function askStudioAgent(
   context: StudioAgentContext,
 ): Promise<StudioAgentResult> {
   if (request.scope !== "general") return { ok: false, text: `Los proyectos privados no salen a proveedores externos. ${FREE}` };
-  const shown = inputs.map((r) => r.id);
-  const post = guardedPost(shown, context);
+  // También las imágenes de las que se venía hablando: la pregunta puede repetir lo que NOA leyó en ellas, y callar
+  // sólo los turnos anteriores no alcanza.
+  const about = [...new Set([...inputs.map((r) => r.id), ...request.history.flatMap((turn) => turn.about)])];
+  const post = guardedPost(about, context);
   try {
     const { serverProjectId } = context.project;
     const newProject = async (from: string) => {
@@ -1506,25 +1516,21 @@ export async function askStudioAgent(
           return await serverReference(post, input, ref.tag, context.onAsset);
         } catch (err) {
           // Nadie la nombró y no se puede leer (un SVG, un enlace caído): se pregunta sin ella.
-          if (ref.optional && context.isOwner() && !(await context.heldBack(shown)).size && !(err instanceof ApiError && err.status === 401)) return null;
+          if (ref.optional && context.isOwner() && !(await context.heldBack(about)).size && !(err instanceof ApiError && err.status === 401)) return null;
           throw err;
         }
       }),
     );
     // Dos piezas con los mismos píxeles son una sola imagen allá: cuenta la primera.
     const refs = request.refs.filter((_, i) => ids[i] && ids.indexOf(ids[i]) === i);
-    const mentioned = [...new Set(request.history.flatMap((turn) => turn.about))];
-    const send = (id: string) => dispatch([...new Set([...shown, ...mentioned])], context, async (held) => {
-      if (shown.some((assetId) => held.has(assetId))) throw new Error(GONE);
-      // Mientras se subían las imágenes, otra de la que se habló pudo pasar a privada: esos turnos no salen.
-      const history = request.history.filter((turn) => !turn.about.some((assetId) => held.has(assetId))).map(({ role, text }) => ({ role, text }));
-      return postStudio<unknown>(
+    const send = (id: string) =>
+      post<unknown>(
         "/api/noa44/agent",
         {
           json: {
             project_id: id,
             message: request.message,
-            history,
+            history: request.history.map(({ role, text }) => ({ role, text })),
             refs: refs.map((r) => ({ id: ids[request.refs.indexOf(r)], tag: r.tag, name: r.name.slice(0, 120), role: r.role })),
             canvas_summary: request.canvasSummary || null,
             engine: request.engine,
@@ -1534,7 +1540,6 @@ export async function askStudioAgent(
         },
         AGENT_TIMEOUT,
       );
-    });
     const ask = (id: string, saved: boolean): Promise<unknown> =>
       send(id).catch(async (err) => {
         // El proyecto guardado ya no existe en el servidor (o es de otra cuenta): se crea otro y se pregunta ahí.

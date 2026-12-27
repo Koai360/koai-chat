@@ -479,7 +479,7 @@ describe("Galería ↔ lienzo", { concurrency: 4 }, () => {
       await work.getByRole("button", { name: "Preguntar a NOA (gratis)" }).click();
     };
     await ask();
-    await work.getByText("una referencia salió del proyecto antes de enviar").waitFor();
+    await work.getByText("de su conversación se retiró o se está moviendo").waitFor();
     assert.deepEqual(posts, []);
     answer();
     await page.waitForFunction(() => !Object.keys(localStorage).some((k) => k.startsWith("noa44-retired")));

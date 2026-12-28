@@ -42,7 +42,7 @@ export function StudioChatSplit({
   const hidden = collapsed || (markMode && !wide);
 
   const resize = (value: number) => {
-    if (value < COLLAPSE_AT) onCollapsed(true);
+    if (!wide && value < COLLAPSE_AT) onCollapsed(true);
     else {
       onCollapsed(false);
       setChosen((r) => ({ ...r, [key]: clamp(value) }));

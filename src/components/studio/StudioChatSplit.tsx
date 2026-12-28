@@ -77,7 +77,9 @@ export function StudioChatSplit({
         aria-valuemin={0}
         aria-valuemax={100}
         onKeyDown={onKey}
+        onDoubleClick={() => setChosen((r) => ({ ...r, [key]: undefined }))}
         onPointerDown={(e) => {
+          e.preventDefault();
           dragging.current = true;
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
@@ -85,14 +87,14 @@ export function StudioChatSplit({
         onPointerUp={() => (dragging.current = false)}
         onPointerCancel={() => (dragging.current = false)}
         className={cn(
-          "group relative z-10 order-2 flex shrink-0 touch-none items-center justify-center bg-[#060607] outline-none",
-          "h-[21px] w-full cursor-row-resize border-t border-[#26262a] md:h-auto md:w-px md:cursor-col-resize md:border-0 md:bg-[#26262a]",
-          // La línea mide 1 px; se agarra desde 13.
-          "md:before:absolute md:before:inset-y-0 md:before:-inset-x-1.5",
+          "group relative z-10 order-2 flex shrink-0 select-none touch-none items-center justify-center bg-[#060607] outline-none transition-colors",
+          "h-[21px] w-full cursor-row-resize border-t border-[#26262a] md:h-auto md:w-px md:cursor-col-resize md:border-0 md:bg-[#26262a] md:hover:bg-[var(--color-noa)]/60",
+          // La línea mide 1 px; el área de agarre mide 17 px (sesgada hacia el lienzo para no chocar con el scroll).
+          "md:before:content-[''] md:before:absolute md:before:inset-y-0 md:before:-left-1 md:before:-right-3",
           hidden && "hidden",
         )}
       >
-        <span className="h-1 w-10 shrink-0 rounded-full bg-[#52525e] group-hover:bg-white/45 group-focus-visible:bg-[var(--color-noa)] md:h-10 md:w-1 md:opacity-0 md:group-hover:opacity-100 md:group-focus-visible:opacity-100" />
+        <span className="h-1 w-10 shrink-0 rounded-full bg-[#52525e] transition-opacity group-hover:bg-white/60 group-focus-visible:bg-[var(--color-noa)] md:h-12 md:w-1 md:opacity-45 md:group-hover:opacity-100 md:group-hover:bg-[var(--color-noa)] md:group-focus-visible:opacity-100" />
       </div>
       <div
         className={cn("nx-panel order-3 min-h-0 min-w-0 shrink-0 md:order-1", hidden && "hidden")}

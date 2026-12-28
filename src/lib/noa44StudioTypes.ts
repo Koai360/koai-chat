@@ -260,6 +260,8 @@ export interface StudioMessage {
   result?: { assetId: string; detail: string };
   /** Solicitud (`plan.requestId`) a la que responde. */
   replyTo?: string;
+  /** En una copia importada (sin llaves): el mensaje con el pedido al que responde. */
+  askedIn?: string;
   /** En el pedido: su orden, mientras no se sepa cómo terminó. */
   order?: StudioOrder;
   /** Pregunta o respuesta del modo Agente: no genera ni cobra. */

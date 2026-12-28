@@ -159,6 +159,10 @@ export function StudioCanvas({
   const autoFit = useRef(true);
   /** Se encuadraba solo antes de dibujar: en el teléfono vuelve a hacerlo al dejar el lápiz. */
   const drawnFit = useRef(false);
+  /** La persona movió la cámara: ese encuadre es suyo. */
+  const ownView = useCallback(() => {
+    autoFit.current = drawnFit.current = false;
+  }, []);
   const coarse = useMediaQuery("(pointer: coarse)");
   const compact = size.w < 610;
   const touch = compact || coarse;
@@ -227,7 +231,7 @@ export function StudioCanvas({
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      autoFit.current = false;
+      ownView();
       const rect = el.getBoundingClientRect();
       const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
       if (e.shiftKey) setView((v) => ({ ...v, x: v.x - (delta || e.deltaX) }));
@@ -235,10 +239,10 @@ export function StudioCanvas({
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [ownView]);
 
   const zoomTo = (to: (k: number) => number) => {
-    autoFit.current = false;
+    ownView();
     setView((v) => zoomAt(v, to(v.k), size.w / 2, size.h / 2));
   };
   const fitAll = () => {
@@ -341,7 +345,7 @@ export function StudioCanvas({
       const after = Math.hypot(next.x - other.x, next.y - other.y);
       const midBefore = { x: (prev.x + other.x) / 2, y: (prev.y + other.y) / 2 };
       const mid = { x: (next.x + other.x) / 2, y: (next.y + other.y) / 2 };
-      autoFit.current = false;
+      ownView();
       setView((v) => {
         const panned = { ...v, x: v.x + mid.x - midBefore.x, y: v.y + mid.y - midBefore.y };
         return before > 0 ? zoomAt(panned, v.k * (after / before), mid.x - rect.left, mid.y - rect.top) : panned;
@@ -355,7 +359,7 @@ export function StudioCanvas({
       if (dragged?.kind === "draw") stroke.current = dragged.path;
       if (dragged) setDrag(dragged);
       else if (!g.corner) {
-        autoFit.current = false;
+        ownView();
         setView((v) => ({ ...v, x: v.x + next.x - prev.x, y: v.y + next.y - prev.y }));
       }
     }

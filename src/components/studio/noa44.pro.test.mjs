@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { ROLES, SKETCH_SHEET, buildPlan, coverOf, newProject, projectToJson } from "../../lib/noa44StudioTypes.ts";
 import { addNote, boxOf, editNote, placeBoxes } from "./board.ts";
 import { applyStep, boardStep } from "./boardHistory.ts";
-import { NOTE_FONT_IDS, TEXT_PRESETS, UNIT, brandColors, drawNote, hasFace, inkOn, lookOf, newLook, noteLook, registerFace } from "./noteArt.ts";
+import { NOTE_FONT_IDS, TEXT_PRESETS, UNIT, brandColors, drawNote, hasFace, inkOn, lookOf, newLook, noteLook, registerFace, restyle } from "./noteArt.ts";
 import { penAlpha, penShape, sketchScene } from "./pen.ts";
 import { dataUrlBytes, dominantColors, formatBytes, formatName, isSvg, pieceOrigin, printSize } from "./pieceFacts.ts";
 import { parseProject } from "./projectFile.ts";
@@ -241,4 +241,47 @@ test("el boceto para NOA no es portada, y deshacerlo devuelve el modo del chat",
   // Si la persona cambió de modo después, no se lo pisa.
   const moved = { ...after, threads: [{ ...after.threads[0], mode: "image" }] };
   assert.equal(applyStep(moved, step, "before").threads[0].mode, "image");
+});
+
+test("repetir el boceto solo cambia texto y modo: también es un paso que se deshace", () => {
+  const base = sample(piece("a"));
+  const next = { ...base, threads: [{ ...base.threads[0], mode: "agent", draft: "@Imagen 1 es mi boceto" }] };
+  const back = applyStep(next, boardStep(base, next), "before");
+  assert.deepEqual([back.threads[0].mode, back.threads[0].draft], [base.threads[0].mode, base.threads[0].draft]);
+});
+
+test("una nota de antes conserva su dibujo al cambiar texto o color; al tocar la letra pasa al nuevo", () => {
+  const old = { kind: "text", text: "Dos\nrenglones", color: "#ffffff" };
+  const recolored = restyle(old, { color: "#d1ff03" });
+  assert.deepEqual(recolored, { ...old, color: "#d1ff03" });
+  assert.equal(drawNote(recolored).height, drawNote(old).height);
+  const styled = restyle(old, { weight: 800 });
+  assert.deepEqual([styled.weight, styled.size, styled.lineHeight], [800, 19, 1.25]);
+});
+
+test("un texto en los límites del editor sobrevive a exportar e importar", () => {
+  const note = { ...newLook("text"), kind: "text", text: Array(95).fill("M").join("\n"), color: "#ffffff", size: 144, lineHeight: 1.8 };
+  const { project } = addNote(sample(), note, { x: 0, y: 0 });
+  assert.ok(project.assets[0].height > 60_000);
+  const json = projectToJson(project);
+  const copy = parseProject(json, json.length, 1).assets[0];
+  assert.deepEqual([copy.note, copy.width, copy.height], [note, project.assets[0].width, project.assets[0].height]);
+});
+
+test("la copia importada sabe qué pedido hizo cada imagen, aunque llegara tarde, y una copia de la copia también", () => {
+  const base = sample(piece("a"), piece("b"));
+  const [t] = base.threads;
+  const plan = (source, requestId) => ({ ...buildPlan({ ...base, assets: [] }, { ...t, selection: [], points: [], draft: source }, "gpt-image-2.6-flare"), source, requestId });
+  const messages = [
+    { id: "1", from: "user", text: "uno", at: 1, plan: plan("primer pedido", "r1") },
+    { id: "2", from: "user", text: "dos", at: 2, plan: plan("segundo pedido", "r2") },
+    { id: "3", from: "noa", text: "ok", at: 3, replyTo: "r1", result: { assetId: "a", detail: "x" } },
+  ];
+  let p = { ...base, threads: [{ ...t, messages }] };
+  for (let i = 0; i < 2; i++) {
+    const json = projectToJson(p);
+    p = parseProject(json, json.length, 1);
+    assert.equal(pieceOrigin(p, p.assets[0], []).prompt, "primer pedido");
+    assert.ok(p.threads[0].messages.every((m) => !m.replyTo && !m.plan?.requestId));
+  }
 });

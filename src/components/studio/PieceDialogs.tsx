@@ -32,6 +32,7 @@ import {
   inkOn,
   lookOf,
   newLook,
+  restyle,
 } from "./noteArt";
 import { useNoteFonts } from "./noteFonts";
 import { formatBytes, formatName, isSvg, isSvgType, pieceOrigin, printSize } from "./pieceFacts";
@@ -157,21 +158,15 @@ export function NoteDialog({
   onClose: () => void;
 }) {
   const isNote = kind === "note";
-  const [note, setNote] = useState<StudioNote>(() => ({
-    kind,
-    text: initial?.text ?? "",
-    color: initial?.color ?? (isNote ? "#effab5" : "#ffffff"),
-    ...(initial ? lookOf(initial) : newLook(kind)),
-  }));
+  const [note, setNote] = useState<StudioNote>(() => initial ?? { kind, text: "", color: isNote ? "#effab5" : "#ffffff", ...newLook(kind) });
   const look = lookOf(note);
-  const set = (change: Partial<StudioNote>) => setNote((now) => ({ ...now, ...change }));
+  const set = (change: Partial<StudioNote>) => setNote((now) => restyle(now, change));
   const empty = !note.text.trim();
   const preview: StudioNote = empty ? { ...note, text: isNote ? "Tu idea" : "Tu texto" } : note;
   useNoteFonts([preview]);
   const art = drawNote(preview);
   const applyPreset = ({ look: preset, badge }: (typeof TEXT_PRESETS)[number]) =>
-    setNote((now) => ({
-      ...now,
+    setNote((now) => restyle(now, {
       ...preset,
       ...(badge
         ? { bg: brand.accent, color: inkOn(brand.accent) }

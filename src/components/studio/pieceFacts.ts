@@ -29,9 +29,9 @@ export function pieceOrigin(p: StudioProject, a: StudioAsset, ledger: readonly C
     const charge = ledger.find((c) => c.project_id === p.id && c.asset_id === id);
     if (!reply && !charge) continue;
     const talk = p.threads.find((t) => reply && t.messages.includes(reply))?.messages ?? [];
-    // Una copia importada no guarda las llaves: su pedido es el último antes de la respuesta.
-    const asked = reply?.replyTo
-      ? messages.find((m) => m.plan?.requestId === reply.replyTo)
+    // Una copia importada no guarda las llaves; si es de antes, su pedido es el último antes de la respuesta.
+    const asked = reply?.replyTo || reply?.askedIn
+      ? messages.find((m) => (reply.replyTo ? m.plan?.requestId === reply.replyTo : m.id === reply.askedIn))
       : talk.slice(0, reply && talk.indexOf(reply)).filter((m) => m.plan).at(-1);
     const plan = asked?.plan;
     const used = reply?.result?.detail.split(" · ")[0];

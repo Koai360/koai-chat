@@ -85,9 +85,9 @@ export function boardStep(before: StudioProject, after: StudioProject): BoardSte
       messages: changes(keyed(t.messages), keyed(next.messages)),
     };
     if (!sameList(t.selection, next.selection)) change.selection = { before: t.selection, after: next.selection };
-    if (change.selection && t.draft !== next.draft) change.draft = { before: t.draft, after: next.draft };
-    if (change.selection && t.mode !== next.mode) change.mode = { before: t.mode, after: next.mode };
-    if (change.selection || change.points.size || change.roles.size || change.messages.size) threads.set(t.id, change);
+    if (t.draft !== next.draft) change.draft = { before: t.draft, after: next.draft };
+    if (t.mode !== next.mode) change.mode = { before: t.mode, after: next.mode };
+    if (change.selection || change.draft || change.mode || change.points.size || change.roles.size || change.messages.size) threads.set(t.id, change);
   }
   const [had, has] = [keyed(before.assets), keyed(after.assets)];
   const step: BoardStep = { assets: changes(had, has), threads, pieces: new Map([...had, ...has]) };

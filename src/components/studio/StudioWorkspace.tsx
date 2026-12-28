@@ -8,7 +8,9 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { claimOffer, offerIsFree, settleOffer, studioAssetKey, studioRenderOptions, type StudioAgentResult, type StudioSubmitContext, type StudioSubmitInput } from "@/lib/api";
 import {
   AGENT_MAX_MESSAGE,
+  AGENT_MAX_REFS,
   agentLooks,
+  mentions,
   agentRequest,
   editProposal,
   menuSize,
@@ -569,6 +571,7 @@ export function StudioWorkspace({
       const { box, ...image } = strokePng(path, { mode: pen.mode, width, scale, color: pen.color });
       const id = newId("a");
       track((p) => ({ ...p, assets: [...p.assets, { id, name: "Boceto", sketch: true, page: page.id, ...image, ...box }] }));
+      drawn.current.push(id);
       setPicked([id]);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "No se pudo guardar el trazo.");
@@ -576,8 +579,10 @@ export function StudioWorkspace({
   };
 
   const strokes = shown.filter((a) => a.sketch);
+  /** En el orden en que se dibujaron: en Capas se pueden reordenar. */
+  const drawn = useRef<string[]>([]);
   const undoStroke = () => {
-    const last = strokes.at(-1);
+    const last = drawn.current.flatMap((id) => strokes.find((a) => a.id === id) ?? []).at(-1) ?? strokes.at(-1);
     if (last) track((p) => removePieces(p, [last.id]));
   };
   /**
@@ -601,15 +606,14 @@ export function StudioWorkspace({
     const threadId = thread.id;
     // La original limpia va también: lo que se cree después no sale de la rayada.
     const clean = bases.filter((a) => !a.note && !isSvg(a)).slice(0, MAX_REFS);
-    const chosen = project.assets.filter((a) => thread.selection.includes(a.id));
+    /** Las que nombra un texto: son las que NOA mira. */
+    const named = (t: StudioThread) => new Set(mentions(t.draft).flatMap((n) => t.selection[n - 1] ?? []));
+    const weighed = project.assets.filter((a) => clean.includes(a) || (!a.note && named(thread).has(a.id)));
     void work(async () => {
       const blob = await montagePng(pieces, { max: SKETCH_SIDE, background: SKETCH_PAPER });
       const { width, height } = await createImageBitmap(blob);
       const src = await dataUrl(blob);
-      const extra = clean.filter((a) => !chosen.includes(a)).slice(0, 3);
-      const [taken, added] = await Promise.all([Promise.all(chosen.filter((a) => a.src !== src).map(pieceBytes)), Promise.all(extra.map(pieceBytes))]);
-      let spare = SKETCH_BYTES - blob.size - taken.reduce((sum, n) => sum + n, 0);
-      const light = new Set(extra.filter((_, i) => added[i] <= spare && ((spare -= added[i]), true)).map((a) => a.id));
+      const bytes = new Map(await Promise.all(weighed.map(async (a) => [a.id, await pieceBytes(a)] as const)));
       const fresh = newId("a");
       let problem = "";
       let sheetId = "";
@@ -620,17 +624,32 @@ export function StudioWorkspace({
           problem = "El boceto cambió mientras se preparaba. Vuelve a enviarlo.";
           return p;
         }
-        // El mismo boceto otra vez es la misma pieza.
-        const known = p.assets.find((a) => a.operation === SKETCH_SHEET && a.src === src);
+        // El mismo boceto otra vez es la misma pieza, salvo que salga de otra imagen de la galería: se retira con la suya.
+        const known = p.assets.find((a) => a.operation === SKETCH_SHEET && a.src === src && galleryOrigin(a) === (from[0] && galleryOrigin(from[0])));
         sheetId = known?.id ?? fresh;
-        const originals = clean.map((a) => a.id);
-        const missing = originals.filter((id) => light.has(id) && !t.selection.includes(id));
-        const free = MAX_REFS - t.selection.length - (t.selection.includes(sheetId) ? 0 : 1);
+        const talked = named(t);
+        let looks = AGENT_MAX_REFS - new Set([...talked, sheetId]).size;
+        if (looks < 0) {
+          problem = `NOA mira hasta ${AGENT_MAX_REFS} imágenes por mensaje y tu texto ya las nombra. Quita una mención para enviar el boceto.`;
+          return p;
+        }
+        let free = MAX_REFS - new Set([...t.selection, sheetId]).size;
         if (free < 0) {
           problem = `Máximo ${MAX_REFS} referencias. Quita una para enviar el boceto.`;
           return p;
         }
-        const selection = [...new Set([...t.selection, ...missing.slice(0, free), sheetId])];
+        let spare = SKETCH_BYTES - blob.size - [...talked].reduce((sum, id) => sum + (id === sheetId ? 0 : (bytes.get(id) ?? 0)), 0);
+        const under = clean.flatMap(({ id }) => {
+          if (talked.has(id)) return [id];
+          const size = bytes.get(id) ?? 0;
+          const listed = t.selection.includes(id);
+          if (!looks || size > spare || (!listed && !free)) return [];
+          looks -= 1;
+          spare -= size;
+          if (!listed) free -= 1;
+          return [id];
+        });
+        const selection = [...new Set([...t.selection, ...under, sheetId])];
         const area = boundsOf(pieces.map(boxOf));
         const pageId = pageOf(p, pieces[0]);
         const sheet: StudioAsset = {
@@ -649,8 +668,7 @@ export function StudioWorkspace({
         const next = known ? p : { ...p, assets: [...p.assets, sheet] };
         return updateThread(next, threadId, (now) => {
           const tag = (id: string) => `@Imagen ${selection.indexOf(id) + 1}`;
-          const under = originals.filter((id) => selection.includes(id)).slice(0, 3).map(tag);
-          const line = `${tag(sheetId)} es mi boceto${under.length ? ` sobre ${under.join(", ")}` : ""}: las flechas señalan, los recuadros encierran y el resaltado marca lo que quiero cambiar. Interpreta lo que rayé y dime qué propones.`;
+          const line = `${tag(sheetId)} es mi boceto${under.length ? ` sobre ${under.map(tag).join(", ")}` : ""}: las flechas señalan, los recuadros encierran y el resaltado marca lo que quiero cambiar. Interpreta lo que rayé y dime qué propones.`;
           return {
             ...now,
             mode: "agent",

@@ -89,6 +89,10 @@ const LOOK_KEYS = Object.keys(newLook("text")) as (keyof Look)[];
 /** Guardada antes de que hubiera tipografías: conserva su dibujo tal cual. */
 const isPlain = (note: StudioNote) => LOOK_KEYS.every((k) => note[k] === undefined);
 
+/** Cambia una nota. Una antigua conserva su dibujo mientras no se le toque la letra o el diseño. */
+export const restyle = (note: StudioNote, change: Partial<StudioNote>): StudioNote =>
+  LOOK_KEYS.some((k) => k in change) ? { ...note, ...lookOf(note), ...change } : { ...note, ...change };
+
 /** Todos los valores de una nota. Una antigua dice los que hacen que se siga viendo casi igual al editarla. */
 export function lookOf(note: StudioNote): Look {
   if (isPlain(note)) return { ...newLook(note.kind), size: Math.round(PLAIN_SIZE / UNIT), lineHeight: 1.25 };

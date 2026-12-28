@@ -522,7 +522,7 @@ export function PenBar({
   const same = (color: string) => color.toLowerCase() === pen.color.toLowerCase();
   const swatch = "size-[22px] pointer-coarse:size-[30px] max-md:size-[30px]";
   const shape = (
-    <div className="flex items-center gap-[2px]">
+    <div className={cn("flex items-center gap-[2px]", compact && "flex-wrap justify-center")}>
       {PEN_MODES.map(([mode, label, icon]) => (
         <BarButton key={mode} label={label} icon={icon} active={pen.mode === mode} tone="white" onClick={() => onPen({ mode })} />
       ))}

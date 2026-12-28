@@ -7,7 +7,7 @@ import type { StudioAsset } from "@/lib/noa44StudioTypes";
 import { boundsOf, boxOf, pieceSrc, type Box } from "./board";
 import { loadNoteFace } from "./noteFonts";
 import { penAlpha, penShape, type PenMode } from "./pen";
-import { dataUrlBytes, dominantColors, isSvg, isSvgType } from "./pieceFacts";
+import { dataUrlBytes, dominantColors, isSvgType } from "./pieceFacts";
 
 /** Tope de los lienzos de iOS: por encima salen vacíos sin avisar. */
 export const MAX_PIXELS = 16_777_216;
@@ -203,13 +203,11 @@ function dataBlob(src: string): Blob {
 
 /** Una pieza lista para descargar: un SVG sigue siendo SVG, con sus trazos; lo demás, en PNG. */
 export async function pieceFile(a: StudioAsset): Promise<{ blob: Blob; extension: "svg" | "png" }> {
-  if (!a.note) {
-    const blob = a.src.startsWith("data:")
-      ? isSvgType(a.src.slice(5)) && dataBlob(a.src)
-      : isSvg(a) && (await fetchImageBlob(a.src).catch(() => { throw new Error("No se pudo descargar la imagen. Revisa la conexión."); }));
-    if (blob && isSvgType(blob.type)) return { blob, extension: "svg" };
-  }
-  return { blob: await piecePng(a), extension: "png" };
+  if (!a.note && a.src.startsWith("data:") && isSvgType(a.src.slice(5))) return { blob: dataBlob(a.src), extension: "svg" };
+  const from = await loadPixels(a);
+  // Manda el tipo que contestó el servidor: la dirección puede no decir que es un SVG.
+  if (from.blob && isSvgType(from.blob.type)) return { blob: from.blob, extension: "svg" };
+  return { blob: await toPng(a, from), extension: "png" };
 }
 
 /** Lo que pesa el archivo de una pieza (0 si no se pudo leer). */
@@ -217,8 +215,7 @@ export const pieceBytes = async (a: StudioAsset): Promise<number> =>
   a.src.startsWith("data:") ? dataUrlBytes(a.src) : fetchImageBlob(a.src).then((blob) => blob.size, () => 0);
 
 /** Una pieza en PNG, a su resolución original. */
-export async function piecePng(a: StudioAsset): Promise<Blob> {
-  const from = await loadPixels(a);
+async function toPng(a: StudioAsset, from: Loaded): Promise<Blob> {
   if (from.blob?.type === "image/png") return from.blob;
   // Un texto muy grande se dibuja a cualquier tamaño: se entrega al mayor que admite el navegador.
   const k = a.note ? Math.min(1, Math.sqrt((MAX_PIXELS * 0.98) / (from.width * from.height))) : 1;

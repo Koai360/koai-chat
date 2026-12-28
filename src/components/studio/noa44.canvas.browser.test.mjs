@@ -808,6 +808,15 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     await drag(page, { x: target.x - 40, y: target.y + 30 }, 60, -40);
     await page.waitForTimeout(250);
     await shot(page, "mob-canvas-pro");
+    // En el teléfono más angosto se alcanzan todos los botones.
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.waitForTimeout(250);
+    for (const b of await pen.getByRole("button", { name: /px$|Mano alzada|Flecha|Rectángulo|Resaltador|Deshacer|Agente/ }).all()) {
+      const box = await b.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 320, `fuera: ${await b.getAttribute("aria-label")} ${JSON.stringify(box)}`);
+    }
+    await shot(page, "mob-320-lapiz");
+    await page.setViewportSize({ width: 390, height: 844 });
     await bar(work, "Herramientas").getByRole("button", { name: "Texto (T)" }).tap();
     const editor = page.getByRole("dialog", { name: "Texto del lienzo" });
     await editor.getByLabel("Contenido").fill("Hola");

@@ -2,16 +2,20 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/cn";
 
-const MIN = 0.22;
+const MIN_WIDE_PX = 308;
+const MIN_NARROW = 0.22;
 const MAX = 0.75;
-/** Por debajo de esto, arrastrar el tirador oculta la conversación. */
+/** En móvil, por debajo de esto arrastrar el tirador oculta la conversación. */
 const COLLAPSE_AT = 0.14;
-const clamp = (n: number) => Math.min(MAX, Math.max(MIN, n));
+const clampNarrow = (n: number) => Math.min(MAX, Math.max(MIN_NARROW, n));
+const clampWide = (px: number, total: number) =>
+  Math.min(Math.max(MIN_WIDE_PX, Math.round(total * MAX)), Math.max(MIN_WIDE_PX, Math.round(px)));
 
 /**
- * Conversación y lienzo con tirador. Escritorio: lado a lado. Móvil: lienzo arriba,
- * conversación abajo; se puede dejar solo el lienzo (`collapsed`). El modo Marcar en móvil
- * aparta la conversación sin perder el tamaño elegido.
+ * Conversación y lienzo con tirador. Escritorio: lado a lado (ancho en px, mínimo 308 px
+ * hasta 75 % sin saltos en pantallas ultrawide). Móvil: lienzo arriba, conversación abajo;
+ * se puede dejar solo el lienzo (`collapsed`). El modo Marcar en móvil aparta la conversación
+ * sin perder el tamaño elegido.
  */
 export function StudioChatSplit({
   chat,
@@ -32,27 +36,32 @@ export function StudioChatSplit({
   const wide = useMediaQuery("(min-width: 768px)");
   const box = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
-  /** Lo que se eligió arrastrando; sin eso, la medida del prototipo. */
+  /** Lo que se eligió arrastrando: píxeles en escritorio, proporción en móvil. */
   const [chosen, setChosen] = useState<{ wide?: number; narrow?: number }>({});
-  const ratio = {
-    wide: chosen.wide ?? clamp(Math.min(384, Math.max(309, window.innerWidth / 4)) / window.innerWidth),
-    narrow: chosen.narrow ?? (roomy ? 1 : 0.45),
-  };
+  const defaultWidePx = Math.round(Math.min(384, Math.max(309, window.innerWidth / 4)) - 1);
+  const widePx = chosen.wide ?? defaultWidePx;
+  const narrowRatio = chosen.narrow ?? (roomy ? 1 : 0.45);
   const key = wide ? "wide" : "narrow";
   const hidden = collapsed || (markMode && !wide);
 
-  const resize = (value: number) => {
-    if (!wide && value < COLLAPSE_AT) onCollapsed(true);
+  const resizeWide = (px: number, total: number) => {
+    onCollapsed(false);
+    setChosen((r) => ({ ...r, wide: clampWide(px, total) }));
+  };
+
+  const resizeNarrow = (value: number) => {
+    if (value < COLLAPSE_AT) onCollapsed(true);
     else {
       onCollapsed(false);
-      setChosen((r) => ({ ...r, [key]: clamp(value) }));
+      setChosen((r) => ({ ...r, narrow: clampNarrow(value) }));
     }
   };
 
   const onMove = (e: PointerEvent) => {
     if (!dragging.current || !box.current) return;
     const rect = box.current.getBoundingClientRect();
-    resize(wide ? (e.clientX - rect.left) / rect.width : (rect.bottom - e.clientY) / rect.height);
+    if (wide) resizeWide(e.clientX - rect.left, rect.width);
+    else resizeNarrow((rect.bottom - e.clientY) / rect.height);
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -60,8 +69,19 @@ export function StudioChatSplit({
     const shrink = wide ? "ArrowLeft" : "ArrowDown";
     if (e.key !== grow && e.key !== shrink) return;
     e.preventDefault();
-    resize(collapsed ? MIN : ratio[key] + (e.key === grow ? 0.05 : -0.05));
+    if (wide) {
+      const total = box.current?.getBoundingClientRect().width || window.innerWidth;
+      resizeWide(collapsed ? MIN_WIDE_PX : widePx + (e.key === grow ? 48 : -48), total);
+    } else {
+      resizeNarrow(collapsed ? MIN_NARROW : narrowRatio + (e.key === grow ? 0.05 : -0.05));
+    }
   };
+
+  const ariaNow = hidden
+    ? 0
+    : wide
+      ? Math.round((widePx / Math.max(1, window.innerWidth)) * 100)
+      : Math.round(narrowRatio * 100);
 
   return (
     <div ref={box} className="relative flex min-h-0 flex-1 flex-col md:flex-row">
@@ -73,7 +93,7 @@ export function StudioChatSplit({
         tabIndex={0}
         aria-label="Tamaño de la conversación"
         aria-orientation={wide ? "vertical" : "horizontal"}
-        aria-valuenow={hidden ? 0 : Math.round(ratio[key] * 100)}
+        aria-valuenow={ariaNow}
         aria-valuemin={0}
         aria-valuemax={100}
         onKeyDown={onKey}
@@ -100,8 +120,12 @@ export function StudioChatSplit({
         className={cn("nx-panel order-3 min-h-0 min-w-0 shrink-0 md:order-1", hidden && "hidden")}
         style={
           wide
-            ? { width: chosen.wide ? `${chosen.wide * 100}%` : "calc(clamp(309px, 25vw, 384px) - 1px)", minWidth: 280 }
-            : { height: ratio.narrow === 1 ? "calc(100% - 21px)" : `${ratio.narrow * 100}%`, minHeight: "min(200px, 65%)" }
+            ? {
+                width: chosen.wide ? `${chosen.wide}px` : "calc(clamp(309px, 25vw, 384px) - 1px)",
+                minWidth: MIN_WIDE_PX,
+                maxWidth: "75%",
+              }
+            : { height: narrowRatio === 1 ? "calc(100% - 21px)" : `${narrowRatio * 100}%`, minHeight: "min(200px, 65%)" }
         }
       >
         {chat}

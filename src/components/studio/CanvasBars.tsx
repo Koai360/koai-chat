@@ -1,6 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import {
   ArrowDown,
+  ArrowUpRight,
   ArrowUp,
   Check,
   ChevronDown,
@@ -13,6 +14,7 @@ import {
   FlipHorizontal2,
   FileText,
   Hand,
+  Highlighter,
   ImagePlus,
   Info,
   Layers,
@@ -34,6 +36,7 @@ import {
   RotateCw,
   Shuffle,
   SlidersHorizontal,
+  Square,
   Sparkles,
   StickyNote,
   Trash2,
@@ -43,8 +46,12 @@ import {
 import { Popover } from "radix-ui";
 import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
 import { cn } from "@/lib/cn";
-import type { StudioAsset, StudioNote, StudioPage } from "@/lib/noa44StudioTypes";
+import type { BrandIdentity, StudioAsset, StudioNote, StudioPage } from "@/lib/noa44StudioTypes";
 import { pieceSrc } from "./board";
+import { Swatch } from "./ColorField";
+import { brandColors } from "./noteArt";
+import { PEN_COLORS, PEN_WIDTHS, type Pen, type PenMode } from "./pen";
+import { isSvg } from "./pieceFacts";
 
 export type CanvasTool = "select" | "hand" | "mark" | "draw";
 
@@ -383,7 +390,7 @@ export function ActionBar({
             {item("remove", "Quitar del proyecto", <Trash2 className="size-4" />, true)}
           </Dropdown>
           <Separator />
-          {action("download", "Descargar PNG", <Download />, false)}
+          {action("download", isSvg(single) ? "Descargar SVG" : "Descargar PNG", <Download />, false)}
           {!isNote && action("reference", "Usar como referencia", <Pin />, false)}
         </>
       ) : (
@@ -479,6 +486,112 @@ export function TapBar({
         onClick={() => onTool(tool === "mark" ? "select" : "mark")}
       />
       <BarButton label="Escribir en el chat" icon={<MessageCircle />} text="Chat" size="tap" onClick={onChat} />
+    </div>
+  );
+}
+
+const PEN_MODES: readonly (readonly [mode: PenMode, label: string, icon: ReactNode])[] = [
+  ["free", "Mano alzada", <Pencil key="f" />],
+  ["arrow", "Flecha", <ArrowUpRight key="a" />],
+  ["rect", "Rectángulo", <Square key="r" />],
+  ["highlight", "Resaltador", <Highlighter key="h" />],
+];
+
+/** Lo del lápiz, encima del dock mientras se dibuja. En pantallas angostas va en dos renglones. */
+export function PenBar({
+  pen,
+  brand,
+  compact,
+  strokes,
+  busy,
+  onPen,
+  onUndo,
+  onSend,
+}: {
+  pen: Pen;
+  brand: BrandIdentity;
+  compact: boolean;
+  /** Trazos que hay en la página. */
+  strokes: number;
+  busy: boolean;
+  onPen: (change: Partial<Pen>) => void;
+  onUndo: () => void;
+  onSend: () => void;
+}) {
+  const own = brandColors(brand);
+  const same = (color: string) => color.toLowerCase() === pen.color.toLowerCase();
+  const swatch = "size-[22px] pointer-coarse:size-[30px] max-md:size-[30px]";
+  const shape = (
+    <div className="flex items-center gap-[2px]">
+      {PEN_MODES.map(([mode, label, icon]) => (
+        <BarButton key={mode} label={label} icon={icon} active={pen.mode === mode} tone="white" onClick={() => onPen({ mode })} />
+      ))}
+      <Separator />
+      {PEN_WIDTHS.map(([width, name]) => (
+        <BarButton
+          key={width}
+          label={`${name} · ${width} px`}
+          active={pen.width === width}
+          tone="white"
+          icon={<span aria-hidden className="w-[16px] rounded-full bg-current" style={{ height: Math.max(2, width * 0.6) }} />}
+          onClick={() => onPen({ width })}
+        />
+      ))}
+    </div>
+  );
+  const colors = (
+    <div role="group" aria-label="Color del lápiz" className={cn("flex items-center gap-[7px] px-[5px] py-[4px]", compact && "min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]")}>
+      {own.map(([c, name]) => (
+        <Swatch key={c} color={c} name={`Marca · ${name}`} active={same(c)} onPick={(color) => onPen({ color })} className={swatch} />
+      ))}
+      <span aria-hidden className="h-[17px] w-px shrink-0 bg-[#303034]" />
+      {PEN_COLORS.filter(([c]) => !own.some(([x]) => x.toLowerCase() === c)).map(([c, name]) => (
+        <Swatch key={c} color={c} name={name} active={same(c)} onPick={(color) => onPen({ color })} className={swatch} />
+      ))}
+      <input
+        type="color"
+        aria-label="Otro color para el lápiz"
+        title="Otro color"
+        value={pen.color}
+        onChange={(e) => onPen({ color: e.target.value })}
+        className="size-[28px] shrink-0 cursor-pointer rounded-lg bg-transparent max-md:size-[34px]"
+      />
+    </div>
+  );
+  const actions = (
+    <div className="flex shrink-0 items-center gap-[2px]">
+      <BarButton label="Deshacer trazo" icon={<Undo2 />} disabled={!strokes || busy} onClick={onUndo} />
+      <BarButton
+        label="Enviar boceto al Agente"
+        aria-label="Enviar boceto al Agente"
+        icon={<Sparkles />}
+        text={compact ? "Al Agente" : "Enviar boceto al Agente"}
+        active={strokes > 0 && !busy}
+        aria-pressed={undefined}
+        disabled={!strokes || busy}
+        onClick={onSend}
+      />
+    </div>
+  );
+  return (
+    <div role="toolbar" aria-label="Lápiz" className={cn(FLOATING, "max-w-full p-[4px]", compact && "w-[366px] flex-col !items-stretch")}>
+      {compact ? (
+        <>
+          <div className="flex justify-center">{shape}</div>
+          <div className="flex min-w-0 items-center">
+            {colors}
+            {actions}
+          </div>
+        </>
+      ) : (
+        <>
+          {shape}
+          <Separator />
+          {colors}
+          <Separator />
+          {actions}
+        </>
+      )}
     </div>
   );
 }

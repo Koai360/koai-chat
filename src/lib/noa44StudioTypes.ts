@@ -111,6 +111,7 @@ export const ROLES = [
   "Iluminación",
   "Composición",
   "Logo",
+  "Boceto / anotación",
 ] as const;
 export type RefRole = (typeof ROLES)[number];
 
@@ -149,15 +150,36 @@ export interface StudioAsset {
   operation?: string;
   /** Trazo del lápiz, o una versión o copia suya. */
   sketch?: boolean;
+  /** Con qué se pidió la imagen de la galería de la que sale (`name` lleva solo el comienzo). */
+  prompt?: string;
   /** Id de la imagen en el servidor del estudio (subida o generada) y huella del `src` al que corresponde. */
   serverAssetId?: string;
   serverAssetKey?: string;
 }
 
+export type NoteFont = "sans" | "display" | "serif" | "condensed" | "mono";
+export type NoteWeight = 400 | 600 | 700 | 800;
+
+/** Lo opcional llegó después: una nota guardada sin nada de eso se dibuja como siempre. */
 export interface StudioNote {
   kind: "note" | "text";
   text: string;
+  /** De la letra en un texto; del papel en una nota. */
   color: string;
+  font?: NoteFont;
+  /** Tamaño de letra en px del tablero (16..144). */
+  size?: number;
+  weight?: NoteWeight;
+  align?: "left" | "center" | "right";
+  /** 1..1.8 */
+  lineHeight?: number;
+  /** Fondo de un texto; vacío = transparente. */
+  bg?: string;
+  /** Del fondo o del papel (0..100). */
+  bgOpacity?: number;
+  /** Esquinas del fondo o del papel (0..32). */
+  radius?: number;
+  shadow?: boolean;
 }
 
 export interface StudioPage {

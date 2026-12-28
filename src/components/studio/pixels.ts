@@ -4,7 +4,10 @@
  */
 import { fetchImageBlob } from "@/lib/api";
 import type { StudioAsset } from "@/lib/noa44StudioTypes";
-import { boundsOf, boxOf, pieceSrc, strokePath, type Box } from "./board";
+import { boundsOf, boxOf, pieceSrc, type Box } from "./board";
+import { loadNoteFace } from "./noteFonts";
+import { penAlpha, penShape, type PenMode } from "./pen";
+import { dataUrlBytes, dominantColors, isSvg, isSvgType } from "./pieceFacts";
 
 /** Tope de los lienzos de iOS: por encima salen vacíos sin avisar. */
 export const MAX_PIXELS = 16_777_216;
@@ -33,6 +36,7 @@ const decode = (src: string): Promise<HTMLImageElement> =>
 
 /** Abre los píxeles de una pieza. Las del CDN pasan por la API: directo, el navegador no deja leerlas. */
 export async function loadPixels(a: StudioAsset): Promise<Loaded> {
+  if (a.note) await loadNoteFace(a.note);
   const src = pieceSrc(a);
   if (src.startsWith("data:")) {
     const image = await decode(src);
@@ -69,13 +73,38 @@ export const toBlob = (canvas: HTMLCanvasElement, type: string): Promise<Blob> =
 /** Una foto sigue en JPG (sin transparencia que perder); el resto, en PNG. */
 export async function render(canvas: HTMLCanvasElement, from: Loaded, transparent = false): Promise<Rendered> {
   const blob = await toBlob(canvas, from.type === "image/jpeg" && !transparent ? "image/jpeg" : "image/png");
-  const src = await new Promise<string>((resolve, reject) => {
+  return { src: await dataUrl(blob), width: canvas.width, height: canvas.height };
+}
+
+export const dataUrl = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error("No se pudo crear la imagen."));
     reader.readAsDataURL(blob);
   });
-  return { src, width: canvas.width, height: canvas.height };
+
+/* ------------------------------------------------------------------- ficha */
+
+export interface Inspection {
+  colors: string[];
+  bytes: number;
+  type: string;
+}
+
+/** Abre una pieza y saca lo que solo dicen sus píxeles: paleta, peso y formato. */
+export async function inspectPiece(a: StudioAsset): Promise<Inspection> {
+  const from = await loadPixels(a);
+  const k = Math.min(1, 160 / Math.max(from.width, from.height));
+  const [canvas, g] = surface(from.width * k, from.height * k);
+  // Sin suavizar: al reducir no se inventan colores intermedios.
+  g.imageSmoothingEnabled = false;
+  g.drawImage(from.image, 0, 0, canvas.width, canvas.height);
+  return {
+    colors: dominantColors(g.getImageData(0, 0, canvas.width, canvas.height).data),
+    bytes: from.blob?.size ?? dataUrlBytes(pieceSrc(a)),
+    type: from.type,
+  };
 }
 
 /* ------------------------------------------------------------------ ajustes */
@@ -164,25 +193,50 @@ export async function turnPiece(a: StudioAsset, how: "rotate" | "flip"): Promise
   return render(canvas, from);
 }
 
+/** Los bytes de una data URL. Sin `fetch`: la política de seguridad de la app no lo permite. */
+function dataBlob(src: string): Blob {
+  const comma = src.indexOf(",");
+  const [head, body] = [src.slice(5, comma), src.slice(comma + 1)];
+  const bytes = /;base64$/i.test(head) ? Uint8Array.from(atob(body), (c) => c.charCodeAt(0)) : new TextEncoder().encode(decodeURIComponent(body));
+  return new Blob([bytes], { type: head.split(";")[0] });
+}
+
+/** Una pieza lista para descargar: un SVG sigue siendo SVG, con sus trazos; lo demás, en PNG. */
+export async function pieceFile(a: StudioAsset): Promise<{ blob: Blob; extension: "svg" | "png" }> {
+  if (!a.note) {
+    const blob = a.src.startsWith("data:")
+      ? isSvgType(a.src.slice(5)) && dataBlob(a.src)
+      : isSvg(a) && (await fetchImageBlob(a.src).catch(() => { throw new Error("No se pudo descargar la imagen. Revisa la conexión."); }));
+    if (blob && isSvgType(blob.type)) return { blob, extension: "svg" };
+  }
+  return { blob: await piecePng(a), extension: "png" };
+}
+
 /** Una pieza en PNG, a su resolución original. */
 export async function piecePng(a: StudioAsset): Promise<Blob> {
   const from = await loadPixels(a);
   if (from.blob?.type === "image/png") return from.blob;
-  const [canvas, g] = surface(from.width, from.height);
+  // Un texto muy grande se dibuja a cualquier tamaño: se entrega al mayor que admite el navegador.
+  const k = a.note ? Math.min(1, Math.sqrt((MAX_PIXELS * 0.98) / (from.width * from.height))) : 1;
+  const [canvas, g] = surface(from.width * k, from.height * k);
   g.drawImage(from.image, 0, 0, canvas.width, canvas.height);
   return toBlob(canvas, "image/png");
 }
 
-/** Varias piezas en una imagen con las posiciones y tamaños del tablero, sobre transparente. */
-export async function montagePng(assets: StudioAsset[]): Promise<Blob> {
+/** Varias piezas en una imagen con las posiciones y tamaños del tablero, sobre transparente o sobre un color. */
+export async function montagePng(assets: StudioAsset[], { max = 6000, background }: { max?: number; background?: string } = {}): Promise<Blob> {
   const loaded = await Promise.all(assets.map(loadPixels));
   const bounds: Box = boundsOf(assets.map(boxOf));
   const scale = Math.min(
-    6000 / Math.max(bounds.w, bounds.h),
+    max / Math.max(bounds.w, bounds.h),
     Math.sqrt((MAX_PIXELS * 0.98) / (bounds.w * bounds.h)),
     Math.max(...assets.map((a, i) => loaded[i].width / boxOf(a).w)),
   );
   const [canvas, g] = surface(bounds.w * scale, bounds.h * scale);
+  if (background) {
+    g.fillStyle = background;
+    g.fillRect(0, 0, canvas.width, canvas.height);
+  }
   assets.forEach((a, i) => {
     const box = boxOf(a);
     g.drawImage(loaded[i].image, (box.x - bounds.x) * scale, (box.y - bounds.y) * scale, box.w * scale, box.h * scale);
@@ -193,19 +247,20 @@ export async function montagePng(assets: StudioAsset[]): Promise<Blob> {
 /** Un trazo del lápiz (en coordenadas del tablero) como PNG transparente, con el lugar que ocupa. */
 export function strokePng(
   points: readonly { x: number; y: number }[],
-  { width, color, scale }: { width: number; color: string; scale: number },
+  { mode = "free", width, color, scale }: { mode?: PenMode; width: number; color: string; scale: number },
 ): Rendered & { box: Box } {
-  const area = boundsOf(points.map((p) => ({ ...p, w: 0, h: 0 })));
-  const pad = width * 1.5;
-  const box = { x: area.x - pad, y: area.y - pad, w: area.w + pad * 2, h: area.h + pad * 2 };
+  const { d, solid, box } = penShape(mode, points, width);
   // Al doble de lo que se vio, sin pasar de 4096 px por lado.
   const k = Math.min(scale * 2, 4096 / Math.max(box.w, box.h));
   const [canvas, g] = surface(box.w * k, box.h * k);
   g.scale(k, k);
   g.translate(-box.x, -box.y);
-  g.strokeStyle = color;
+  g.strokeStyle = g.fillStyle = color;
+  g.globalAlpha = penAlpha(mode);
   g.lineWidth = width;
   g.lineCap = g.lineJoin = "round";
-  g.stroke(new Path2D(strokePath(points)));
+  const path = new Path2D(d);
+  if (solid) g.fill(path);
+  g.stroke(path);
   return { src: canvas.toDataURL("image/png"), width: canvas.width, height: canvas.height, box };
 }

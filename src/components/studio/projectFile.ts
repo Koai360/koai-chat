@@ -26,7 +26,7 @@ import {
   type StudioThread,
   type TaggedRef,
 } from "../../lib/noa44StudioTypes.ts";
-import { NOTE_MAX, plainText } from "./board.ts";
+import { NOTE_MAX, noteLook, plainText } from "./noteArt.ts";
 
 export const MAX_PROJECT_BYTES = 250 * 1024 * 1024;
 const MAX_PAGES = 1000;
@@ -164,7 +164,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
       ...(sized && { w: side(a.w), h: side(a.h) }),
       ...(typeof a.page === "string" && { page: pageId(a.page) }),
       ...(a.hidden === true && { hidden: true }),
-      ...(note && { note: { kind: oneOf(note.kind, ["note", "text"], "note"), text: text(note.text, NOTE_MAX), color: color(note.color, "#effab5") } }),
+      ...(note && { note: { kind: oneOf(note.kind, ["note", "text"], "note"), text: text(note.text, NOTE_MAX), color: color(note.color, "#effab5"), ...noteLook(note) } }),
       // Con ellos la copia obedece las retiradas de la Galería. Las marcas conocidas las pone quien importa.
       ...(a.sourceId !== undefined && { sourceId: id(a.sourceId, "Una pieza de la galería") }),
       ...(a.derivedFrom !== undefined && { derivedFrom: id(a.derivedFrom, "Una pieza de la galería") }),
@@ -172,6 +172,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
       ...(a.version !== undefined && { version: Math.round(finite(a.version, 1, 1e6, "Versión")) }),
       ...(typeof a.operation === "string" && { operation: text(a.operation, 80) }),
       ...(a.sketch === true && { sketch: true }),
+      ...(typeof a.prompt === "string" && a.prompt && { prompt: text(a.prompt, 8000) }),
     }];
   });
   const imageIds = new Set(assets.filter((a) => !a.note).map((a) => a.id));

@@ -73,6 +73,7 @@ function placeAsset(
       sourceId: input.id,
       cleared,
       name,
+      ...(input.prompt?.trim() && { prompt: input.prompt.trim().slice(0, 8000) }),
       src: input.url,
       ...size,
       page: pageId,

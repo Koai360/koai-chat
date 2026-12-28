@@ -12,8 +12,9 @@ import { Button } from "@/components/ui/Button";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/cn";
 import { MAX_POINTS, type StudioAsset, type StudioNote, type StudioPoint } from "@/lib/noa44StudioTypes";
-import { CORNERS, boundsOf, boxOf, overlaps, pieceSrc, resizeBox, strokePath, versionOf, type Box, type Corner } from "./board";
+import { CORNERS, boundsOf, boxOf, overlaps, pieceSrc, resizeBox, versionOf, type Box, type Corner } from "./board";
 import { TapBar, ToolsBar, ZoomBar, type CanvasTool } from "./CanvasBars";
+import { penAlpha, penShape, type Pen } from "./pen";
 import { shortcutBlocked } from "./shortcuts";
 
 interface View {
@@ -43,8 +44,6 @@ const DOUBLE_TAP_MS = 320;
 const GRID = 21;
 /** Alto que ocupa la etiqueta de una pieza encima de la imagen, en px de pantalla. */
 const TAG = 49;
-/** Grosor del lápiz en px de pantalla. */
-const PENCIL = 3;
 const CHECKERS = "conic-gradient(#353539 25%, #26262c 0 50%, #353539 0 75%, #26262c 0)";
 const clampK = (k: number) => Math.min(MAX_K, Math.max(MIN_K, k));
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
@@ -69,7 +68,8 @@ export function StudioCanvas({
   selection,
   points,
   credits,
-  ink,
+  pen,
+  penBar,
   tool,
   multi,
   top,
@@ -101,8 +101,9 @@ export function StudioCanvas({
   points: StudioPoint[];
   /** Con qué se hizo cada pieza y a qué tamaño: segunda línea de su etiqueta. */
   credits: ReadonlyMap<string, { source: string; detail: string }>;
-  /** Color del lápiz. */
-  ink: string;
+  pen: Pen;
+  /** Barra del lápiz; recibe si no cabe en un renglón. */
+  penBar: (compact: boolean) => ReactNode;
   tool: CanvasTool;
   /** Cada toque suma o quita, en vez de reemplazar. */
   multi: boolean;
@@ -156,6 +157,8 @@ export function StudioCanvas({
   const space = useRef(false);
   /** Mientras el usuario no mueva la cámara, se reencuadra al cambiar el tamaño o las piezas. */
   const autoFit = useRef(true);
+  /** Se encuadraba solo antes de dibujar: en el teléfono vuelve a hacerlo al dejar el lápiz. */
+  const drawnFit = useRef(false);
   const coarse = useMediaQuery("(pointer: coarse)");
   const compact = size.w < 610;
   const touch = compact || coarse;
@@ -166,10 +169,13 @@ export function StudioCanvas({
 
   const assetsRef = useRef(assets);
   const touchRef = useRef(touch);
+  /** Alto extra del dock: la barra del lápiz en dos renglones. */
+  const dockRef = useRef(0);
   useEffect(() => {
     assetsRef.current = assets;
     touchRef.current = touch;
-  }, [assets, touch]);
+    dockRef.current = compact && tool === "draw" ? 104 : 0;
+  }, [assets, touch, compact, tool]);
 
   const fit = useCallback((only?: string) => {
     const el = viewport.current;
@@ -179,7 +185,7 @@ export function StudioCanvas({
     // Aire para las barras flotantes, sin comerse un lienzo bajo.
     const [w, h] = [el.clientWidth, el.clientHeight];
     const above = Math.min(touchRef.current ? 176 : 168, h * 0.33);
-    const below = Math.min(touchRef.current ? 128 : 137, h * 0.27);
+    const below = Math.min(touchRef.current ? 128 : 137, h * 0.27) + Math.min(dockRef.current, h * 0.15);
     const side = 28;
     const k = clampK(Math.min((w - side * 2) / bounds.w, (h - above - below) / bounds.h));
     setView({
@@ -202,6 +208,18 @@ export function StudioCanvas({
     const frame = requestAnimationFrame(() => fit());
     return () => cancelAnimationFrame(frame);
   }, [size, assets.length, fit]);
+
+  // En el teléfono, dibujar cambia el alto libre del lienzo (barra del lápiz, conversación apartada).
+  const drawing = tool === "draw";
+  useEffect(() => {
+    if (!drawing && drawnFit.current) {
+      drawnFit.current = false;
+      if (compact) autoFit.current = true;
+    }
+    if (!compact || !autoFit.current) return;
+    const frame = requestAnimationFrame(() => fit());
+    return () => cancelAnimationFrame(frame);
+  }, [drawing, compact, fit]);
 
   // La rueda necesita un listener no pasivo para frenar el scroll/zoom de la página.
   useEffect(() => {
@@ -357,8 +375,9 @@ export function StudioCanvas({
         // Escape a mitad del trazo lo cancela.
         if (tool !== "draw") return;
         // Quien dibuja sigue en el mismo encuadre.
+        drawnFit.current ||= autoFit.current;
         autoFit.current = false;
-        onDraw(end.path, PENCIL / view.k, view.k);
+        onDraw(end.path, pen.width / view.k, view.k);
       }
       else if (end) onPick(assets.filter((a) => overlaps(boxOf(a), end.box)).map((a) => a.id), g.additive);
       return;
@@ -467,7 +486,8 @@ export function StudioCanvas({
             const isPicked = picked.includes(a.id);
             const wide = w * view.k;
             const credit = credits.get(a.id);
-            const outline = isPicked ? "#819cff" : order >= 0 ? "var(--color-noa)" : "";
+            // Dibujando, el recuadro del último trazo taparía lo que se raya.
+            const outline = tool === "draw" && a.sketch ? "" : isPicked ? "#819cff" : order >= 0 ? "var(--color-noa)" : "";
             return (
               <div
                 key={a.id}
@@ -475,8 +495,8 @@ export function StudioCanvas({
                 className={cn("absolute", tool === "select" && "cursor-move")}
                 style={{ left: x, top: y, width: w, height: h }}
               >
-                {/* El título abre la ficha con el ratón; con teclado está en «Ficha y versiones». */}
-                {wide > 88 && !a.note && (
+                {/* Las de los trazos taparían la foto rayada: solo la del elegido. El título abre la ficha con el ratón; con teclado está en «Ficha y versiones». */}
+                {wide > 88 && !a.note && (!a.sketch || (isPicked && tool === "select")) && (
                   <span
                     aria-hidden
                     data-nocanvas
@@ -581,7 +601,7 @@ export function StudioCanvas({
           })}
           {drag?.kind === "draw" && tool === "draw" && (
             <svg aria-hidden data-stroke className="pointer-events-none absolute left-0 top-0 size-px overflow-visible">
-              <path d={strokePath(drag.path)} fill="none" stroke={ink} strokeWidth={PENCIL / view.k} strokeLinecap="round" strokeLinejoin="round" />
+              <StrokePreview pen={pen} path={drag.path} scale={view.k} />
             </svg>
           )}
           {drag?.kind === "marquee" && (
@@ -640,12 +660,14 @@ export function StudioCanvas({
           short && "bottom-2",
         )}
       >
-        {narrow && !short && <div className="self-end">{zoom}</div>}
-        {(tool === "mark" || tool === "draw") && (
+        {/* Con el lápiz su barra ocupa ese piso; el pellizco y la rueda siguen acercando. */}
+        {narrow && !short && tool !== "draw" && <div className="self-end">{zoom}</div>}
+        {tool === "mark" && (
           <p role="status" className="rounded-full bg-[var(--color-bg-elevated)]/95 px-3 py-1 text-[12px] text-white/90">
-            {tool === "mark" ? `Toca las zonas a cambiar · ${points.length}/${MAX_POINTS}` : "Dibuja un trazo: queda como una pieza transparente"}
+            {`Toca las zonas a cambiar · ${points.length}/${MAX_POINTS}`}
           </p>
         )}
+        {tool === "draw" && penBar(size.w < (coarse ? 900 : 780))}
         <TapBar tool={tool} multi={multi} onTool={onTool} onMulti={onMulti} onChat={onChat} />
         {!short && (
           <ToolsBar
@@ -660,6 +682,22 @@ export function StudioCanvas({
       </div>
       {!short && !narrow && <div className="pointer-events-none absolute bottom-[22px] right-4">{zoom}</div>}
     </div>
+  );
+}
+
+/** El trazo mientras se dibuja, igual a como va a quedar. */
+function StrokePreview({ pen, path, scale }: { pen: Pen; path: { x: number; y: number }[]; scale: number }) {
+  const { d, solid } = penShape(pen.mode, path, pen.width / scale);
+  return (
+    <path
+      d={d}
+      fill={solid ? pen.color : "none"}
+      stroke={pen.color}
+      strokeWidth={pen.width / scale}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      opacity={penAlpha(pen.mode)}
+    />
   );
 }
 

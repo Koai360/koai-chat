@@ -10,8 +10,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource/barlow-condensed": "^5.3.1",
     "@fontsource/dm-sans": "^5.2.8",
     "@fontsource/jetbrains-mono": "^5.2.8",
+    "@fontsource/playfair-display": "^5.3.1",
     "@fontsource/sora": "^5.2.8",
     "@tailwindcss/vite": "^4.2.1",
     "framer-motion": "^12.35.1",

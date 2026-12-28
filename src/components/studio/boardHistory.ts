@@ -18,6 +18,7 @@ import {
   pagesOf,
   type StudioPoint,
   type StudioProject,
+  type StudioThread,
 } from "../../lib/noa44StudioTypes.ts";
 
 interface Change<T> {
@@ -30,6 +31,8 @@ interface ThreadChange {
   selection?: Change<string[]>;
   /** Quitar una referencia renumera el borrador: vuelve solo si nadie lo tocó después. */
   draft?: Change<string>;
+  /** Enviar el boceto pasa al modo Agente: deshacerlo vuelve al de antes, si nadie lo cambió después. */
+  mode?: Change<StudioThread["mode"]>;
   points: Changes<StudioPoint>;
   roles: Changes<RefRole>;
   /** Quitar una pieza limpia los planes ya enviados: volver los repone. */
@@ -82,8 +85,9 @@ export function boardStep(before: StudioProject, after: StudioProject): BoardSte
       messages: changes(keyed(t.messages), keyed(next.messages)),
     };
     if (!sameList(t.selection, next.selection)) change.selection = { before: t.selection, after: next.selection };
-    if (change.selection && t.draft !== next.draft) change.draft = { before: t.draft, after: next.draft };
-    if (change.selection || change.points.size || change.roles.size || change.messages.size) threads.set(t.id, change);
+    if (t.draft !== next.draft) change.draft = { before: t.draft, after: next.draft };
+    if (t.mode !== next.mode) change.mode = { before: t.mode, after: next.mode };
+    if (change.selection || change.draft || change.mode || change.points.size || change.roles.size || change.messages.size) threads.set(t.id, change);
   }
   const [had, has] = [keyed(before.assets), keyed(after.assets)];
   const step: BoardStep = { assets: changes(had, has), threads, pieces: new Map([...had, ...has]) };
@@ -184,7 +188,8 @@ export function applyStep(p: StudioProject, step: BoardStep, side: "before" | "a
         direction: { ...t.direction, roles: Object.fromEntries([...roles].filter(([id]) => known.has(id))) },
         messages: [...messages.values()],
       };
-      const text = renumberMentions(next, was.selection, selection);
+      const renumbered = renumberMentions(next, was.selection, selection);
+      const text = change.mode && was.mode === change.mode[other] ? { ...renumbered, mode: change.mode[side] } : renumbered;
       return change.draft && was.draft === change.draft[other] ? { ...text, draft: change.draft[side] ?? "" } : text;
     }),
   };

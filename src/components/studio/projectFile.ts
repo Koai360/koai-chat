@@ -17,6 +17,7 @@ import {
   type RefRole,
   type StudioAsset,
   type StudioMessage,
+  type StudioNote,
   type StudioPage,
   type StudioPlan,
   type StudioPoint,
@@ -26,7 +27,7 @@ import {
   type StudioThread,
   type TaggedRef,
 } from "../../lib/noa44StudioTypes.ts";
-import { NOTE_MAX, plainText } from "./board.ts";
+import { NOTE_MAX, drawNote, noteLook, plainText } from "./noteArt.ts";
 
 export const MAX_PROJECT_BYTES = 250 * 1024 * 1024;
 const MAX_PAGES = 1000;
@@ -151,20 +152,28 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
     known.add(old);
     // Su imagen ya faltaba en el navegador del que salió la copia: se importa lo demás.
     if (a.note === undefined && a.src === "") return [];
-    const note = a.note === undefined ? undefined : object(a.note, "Una nota");
+    const rawNote = a.note === undefined ? undefined : object(a.note, "Una nota");
+    const note: StudioNote | undefined = rawNote && {
+      kind: oneOf(rawNote.kind, ["note", "text"], "note"),
+      text: text(rawNote.text, NOTE_MAX),
+      color: color(rawNote.color, "#effab5"),
+      ...noteLook(rawNote),
+    };
+    // Las medidas de un texto salen de su dibujo: uno muy largo no invalida la copia.
+    const drawn = note && drawNote(note);
     const sized = a.w !== undefined || a.h !== undefined;
     return [{
       id: assetId(old),
       name: text(a.name, 160) || "Imagen",
       src: note ? "" : imageSrc(a.src),
-      width: finite(a.width, 1, 60_000, "Ancho de una pieza"),
-      height: finite(a.height, 1, 60_000, "Alto de una pieza"),
+      width: drawn?.width ?? finite(a.width, 1, 60_000, "Ancho de una pieza"),
+      height: drawn?.height ?? finite(a.height, 1, 60_000, "Alto de una pieza"),
       x: finite(a.x, -1e7, 1e7, "Posición"),
       y: finite(a.y, -1e7, 1e7, "Posición"),
       ...(sized && { w: side(a.w), h: side(a.h) }),
       ...(typeof a.page === "string" && { page: pageId(a.page) }),
       ...(a.hidden === true && { hidden: true }),
-      ...(note && { note: { kind: oneOf(note.kind, ["note", "text"], "note"), text: text(note.text, NOTE_MAX), color: color(note.color, "#effab5") } }),
+      ...(note && { note }),
       // Con ellos la copia obedece las retiradas de la Galería. Las marcas conocidas las pone quien importa.
       ...(a.sourceId !== undefined && { sourceId: id(a.sourceId, "Una pieza de la galería") }),
       ...(a.derivedFrom !== undefined && { derivedFrom: id(a.derivedFrom, "Una pieza de la galería") }),
@@ -172,6 +181,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
       ...(a.version !== undefined && { version: Math.round(finite(a.version, 1, 1e6, "Versión")) }),
       ...(typeof a.operation === "string" && { operation: text(a.operation, 80) }),
       ...(a.sketch === true && { sketch: true }),
+      ...(typeof a.prompt === "string" && a.prompt && { prompt: text(a.prompt, 8000) }),
     }];
   });
   const imageIds = new Set(assets.filter((a) => !a.note).map((a) => a.id));
@@ -277,16 +287,24 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
       }];
     });
     const selection = list(t.selection, MAX_REFS, "Referencias").map(image).filter((x) => x !== null);
+    const talk = list(t.messages, MAX_MESSAGES, "Mensajes").map((r) => ({ m: object(r, "Un mensaje"), id: newId("msg") }));
+    /** El mensaje que pidió cada cosa, por su llave o por su id: las llaves no se copian y la relación se conserva. */
+    const askers = new Map(
+      talk.flatMap(({ m, id }) => {
+        const key = m.plan && typeof m.plan === "object" ? (m.plan as Raw).requestId : undefined;
+        return [m.id, key].flatMap((k) => (typeof k === "string" && k && m.plan ? [[k, id] as const] : []));
+      }),
+    );
     return {
       id: thread,
       name: text(t.name, 80) || "Hilo",
       // Ni `pending` ni la orden se copian: esa solicitud es del original.
-      messages: list(t.messages, MAX_MESSAGES, "Mensajes").map((r): StudioMessage => {
-        const m = object(r, "Un mensaje");
+      messages: talk.map(({ m, id }): StudioMessage => {
+        const asker = [m.replyTo, m.askedIn].flatMap((k) => (typeof k === "string" && askers.get(k)) || [])[0];
         const result = m.result === undefined ? undefined : object(m.result, "Un resultado");
         const shown = result && image(result.assetId);
         return {
-          id: newId("msg"),
+          id,
           from: m.from === "user" ? "user" : "noa",
           text: text(m.text, 40_000),
           at: finite(m.at, 0, 8.64e15, "Fecha"),
@@ -298,6 +316,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
           ...(m.proposal !== undefined && { proposal: parseProposal(m.proposal) }),
           ...(typeof m.note === "string" && { note: text(m.note, 400) }),
           ...(result && shown && { result: { assetId: shown, detail: text(result.detail, 200) } }),
+          ...(asker && { askedIn: asker }),
         };
       }),
       draft: text(t.draft, 4000),

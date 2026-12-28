@@ -47,6 +47,7 @@ function png(name, w = 400, h = 300) {
     Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", head), chunk("IDAT", deflateSync(Buffer.concat(rows))), chunk("IEND", Buffer.alloc(0)),
   ]);
 }
+const SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#000c2d"/><circle cx="200" cy="150" r="90" fill="#d1ff03"/></svg>`;
 const file = (name) => ({ name: `${name}.png`, mimeType: "image/png", buffer: png(name) });
 
 before(async () => {
@@ -80,7 +81,7 @@ async function start(names, device = { viewport: { width: 1280, height: 800 } })
     /** Pedidos que no son de lectura: el lienzo no genera ni cobra nada. */
     writes: [],
     images: names.map((name, i) => ({
-      id: `g-${name}`, url: `https://cdn.koai360.com/${name}.png`, prompt: name, width: 400, height: 300,
+      id: `g-${name}`, url: `https://cdn.koai360.com/${name}${name.endsWith(".svg") ? "" : ".png"}`, prompt: name, width: 400, height: 300,
       created_at: new Date(1.76e12 - i * 1000).toISOString(), hidden: false,
     })),
   };
@@ -88,7 +89,7 @@ async function start(names, device = { viewport: { width: 1280, height: 800 } })
     const req = route.request();
     const url = new URL(req.url());
     const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
-    const image = (src) => route.fulfill({ contentType: "image/png", headers: cors, body: png(/([^/]+)\.png/.exec(src)?.[1] ?? "x") });
+    const image = (src) => /\.svg$/.test(src) ? route.fulfill({ contentType: "image/svg+xml", headers: cors, body: SVG }) : route.fulfill({ contentType: "image/png", headers: cors, body: png(/([^/]+)\.png/.exec(src)?.[1] ?? "x") });
     if (url.hostname === "cdn.koai360.com" || url.pathname.startsWith("/cdn-cgi/")) return image(url.pathname);
     if (url.hostname === "accounts.google.com") return route.fulfill({ contentType: "text/javascript", body: "" });
     if (url.pathname === "/api/chat/images/download") return image(url.searchParams.get("url"));
@@ -473,12 +474,11 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     assert.match(before, /@Imagen 1/);
     assert.equal(await made.locator("img").evaluate((e) => getComputedStyle(e).backgroundImage), "none");
     assert.match(await piece(work, "uno").locator("img").evaluate((e) => getComputedStyle(e).backgroundImage), /conic/);
-    // Tras el trazo vuelve a Seleccionar.
-    assert.equal(await tools.getByRole("button", { name: /^Seleccionar/ }).getAttribute("aria-pressed"), "true");
+    // El lápiz sigue en la mano para el trazo siguiente.
+    assert.equal(await tools.getByRole("button", { name: /^Lápiz/ }).getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Control+z");
     await made.waitFor({ state: "detached" });
     // Escape a mitad del trazo lo cancela.
-    await page.keyboard.press("b");
     await page.mouse.move(one.x, one.y);
     await page.mouse.down();
     await page.mouse.move(one.x + 60, one.y + 40, { steps: 4 });
@@ -487,8 +487,8 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     await page.mouse.up();
     assert.equal(await work.locator("[data-asset]").count(), 1);
     // Un clic sin arrastrar no deja nada; Escape sale del lápiz.
-    await page.mouse.click(one.x, one.y);
     await page.keyboard.press("b");
+    await page.mouse.click(one.x, one.y);
     await page.keyboard.press("Escape");
     assert.equal(await tools.getByRole("button", { name: /^Lápiz/ }).getAttribute("aria-pressed"), "false");
     assert.equal(await work.locator("[data-asset]").count(), 1);
@@ -513,16 +513,326 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
       const work = await project(page, "Barras", ["uno"]);
       for (const mode of ["Lápiz", "Marcar"]) {
         await work.getByRole("button", { name: new RegExp(`^${mode}`) }).first().click();
-        await work.getByRole("status").filter({ hasText: /trazo|zonas/ }).waitFor();
-        const boxes = [["aviso", await work.getByRole("status").filter({ hasText: /trazo|zonas/ }).boundingBox()]];
+        const notice = mode === "Lápiz" ? work.getByRole("toolbar", { name: "Lápiz", exact: true }) : work.getByRole("status").filter({ hasText: /zonas/ });
+        await notice.waitFor();
+        const boxes = mode === "Lápiz" ? [] : [["aviso", await notice.boundingBox()]];
         for (const el of await work.getByRole("toolbar").all()) boxes.push([await el.getAttribute("aria-label"), await el.boundingBox()]);
         for (const [i, [n1, a]] of boxes.entries())
           for (const [n2, b] of boxes.slice(i + 1))
             assert.ok(a.x + a.width <= b.x + 1 || b.x + b.width <= a.x + 1 || a.y + a.height <= b.y + 1 || b.y + b.height <= a.y + 1, `${mode}: ${n1} tapa ${n2}`);
+        for (const [n, b] of boxes) assert.ok(b.x >= 0 && b.x + b.width <= width + 0.5, `${mode}: ${n} se sale`);
         await work.getByRole("button", { name: mode === "Lápiz" ? /^Lápiz/ : /^(Listo|Marcar)$/ }).first().click();
       }
       await ctx.close();
     });
+
+  /** Color real de lo que se ve en un punto de la pantalla. */
+  const colorAt = async (page, x, y) => {
+    const shot = (await page.screenshot({ clip: { x: Math.round(x), y: Math.round(y), width: 1, height: 1 } })).toString("base64");
+    return page.evaluate(async (data) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${data}`;
+      await img.decode();
+      const g = document.createElement("canvas").getContext("2d");
+      g.drawImage(img, 0, 0);
+      return [...g.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    }, shot);
+  };
+  const close = (a, b, slack = 6) => assert.ok(a.every((v, i) => Math.abs(v - b[i]) <= slack), `${a} ≉ ${b}`);
+  /** Un proyecto con marca, una imagen creada con NOA y el pedido con que se hizo. */
+  const withHistory = () => {
+    const src = (name) => `data:image/png;base64,${png(name, 1080, 1350).toString("base64")}`;
+    const at = Date.parse("2026-12-20T20:30:00Z");
+    const plan = {
+      task: "combinar", engine: "gemini-nano-banana-3", model: "gemini-nano-banana-3", selection: "auto", client: "Café Prueba",
+      source: "Pon la taza sobre una mesa de madera clara, luz de mañana desde la izquierda y espacio libre arriba para el titular.",
+      refs: [{ id: "a1", tag: "@Imagen 1", name: "Taza original", role: "Base" }, { id: "a3", tag: "@Imagen 2", name: "Mesa de madera", role: "Fondo" }],
+      points: [], brand: {}, keep: "", copy: "", output: { format: "png", width: 1080, height: 1350, count: 1 }, qa: [], errors: [], warnings: [], instructions: "",
+    };
+    const thread = {
+      id: "h1", name: "Taza", draft: "", selection: [], points: [], engine: "auto", mode: "image",
+      direction: { roles: {}, keep: "", copy: "", output: plan.output },
+      messages: [
+        { id: "m1", from: "user", text: plan.source, at: at - 60000, plan },
+        { id: "m2", from: "noa", text: "Imagen creada.", at, result: { assetId: "a2", detail: "gemini-nano-banana-3 · 1080 × 1350" } },
+      ],
+    };
+    const project = {
+      name: "Café Prueba", client: "Café Prueba", zone: "general", brand: { name: "Café", ink: "#3b1f14", accent: "#e8a33d", paper: "#fbf3e4" },
+      pages: [{ id: "p1", name: "Página 1" }], activePageId: "p1", activeThreadId: "h1", threads: [thread],
+      assets: [
+        { id: "a1", name: "Taza original", src: src("taza"), width: 1080, height: 1350, x: 0, y: 0 },
+        { id: "a3", name: "Mesa de madera", src: src("mesa"), width: 1080, height: 1350, x: 330, y: 0 },
+        { id: "a2", name: "Taza en la mesa", src: src("vela"), width: 1080, height: 1350, x: 660, y: 0, operation: "Generada" },
+        { id: "a4", name: "Nota vieja", src: "", width: 800, height: 420, w: 264, h: 138.6, x: 0, y: 460, note: { kind: "note", text: "Idea para la portada", color: "#effab5" } },
+      ],
+    };
+    return { name: "copia.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ format: "noa-studio-project", version: 1, project })) };
+  };
+  const openCopy = async (page) => {
+    await page.locator("input[type=file]").setInputFiles(withHistory());
+    const work = canvas(page, "Café Prueba (copia)");
+    await piece(work, "Taza en la mesa").waitFor();
+    await page.waitForTimeout(300);
+    return work;
+  };
+
+  test("texto profesional: estilos, marca, vista previa, doble clic y se reabre igual", async () => {
+    const { ctx, page, api } = await start([], { viewport: { width: 1440, height: 900 } });
+    const work = await openCopy(page);
+    // La nota de antes sigue con sus medidas.
+    const old = await saved(page, "Café Prueba (copia)", (p) => p.assets.length === 4);
+    assert.deepEqual(old.assets[3].note, { kind: "note", text: "Idea para la portada", color: "#effab5" });
+
+    await page.keyboard.press("t");
+    const editor = page.getByRole("dialog", { name: "Texto del lienzo" });
+    await editor.getByLabel("Contenido").fill("Café de la mañana");
+    await editor.getByRole("button", { name: "Titular", exact: true }).click();
+    assert.equal(await editor.getByLabel("Tipografía").inputValue(), "display");
+    assert.equal(await editor.getByRole("button", { name: "Black" }).getAttribute("aria-pressed"), "true");
+    await editor.getByLabel("Tipografía").selectOption({ label: "Editorial Serif" });
+    await editor.getByRole("slider", { name: "Tamaño" }).fill("64");
+    await editor.getByRole("button", { name: "Bold" }).click();
+    await editor.getByRole("button", { name: "Centro" }).click();
+    await editor.getByRole("switch", { name: "Sombra en la letra" }).click();
+    // Los tres de la marca van primero.
+    const colors = editor.getByRole("group", { name: "Color del texto" }).getByRole("button");
+    assert.deepEqual((await colors.evaluateAll((all) => all.slice(0, 3).map((b) => b.ariaLabel))), ["Marca · Tinta #3b1f14", "Marca · Acento #e8a33d", "Marca · Papel #fbf3e4"]);
+    await colors.nth(1).click();
+    await editor.getByRole("switch", { name: "Fondo o tarjeta" }).click();
+    await editor.getByLabel("Código de color: Color del fondo").fill("3B1F14");
+    await editor.getByRole("slider", { name: "Opacidad del fondo" }).fill("90");
+    await editor.getByRole("slider", { name: "Esquinas" }).fill("20");
+    const preview = editor.getByRole("img", { name: "Vista previa" }).locator("img");
+    await page.waitForFunction(() => decodeURIComponent(document.querySelector("[data-note-preview] img").src).includes("@font-face"));
+    const shown = await preview.getAttribute("src");
+    await editor.getByRole("button", { name: "Añadir al lienzo" }).click();
+    const text = piece(work, "Café de la mañana");
+    await text.waitFor();
+    // Lo que se veía es lo que queda.
+    assert.equal(await text.locator("img").getAttribute("src"), shown);
+    const note = { font: "serif", size: 64, weight: 700, align: "center", lineHeight: 1.05, bg: "#3b1f14", bgOpacity: 90, radius: 20, shadow: true, color: "#e8a33d", kind: "text", text: "Café de la mañana" };
+    const kept = await saved(page, "Café Prueba (copia)", (p) => p.assets.length === 5);
+    assert.deepEqual(kept.assets[4].note, note);
+
+    // Se recarga y el doble clic abre el editor con todo como estaba.
+    await page.reload();
+    await list(page);
+    await page.getByTitle("Café Prueba (copia)").first().click();
+    await text.waitFor();
+    await page.waitForTimeout(300);
+    await shot(page, "desk-texto-lienzo");
+    const spot = await middle(text);
+    await page.mouse.dblclick(spot.x, spot.y);
+    await editor.waitFor();
+    assert.equal(await editor.getByLabel("Tipografía").inputValue(), "serif");
+    assert.equal(await editor.getByRole("slider", { name: "Tamaño" }).inputValue(), "64");
+    assert.equal(await editor.getByLabel("Código de color: Color del texto").inputValue(), "#E8A33D");
+    await page.waitForTimeout(300);
+    await shot(page, "desk-texto-pro");
+    await editor.getByRole("button", { name: "Etiqueta / Badge" }).click();
+    await editor.getByRole("button", { name: "Guardar" }).click();
+    const badge = await saved(page, "Café Prueba (copia)", (p) => p.assets[4].note.radius === 32);
+    assert.equal(badge.assets[4].note.bg, "#e8a33d");
+    await page.keyboard.press("Control+z");
+    await saved(page, "Café Prueba (copia)", (p) => p.assets[4].note.radius === 20);
+
+    // La nota vieja también se abre con doble clic, y se descarga en PNG.
+    const idea = await middle(piece(work, "Nota vieja"));
+    await page.mouse.dblclick(idea.x, idea.y);
+    await page.getByRole("dialog", { name: "Nota rápida" }).getByLabel("Contenido").fill("Idea nueva");
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await piece(work, "Idea nueva").click();
+    const [file] = await Promise.all([page.waitForEvent("download"), bar(work, "Acciones").getByRole("button", { name: "Descargar PNG" }).click()]);
+    assert.match(file.suggestedFilename(), /\.png$/);
+    assert.equal((await readFile(await file.path())).subarray(1, 4).toString(), "PNG");
+    assert.deepEqual(api.writes, []);
+    await ctx.close();
+  });
+
+  test("lápiz profesional: modos, color, grosor, deshacer y boceto para el Agente sin enviar", async () => {
+    const { ctx, page, api } = await start([], { viewport: { width: 1440, height: 900 } });
+    const work = await openCopy(page);
+    await page.keyboard.press("b");
+    const pen = work.getByRole("toolbar", { name: "Lápiz", exact: true });
+    await pen.waitFor();
+    const send = pen.getByRole("button", { name: "Enviar boceto al Agente" });
+    assert.ok(await send.isDisabled());
+    assert.ok(await pen.getByRole("button", { name: "Deshacer trazo" }).isDisabled());
+    const target = await middle(piece(work, "Taza en la mesa"));
+    const count = () => work.getByRole("button", { name: /^Boceto/ }).count();
+
+    await pen.getByRole("button", { name: "Rectángulo" }).click();
+    await pen.getByRole("button", { name: "Rojo corrección" }).click();
+    await drag(page, { x: target.x - 60, y: target.y - 70 }, 120, 90);
+    await page.waitForTimeout(150);
+    // El borde es del color elegido y por dentro se ve la foto.
+    close(await colorAt(page, target.x, target.y - 70), [255, 77, 90]);
+
+    await pen.getByRole("button", { name: "Flecha" }).click();
+    await pen.getByRole("button", { name: "Marca · Acento" }).click();
+    await pen.getByRole("button", { name: "Grueso" }).click();
+    await drag(page, { x: target.x + 30, y: target.y + 130 }, -30, -90);
+    await page.waitForTimeout(150);
+    close(await colorAt(page, target.x + 22, target.y + 106), [232, 163, 61]);
+
+    await pen.getByRole("button", { name: "Resaltador" }).click();
+    await pen.getByRole("button", { name: "Marcador" }).click();
+    await pen.getByRole("button", { name: "Lima" }).click();
+    const spot = [target.x - 20, target.y - 110];
+    const under = await colorAt(page, ...spot);
+    // Mientras se dibuja ya se ve translúcido.
+    await page.mouse.move(target.x - 70, spot[1]);
+    await page.mouse.down();
+    await page.mouse.move(target.x + 60, spot[1], { steps: 6 });
+    assert.equal(await work.locator("[data-stroke] path").getAttribute("opacity"), "0.38");
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+    const mix = under.map((v, i) => v * 0.62 + [209, 255, 3][i] * 0.38);
+    close(await colorAt(page, ...spot), mix, 10);
+    assert.equal(await count(), 3);
+
+    await pen.getByRole("button", { name: "Mano alzada" }).click();
+    await drag(page, { x: target.x - 60, y: target.y + 100 }, 40, 30);
+    assert.equal(await count(), 4);
+    await shot(page, "desk-lapiz-pro");
+    await pen.getByRole("button", { name: "Deshacer trazo" }).click();
+    await page.waitForFunction(() => document.querySelectorAll('[aria-label^="Boceto"]').length === 3);
+
+    await send.click();
+    await page.waitForFunction(() => /es mi boceto/.test(document.activeElement?.value ?? ""));
+    const draft = await page.evaluate(() => document.activeElement.value);
+    assert.match(draft, /^@Imagen 2 es mi boceto sobre @Imagen 1:/);
+    const p = await saved(page, "Café Prueba (copia)", (x) => x.assets.some((a) => a.operation === "Boceto anotado"));
+    const sheet = p.assets.find((a) => a.operation === "Boceto anotado");
+    const [thread] = p.threads;
+    assert.equal(thread.mode, "agent");
+    assert.deepEqual(thread.selection, [at(p, "Taza en la mesa").id, sheet.id]);
+    assert.equal(thread.direction.roles[sheet.id], "Boceto / anotación");
+    // En el disco la imagen va aparte: se mira la que muestra el lienzo.
+    const src = await piece(work, "Boceto anotado").locator("img").getAttribute("src");
+    assert.ok(src.startsWith("data:image/png") && Math.max(sheet.width, sheet.height) <= 1536 && !sheet.sketch);
+    // El rectángulo rojo está en el PNG que verá NOA.
+    const red = await page.evaluate(async (src) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const c = document.createElement("canvas");
+      [c.width, c.height] = [img.width, img.height];
+      const g = c.getContext("2d");
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 255) + Math.abs(d[i + 1] - 77) + Math.abs(d[i + 2] - 90) < 12) n++;
+      return n;
+    }, src);
+    assert.ok(red > 500, `rojos: ${red}`);
+
+    // Enviarlo otra vez sin cambios no repite la pieza ni el texto.
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("b");
+    await send.click();
+    await page.waitForFunction(() => /es mi boceto/.test(document.activeElement?.value ?? ""));
+    assert.equal(await page.evaluate(() => document.activeElement.value), draft);
+    assert.equal(await work.getByRole("button", { name: /^Boceto anotado/ }).count(), 1);
+    // Preparar el boceto no manda ni cobra nada.
+    assert.deepEqual(api.writes, []);
+    await ctx.close();
+  });
+
+  test("ficha profesional: pedido, paleta, imprenta y copiar", async () => {
+    const { ctx, page, api } = await start([], { viewport: { width: 1440, height: 900 } });
+    await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const work = await openCopy(page);
+    await piece(work, "Taza en la mesa").click();
+    await bar(work, "Acciones").getByRole("button", { name: "Ficha y versiones" }).click();
+    const sheet = page.getByRole("dialog", { name: "Ficha · Taza en la mesa" });
+    const clip = () => page.evaluate(() => navigator.clipboard.readText());
+    await sheet.getByRole("button", { name: "Copiar prompt" }).click();
+    await sheet.getByRole("button", { name: "Copiado" }).waitFor();
+    assert.match(await clip(), /^Pon la taza sobre una mesa de madera clara, .* titular\.$/);
+    const swatches = sheet.getByRole("region", { name: "Paleta dominante" }).getByRole("button");
+    await swatches.first().waitFor();
+    const colors = await swatches.allInnerTexts();
+    assert.ok(colors.length >= 4 && colors.length <= 6 && colors.every((c) => /^#[0-9A-F]{6}$/.test(c)), colors.join());
+    await swatches.nth(1).click();
+    assert.equal(await clip(), colors[1]);
+    const facts = await sheet.innerText();
+    for (const part of ["Nano Banana 3", "20 dic 2026", "1080 × 1350 px", "3.6 × 4.5 in · 9.1 × 11.4 cm @ 300 DPI", "PNG", "@Imagen 1 · Taza original", "@Imagen 2 · Mesa de madera", "Sin cargos registrados"])
+      assert.ok(facts.includes(part), `falta «${part}» en:\n${facts}`);
+    await page.locator("[data-sonner-toast]").last().waitFor({ state: "detached", timeout: 12000 });
+    await shot(page, "desk-ficha-pro");
+    const [file] = await Promise.all([page.waitForEvent("download"), sheet.getByRole("button", { name: "Descargar" }).click()]);
+    assert.equal(file.suggestedFilename(), "taza-en-la-mesa.png");
+    assert.deepEqual(api.writes, []);
+    await ctx.close();
+  });
+
+  test("un SVG se descarga como SVG, desde la barra y desde la ficha", async () => {
+    const { ctx, page, api } = await start(["logo.svg"]);
+    await page.evaluate(() => (location.hash = "#/galeria"));
+    await page.getByRole("button", { name: "logo.svg", exact: true }).click();
+    await page.getByRole("button", { name: "Abrir en lienzo" }).click();
+    const work = canvas(page, "logo.svg");
+    await piece(work, "logo.svg").waitFor();
+    // Al abrirla desde la galería queda elegida: un clic de más la soltaría.
+    await bar(work, "Acciones").waitFor();
+    const get = async (button) => {
+      const [file] = await Promise.all([page.waitForEvent("download"), button.click()]);
+      assert.match(file.suggestedFilename(), /\.svg$/);
+      assert.equal(await readFile(await file.path(), "utf8"), SVG);
+    };
+    await get(bar(work, "Acciones").getByRole("button", { name: "Descargar SVG" }));
+    await bar(work, "Acciones").getByRole("button", { name: "Ficha y versiones" }).click();
+    const sheet = page.getByRole("dialog", { name: /^Ficha/ });
+    await sheet.getByText("Vector escalable (infinito)").waitFor();
+    // Colores exactos del archivo, y el pedido con que se hizo.
+    await sheet.getByRole("button", { name: "Copiar #000C2D" }).waitFor();
+    await sheet.getByRole("button", { name: "Copiar #D1FF03" }).waitFor();
+    assert.match(await sheet.getByRole("region", { name: "Prompt" }).innerText(), /logo\.svg/);
+    await get(sheet.getByRole("button", { name: "Descargar" }));
+    assert.deepEqual(api.writes, []);
+    await ctx.close();
+  });
+
+  test("móvil: lápiz, texto y ficha entran en 390 px", async () => {
+    const { ctx, page } = await start([], { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    const work = await openCopy(page);
+    await bar(work, "Herramientas").getByRole("button", { name: /^Lápiz/ }).tap();
+    const pen = work.getByRole("toolbar", { name: "Lápiz", exact: true });
+    await pen.getByRole("button", { name: "Flecha" }).tap();
+    const send = await pen.getByRole("button", { name: "Enviar boceto al Agente" }).boundingBox();
+    assert.ok(send.x + send.width <= 390 && send.height >= 40);
+    const target = await middle(piece(work, "Mesa de madera"));
+    await drag(page, { x: target.x - 40, y: target.y + 30 }, 60, -40);
+    await page.waitForTimeout(250);
+    await shot(page, "mob-canvas-pro");
+    // En el teléfono más angosto se alcanzan todos los botones.
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.waitForTimeout(250);
+    for (const b of await pen.getByRole("button", { name: /px$|Mano alzada|Flecha|Rectángulo|Resaltador|Deshacer|Agente/ }).all()) {
+      const box = await b.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 320, `fuera: ${await b.getAttribute("aria-label")} ${JSON.stringify(box)}`);
+    }
+    await shot(page, "mob-320-lapiz");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await bar(work, "Herramientas").getByRole("button", { name: "Texto (T)" }).tap();
+    const editor = page.getByRole("dialog", { name: "Texto del lienzo" });
+    await editor.getByLabel("Contenido").fill("Hola");
+    assert.equal(await editor.evaluate((e) => e.scrollWidth <= e.clientWidth), true);
+    await page.waitForTimeout(250);
+    await shot(page, "mob-texto-pro");
+    await editor.getByRole("button", { name: "Añadir al lienzo" }).tap();
+    await page.keyboard.press("Escape");
+    await piece(work, "Taza en la mesa").tap();
+    await bar(work, "Acciones").getByRole("button", { name: "Ficha y versiones" }).tap();
+    const sheet = page.getByRole("dialog", { name: /^Ficha/ });
+    await sheet.getByRole("button", { name: /^Copiar #/ }).first().waitFor();
+    assert.equal(await sheet.evaluate((e) => e.scrollWidth <= e.clientWidth), true);
+    await shot(page, "mob-ficha-pro");
+    await ctx.close();
+  });
 
   test("galería: filtros, orden, columnas e importar a un lienzo nuevo", async () => {
     const { ctx, page, api } = await start(["vela", "bolso", "taza"], { viewport: { width: 1440, height: 900 } });

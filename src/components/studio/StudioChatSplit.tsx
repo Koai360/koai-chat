@@ -14,20 +14,21 @@ const clampWide = (px: number, total: number) =>
 /**
  * Conversación y lienzo con tirador. Escritorio: lado a lado (ancho en px, mínimo 308 px
  * hasta 75 % sin saltos en pantallas ultrawide). Móvil: lienzo arriba, conversación abajo;
- * se puede dejar solo el lienzo (`collapsed`). El modo Marcar en móvil aparta la conversación
+ * se puede dejar solo el lienzo (`collapsed`). Marcar y dibujar en móvil apartan la conversación
  * sin perder el tamaño elegido.
  */
 export function StudioChatSplit({
   chat,
   canvas,
-  markMode,
+  focused,
   collapsed,
   roomy,
   onCollapsed,
 }: {
   chat: ReactNode;
   canvas: ReactNode;
-  markMode: boolean;
+  /** Se está marcando o dibujando. */
+  focused: boolean;
   collapsed: boolean;
   /** Lienzo vacío: en el teléfono la conversación ocupa todo, como en el prototipo. */
   roomy: boolean;
@@ -42,7 +43,7 @@ export function StudioChatSplit({
   const widePx = chosen.wide ?? defaultWidePx;
   const narrowRatio = chosen.narrow ?? (roomy ? 1 : 0.45);
   const key = wide ? "wide" : "narrow";
-  const hidden = collapsed || (markMode && !wide);
+  const hidden = collapsed || (focused && !wide);
 
   const resizeWide = (px: number, total: number) => {
     onCollapsed(false);

@@ -4,6 +4,7 @@
  */
 import {
   MAX_REFS,
+  SKETCH_SHEET,
   activePage,
   boardSize,
   engineLabel,
@@ -22,6 +23,9 @@ import {
   type StudioProject,
   type StudioThread,
 } from "../../lib/noa44StudioTypes.ts";
+import { UNIT, drawNote } from "./noteArt.ts";
+
+export { NOTE_MAX, drawNote, plainText } from "./noteArt.ts";
 
 export interface Box {
   x: number;
@@ -159,7 +163,7 @@ export function removePieces(p: StudioProject, ids: readonly string[]): StudioPr
 }
 
 /** Hueco libre junto a una pieza: a la derecha, a la izquierda, debajo; si no, al final de la página. */
-function besides(from: Box, size: { w: number; h: number }, taken: readonly Box[]): { x: number; y: number } {
+export function besides(from: Box, size: { w: number; h: number }, taken: readonly Box[]): { x: number; y: number } {
   const gapX = 38;
   const gapY = 64;
   const right = from.x + from.w + gapX;
@@ -178,7 +182,7 @@ function besides(from: Box, size: { w: number; h: number }, taken: readonly Box[
 
 /* --------------------------------------------------------------- versiones */
 
-const rootOf = (a: StudioAsset) => a.root ?? a.id;
+export const rootOf = (a: StudioAsset) => a.root ?? a.id;
 export const versionOf = (a: StudioAsset): number => a.version ?? 1;
 
 const sizeName = (width: number, height: number) => {
@@ -208,7 +212,7 @@ export function creditsOf(p: StudioProject, assets: readonly StudioAsset[]): Map
       const source =
         engines.get(a.id) ??
         engines.get(rootOf(a)) ??
-        (a.sketch ? "Dibujo a mano" : first.operation === "Generada" ? "Imagen generada" : galleryOrigin(a) ? "Imagen de galería" : "Archivo");
+        (a.operation === SKETCH_SHEET ? "Boceto para NOA" : a.sketch ? "Dibujo a mano" : first.operation === "Generada" ? "Imagen generada" : galleryOrigin(a) ? "Imagen de galería" : "Archivo");
       const made = versionOf(a) > 1 && a.operation ? `${a.operation} · ` : "";
       return [a.id, { source, detail: made + sizeName(a.width, a.height) }];
     }),
@@ -302,74 +306,6 @@ export function removePage(p: StudioProject, id: string): StudioProject {
 
 /* ------------------------------------------------------------ texto y notas */
 
-export const NOTE_MAX = 190;
-const NOTE_WIDTH = 800;
-
-/** Contraste del texto de una nota sobre su papel. */
-const inkOn = (hex: string) => {
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  return r * 0.299 + g * 0.587 + b * 0.114 > 146 ? "#121016" : "#ffffff";
-};
-
-/** Ancho aproximado de un carácter en negrita, en proporción al tamaño de letra. Tira a ancho: no recorta. */
-const charWidth = (c: string): number => {
-  if (/[\p{Extended_Pictographic}\u2e80-\uffdc]/u.test(c)) return 1.25;
-  if (/[MWmw@%]/.test(c)) return 0.98;
-  if (/\p{Lu}/u.test(c)) return 0.76;
-  return /[ijltfrI.,:;'!|()[\]{} -]/.test(c) ? 0.42 : 0.63;
-};
-const textWidth = (text: string) => [...text].reduce((n, c) => n + charWidth(c), 0);
-
-/** Parte en líneas de `max` (en tamaños de letra); una palabra más larga se corta. */
-function noteLines(text: string, max: number): string[] {
-  const lines: string[] = [];
-  for (const paragraph of text.split("\n")) {
-    let line = "";
-    for (const word of paragraph.split(/\s+/)) {
-      if (line && textWidth(`${line} ${word}`) > max) {
-        lines.push(line);
-        line = "";
-      } else if (line) line += " ";
-      for (const c of word) {
-        if (line && textWidth(line + c) > max) {
-          lines.push(line);
-          line = "";
-        }
-        line += c;
-      }
-    }
-    lines.push(line);
-  }
-  return lines;
-}
-
-/** Sin medio emoji ni caracteres de control: con ellos el dibujo falla entero. */
-export const plainText = (s: string): string => s.replace(/\p{Cs}|[^\n\t\P{Cc}]|[\ufffe\uffff]/gu, "");
-
-const xml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-/** Medidas y dibujo de una nota. La imagen se deriva del texto: nunca se guarda. */
-export function drawNote(note: StudioNote): { width: number; height: number; src: string } {
-  const isNote = note.kind === "note";
-  const size = 58;
-  const pad = isNote ? 48 : 8;
-  const lines = noteLines(plainText(note.text), (NOTE_WIDTH - pad * 2) / size);
-  const top = isNote ? 104 : 8;
-  const height = Math.round(Math.max(isNote ? 420 : 0, top + lines.length * size * 1.25 + pad));
-  const ink = isNote ? inkOn(note.color) : note.color;
-  const font = `font-family="DM Sans, Helvetica, Arial, sans-serif"`;
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${NOTE_WIDTH}" height="${height}" viewBox="0 0 ${NOTE_WIDTH} ${height}">` +
-    (isNote
-      ? `<rect width="100%" height="100%" rx="18" fill="${xml(note.color)}"/><text x="${pad}" y="70" ${font} font-size="26" font-weight="700" fill="${ink}" opacity=".7">IDEA</text>`
-      : "") +
-    lines
-      .map((l, i) => `<text x="${pad}" y="${top + size * (0.9 + i * 1.25)}" ${font} font-size="${size}" font-weight="700" fill="${xml(ink)}">${xml(l)}</text>`)
-      .join("") +
-    "</svg>";
-  return { width: NOTE_WIDTH, height, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
-}
-
 /** Lo que se pinta de una pieza: su imagen o el dibujo de la nota. */
 export const pieceSrc = (a: StudioAsset): string => (a.note ? drawNote(a.note).src : a.src);
 
@@ -378,8 +314,7 @@ export const noteName = (note: StudioNote): string => note.text.replace(/\s+/g, 
 /** Nota nueva centrada en un punto del tablero. */
 export function addNote(p: StudioProject, note: StudioNote, at: { x: number; y: number }): { project: StudioProject; id: string } {
   const { width, height } = drawNote(note);
-  const w = 264;
-  const h = (w * height) / width;
+  const [w, h] = [width / UNIT, height / UNIT];
   const asset: StudioAsset = {
     id: newId("a"),
     name: noteName(note),
@@ -396,11 +331,11 @@ export function addNote(p: StudioProject, note: StudioNote, at: { x: number; y: 
   return { project: { ...p, assets: [...p.assets, asset] }, id: asset.id };
 }
 
-/** Cambia el texto o el color y conserva el ancho que tenía en el tablero. */
+/** Cambia el texto o su aspecto; si se había agrandado o achicado en el tablero, la letra conserva esa escala. */
 export function editNote(p: StudioProject, id: string, note: StudioNote): StudioProject {
   const asset = p.assets.find((a) => a.id === id);
   if (!asset) return p;
   const { width, height } = drawNote(note);
-  const { w } = boardSize(asset);
-  return editPiece(p, id, { note, name: noteName(note), width, height, w, h: (w * height) / width });
+  const scale = boardSize(asset).w / asset.width;
+  return editPiece(p, id, { note, name: noteName(note), width, height, w: width * scale, h: height * scale });
 }

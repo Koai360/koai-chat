@@ -73,7 +73,7 @@ export type AgentAnswer =
   | { action: "canvas_action"; reply: string; command: CanvasCommand }
   | { action: "propose_render"; reply: string; proposal: AgentProposal };
 
-const mentions = (text: string): number[] => [...new Set([...text.matchAll(/@imagen\s*(\d+)/gi)].map((m) => Number(m[1])))];
+export const mentions = (text: string): number[] => [...new Set([...text.matchAll(/@imagen\s*(\d+)/gi)].map((m) => Number(m[1])))];
 const tagNumber = (tag: string): number => Number(/(\d+)\s*$/.exec(tag)?.[1]);
 
 /* ------------------------------------------------------------------ pregunta */

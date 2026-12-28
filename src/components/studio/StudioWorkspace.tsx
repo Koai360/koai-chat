@@ -8,7 +8,9 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { claimOffer, offerIsFree, settleOffer, studioAssetKey, studioRenderOptions, type StudioAgentResult, type StudioSubmitContext, type StudioSubmitInput } from "@/lib/api";
 import {
   AGENT_MAX_MESSAGE,
+  AGENT_MAX_REFS,
   agentLooks,
+  mentions,
   agentRequest,
   editProposal,
   menuSize,
@@ -21,6 +23,7 @@ import {
 import {
   MAX_POINTS,
   MAX_REFS,
+  SKETCH_SHEET,
   activePage,
   activeThread,
   addPoint,
@@ -65,6 +68,9 @@ import {
   addVersion,
   alignRow,
   arrangeGrid,
+  besides,
+  boundsOf,
+  boxOf,
   creditsOf,
   duplicatePieces,
   editNote,
@@ -81,12 +87,15 @@ import {
   withReferences,
 } from "./board";
 import { EMPTY_HISTORY, applyStep, boardStep, forgetPieces, pushStep, redoStep, undoStep, type BoardStep } from "./boardHistory";
-import { ActionBar, HistoryBar, LayersPopover, TopBar, type CanvasTool, type PieceAction } from "./CanvasBars";
+import { ActionBar, HistoryBar, LayersPopover, PenBar, TopBar, type CanvasTool, type PieceAction } from "./CanvasBars";
 import { ConsumptionPanel } from "./ConsumptionPanel";
 import { ImageToolDialog, type ImageTask } from "./ImageToolDialog";
 import { MaskDialog } from "./MaskDialog";
+import { useNoteFonts } from "./noteFonts";
+import { sketchScene, type Pen } from "./pen";
 import { NoteDialog, PieceSheet } from "./PieceDialogs";
-import { montagePng, piecePng, strokePng, turnPiece } from "./pixels";
+import { isSvg } from "./pieceFacts";
+import { dataUrl, montagePng, pieceBytes, pieceFile, strokePng, turnPiece } from "./pixels";
 import { BrandDialog, ImagesDialog, PointDialog, TextFieldDialog, ThreadsDialog } from "./ProjectDialogs";
 import { exportProblem } from "./projectFile";
 import { StudioCanvas } from "./StudioCanvas";
@@ -96,6 +105,13 @@ import { shortcutBlocked } from "./shortcuts";
 import { IMAGE_ACCEPT, downloadFile, downloadText, readImageFile } from "./studioFiles";
 import type { SaveOutcome } from "./studioStore";
 import { useBackLayer } from "./useBackLayer";
+
+/** Lado mayor del boceto que mira NOA: el servidor lo reduce a 1024 px, y un PNG más grande solo pesa. */
+const SKETCH_SIDE = 1536;
+/** El servidor acepta 12 MB de imágenes por pregunta: las originales van mientras quepan. */
+const SKETCH_BYTES = 11 * 1024 * 1024;
+/** Papel del boceto: deja ver un trazo claro y uno oscuro. */
+const SKETCH_PAPER = "#3a3a42";
 
 const inFlight = new Set<string>();
 /** Proyectos que todavía no existen en el servidor y tienen un envío o una pregunta creándolos: a la vez saldrían dos. */
@@ -209,6 +225,9 @@ export function StudioWorkspace({
   const [panel, setPanel] = useState<Panel>(null);
   const [tool, setTool] = useState<CanvasTool>("select");
   const [multi, setMulti] = useState(false);
+  /** Sin elegir color, el lápiz usa el acento de la marca. */
+  const [penSet, setPenSet] = useState<Omit<Pen, "color"> & { color?: string }>({ mode: "free", width: 5 });
+  const pen: Pen = { ...penSet, color: penSet.color ?? project.brand.accent };
   const [collapsed, setCollapsed] = useState(false);
   const [history, setHistory] = useState(EMPTY_HISTORY);
   const [working, setWorking] = useState(false);
@@ -243,6 +262,7 @@ export function StudioWorkspace({
   const page = activePage(project);
   const layers = useMemo(() => pageAssets(project, page.id), [project, page.id]);
   const shown = useMemo(() => layers.filter((a) => !a.hidden), [layers]);
+  useNoteFonts(useMemo(() => project.assets.flatMap((a) => (a.note ? [a.note] : [])), [project.assets]));
   const credits = useMemo(() => creditsOf(project, shown), [project, shown]);
   /** Lo elegido en el tablero, que no es lo mismo que las referencias del hilo. */
   const [picks, setPicks] = useState({ thread: thread.id, page: page.id, ids: thread.selection });
@@ -267,6 +287,8 @@ export function StudioWorkspace({
     [projects, project.id, ownerKey],
   );
   const markMode = tool === "mark";
+  /** Marcar y dibujar piden el lienzo entero: en el teléfono la conversación se aparta. */
+  const alone = !wide && (markMode || tool === "draw");
   const plan = buildPlan(project, thread);
   const busy = Boolean(thread.pending);
   /** En vuelo desde ESTE montaje o desde uno anterior de la misma sesión. */
@@ -352,7 +374,7 @@ export function StudioWorkspace({
 
   const openChat = () => {
     setCollapsed(false);
-    if (markMode && !wide) setTool("select");
+    if (alone) setTool("select");
   };
   /** Tras el cierre del diálogo o menú, que devuelve el foco a su botón. */
   const focusPrompt = () => {
@@ -412,12 +434,15 @@ export function StudioWorkspace({
       return added && { project: added.project, ids: [added.id] };
     });
   };
-  const exportPng = (name: string, make: () => Promise<Blob>) => {
+  const download = (name: string, make: () => Promise<{ blob: Blob; extension: string }>) => {
     if (project.zone === "private") {
       toast.info("Un proyecto privado no se exporta: quedaría sin cifrar en el dispositivo.");
       return;
     }
-    void work(async () => downloadFile(new File([await make()], `${fileSlug(name)}.png`, { type: "image/png" })));
+    void work(async () => {
+      const { blob, extension } = await make();
+      await downloadFile(new File([blob], `${fileSlug(name)}.${extension}`, { type: blob.type }));
+    });
   };
 
   const act = (action: PieceAction) => {
@@ -448,9 +473,9 @@ export function StudioWorkspace({
       case "hide":
         return track((p) => editPiece(p, first.id, { hidden: true }));
       case "download":
-        return exportPng(first.name, () => piecePng(first));
+        return download(first.name, () => pieceFile(first));
       case "export":
-        return exportPng(`${project.name} seleccion`, () => montagePng(chosen));
+        return download(`${project.name} seleccion`, async () => ({ blob: await montagePng(chosen), extension: "png" }));
       case "reference":
         // Lo elegido ya entra como referencia; aquí se confirma y se pasa a escribir.
         choose(ids);
@@ -539,18 +564,129 @@ export function StudioWorkspace({
 
   /**
    * El trazo del lápiz queda como una pieza más, transparente, donde se dibujó. No cambia las referencias:
-   * lo que se paga sigue siendo lo que estaba elegido. Para enviarlo se elige, como cualquier otra pieza.
+   * lo que se paga sigue siendo lo que estaba elegido. El lápiz sigue en la mano, para rayar varias cosas seguidas.
    */
   const sketch = (path: { x: number; y: number }[], width: number, scale: number) => {
-    setTool("select");
     try {
-      const { box, ...image } = strokePng(path, { width, scale, color: project.brand.accent });
+      const { box, ...image } = strokePng(path, { mode: pen.mode, width, scale, color: pen.color });
       const id = newId("a");
       track((p) => ({ ...p, assets: [...p.assets, { id, name: "Boceto", sketch: true, page: page.id, ...image, ...box }] }));
+      drawn.current.push(id);
       setPicked([id]);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "No se pudo guardar el trazo.");
     }
+  };
+
+  const strokes = shown.filter((a) => a.sketch);
+  /** En el orden en que se dibujaron: en Capas se pueden reordenar. */
+  const drawn = useRef<string[]>([]);
+  const undoStroke = () => {
+    const last = drawn.current.flatMap((id) => strokes.find((a) => a.id === id) ?? []).at(-1) ?? strokes.at(-1);
+    if (last) track((p) => removePieces(p, [last.id]));
+  };
+  /**
+   * Junta en un PNG lo rayado con lo que hay debajo y lo deja como referencia del modo Agente, con el pedido escrito.
+   * No envía nada: la persona lo revisa y pregunta.
+   */
+  const sendSketch = () => {
+    if (project.zone === "private") {
+      toast.info("Los proyectos privados no salen a proveedores externos: este boceto no se puede enviar a NOA.");
+      return;
+    }
+    const { bases, strokes: over } = sketchScene(shown, picked);
+    const pieces = [...bases, ...over];
+    if (!over.length) return;
+    // Los píxeles de una imagen de la galería se retiran con ella, y una pieza recuerda una sola.
+    const from = [...new Map(pieces.flatMap((a) => (galleryOrigin(a) ? [[galleryOrigin(a)!, a] as const] : []))).values()];
+    if (from.length > 1) {
+      toast.warning("El boceto toca varias imágenes de la galería. Elige una sola y vuelve a enviarlo.");
+      return;
+    }
+    const threadId = thread.id;
+    // La original limpia va también: lo que se cree después no sale de la rayada.
+    const clean = bases.filter((a) => !a.note && !isSvg(a)).slice(0, MAX_REFS);
+    /** Las que nombra un texto: son las que NOA mira. */
+    const named = (t: StudioThread) => new Set(mentions(t.draft).flatMap((n) => t.selection[n - 1] ?? []));
+    const weighed = project.assets.filter((a) => clean.includes(a) || (!a.note && named(thread).has(a.id)));
+    void work(async () => {
+      const blob = await montagePng(pieces, { max: SKETCH_SIDE, background: SKETCH_PAPER });
+      const { width, height } = await createImageBitmap(blob);
+      const src = await dataUrl(blob);
+      const bytes = new Map(await Promise.all(weighed.map(async (a) => [a.id, await pieceBytes(a)] as const)));
+      const fresh = newId("a");
+      let problem = "";
+      let sheetId = "";
+      track((p) => {
+        const t = p.threads.find((x) => x.id === threadId);
+        // Preparar la imagen tarda: si algo se retiró mientras tanto, no sale.
+        if (!t || pieces.some((a) => !p.assets.some((x) => x.id === a.id))) {
+          problem = "El boceto cambió mientras se preparaba. Vuelve a enviarlo.";
+          return p;
+        }
+        // El mismo boceto otra vez es la misma pieza, salvo que salga de otra imagen de la galería: se retira con la suya.
+        const known = p.assets.find((a) => a.operation === SKETCH_SHEET && a.src === src && galleryOrigin(a) === (from[0] && galleryOrigin(from[0])));
+        sheetId = known?.id ?? fresh;
+        const talked = named(t);
+        let looks = AGENT_MAX_REFS - new Set([...talked, sheetId]).size;
+        if (looks < 0) {
+          problem = `NOA mira hasta ${AGENT_MAX_REFS} imágenes por mensaje y tu texto ya las nombra. Quita una mención para enviar el boceto.`;
+          return p;
+        }
+        let free = MAX_REFS - new Set([...t.selection, sheetId]).size;
+        if (free < 0) {
+          problem = `Máximo ${MAX_REFS} referencias. Quita una para enviar el boceto.`;
+          return p;
+        }
+        let spare = SKETCH_BYTES - blob.size - [...talked].reduce((sum, id) => sum + (id === sheetId ? 0 : (bytes.get(id) ?? 0)), 0);
+        const under = clean.flatMap(({ id }) => {
+          if (talked.has(id)) return [id];
+          const size = bytes.get(id) ?? 0;
+          const listed = t.selection.includes(id);
+          if (!looks || size > spare || (!listed && !free)) return [];
+          looks -= 1;
+          spare -= size;
+          if (!listed) free -= 1;
+          return [id];
+        });
+        const selection = [...new Set([...t.selection, ...under, sheetId])];
+        const area = boundsOf(pieces.map(boxOf));
+        const pageId = pageOf(p, pieces[0]);
+        const sheet: StudioAsset = {
+          id: sheetId,
+          name: SKETCH_SHEET,
+          operation: SKETCH_SHEET,
+          src,
+          width,
+          height,
+          page: pageId,
+          w: area.w,
+          h: area.h,
+          ...besides(area, area, pageAssets(p, pageId).map(boxOf)),
+          ...(from[0] && { derivedFrom: galleryOrigin(from[0]), cleared: from[0].cleared }),
+        };
+        const next = known ? p : { ...p, assets: [...p.assets, sheet] };
+        return updateThread(next, threadId, (now) => {
+          const tag = (id: string) => `@Imagen ${selection.indexOf(id) + 1}`;
+          const line = `${tag(sheetId)} es mi boceto${under.length ? ` sobre ${under.map(tag).join(", ")}` : ""}: las flechas señalan, los recuadros encierran y el resaltado marca lo que quiero cambiar. Interpreta lo que rayé y dime qué propones.`;
+          return {
+            ...now,
+            mode: "agent",
+            selection,
+            direction: { ...now.direction, roles: { ...now.direction.roles, [sheetId]: "Boceto / anotación" } },
+            draft: now.draft.includes(line) ? now.draft : now.draft.trim() ? `${now.draft.trimEnd()}\n${line}` : line,
+          };
+        });
+      });
+      if (problem) {
+        toast.warning(problem);
+        return;
+      }
+      setTool("select");
+      setPicked([sheetId]);
+      toast.success("Boceto listo en el chat. Revísalo y envíalo: preguntar no genera ni cobra.");
+      focusPrompt();
+    });
   };
 
   /**
@@ -1207,7 +1343,7 @@ export function StudioWorkspace({
       )}
 
       <StudioChatSplit
-        markMode={markMode}
+        focused={markMode || tool === "draw"}
         collapsed={collapsed}
         roomy={!project.assets.length}
         onCollapsed={setCollapsed}
@@ -1220,15 +1356,27 @@ export function StudioWorkspace({
             selection={thread.selection}
             points={thread.points}
             credits={credits}
-            ink={project.brand.accent}
+            pen={pen}
+            penBar={(compact) => (
+              <PenBar
+                pen={pen}
+                brand={project.brand}
+                compact={compact}
+                strokes={strokes.length}
+                busy={working}
+                onPen={(change) => setPenSet((now) => ({ ...now, ...change }))}
+                onUndo={undoStroke}
+                onSend={sendSketch}
+              />
+            )}
             tool={tool}
             multi={multi}
             top={(compact) => (
               <TopBar
                 // La cabecera del chat, con su propio botón, sólo se ve desde 768 px.
                 compact={compact || !wide}
-                chatOpen={!collapsed && !(markMode && !wide)}
-                onToggleChat={() => (collapsed || (markMode && !wide) ? openChat() : setCollapsed(true))}
+                chatOpen={!collapsed && !alone}
+                onToggleChat={() => (collapsed || alone ? openChat() : setCollapsed(true))}
                 pages={pagesOf(project)}
                 activeId={page.id}
                 counts={new Map(pagesOf(project).map((x) => [x.id, pageAssets(project, x.id).length]))}
@@ -1409,6 +1557,7 @@ export function StudioWorkspace({
       {target && "newNote" in target && (
         <NoteDialog
           kind={target.newNote}
+          brand={project.brand}
           onSave={(note) =>
             trackAdd((p) => {
               const added = addNote(p, note, target.at);
@@ -1423,6 +1572,7 @@ export function StudioWorkspace({
           key={piece.id}
           kind={piece.note.kind}
           initial={piece.note}
+          brand={project.brand}
           onSave={(note) => track((p) => editNote(p, piece.id, note))}
           onClose={closePanel}
         />
@@ -1451,6 +1601,7 @@ export function StudioWorkspace({
             closePanel();
             locate(piece);
           }}
+          onDownload={() => download(piece.name, () => pieceFile(piece))}
           onRemix={() => ask(piece.id, (tag) => `Crea una variación de ${tag}: `)}
           onClose={closePanel}
         />

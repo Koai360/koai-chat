@@ -4,7 +4,7 @@
  */
 import { useEffect, useState } from "react";
 import type { NoteFont, NoteWeight, StudioNote } from "@/lib/noa44StudioTypes";
-import { hasFace, lookOf, registerFace } from "./noteArt";
+import { hasFace, faceOf, registerFace } from "./noteArt";
 import sans400 from "@fontsource/dm-sans/files/dm-sans-latin-400-normal.woff2?url";
 import sans600 from "@fontsource/dm-sans/files/dm-sans-latin-600-normal.woff2?url";
 import sans700 from "@fontsource/dm-sans/files/dm-sans-latin-700-normal.woff2?url";
@@ -47,8 +47,9 @@ async function fetchFace(font: NoteFont, weight: NoteWeight) {
 
 /** Termina siempre: sin la tipografía se dibuja con la de reserva. */
 export function loadNoteFace(note: StudioNote): Promise<void> {
-  const { font, weight } = lookOf(note);
-  if (hasFace(font, weight)) return Promise.resolve();
+  const face = faceOf(note);
+  if (!face || hasFace(face.font, face.weight)) return Promise.resolve();
+  const { font, weight } = face;
   const key = `${font} ${weight}`;
   const known = loading.get(key);
   if (known) return known;
@@ -64,8 +65,8 @@ export function useNoteFonts(notes: readonly StudioNote[]) {
   const [, repaint] = useState(0);
   const missing = new Map(
     notes.flatMap((n) => {
-      const { font, weight } = lookOf(n);
-      return hasFace(font, weight) ? [] : [[`${font} ${weight}`, n] as const];
+      const face = faceOf(n);
+      return !face || hasFace(face.font, face.weight) ? [] : [[`${face.font} ${face.weight}`, n] as const];
     }),
   );
   const wanted = [...missing.keys()].sort().join();

@@ -216,10 +216,17 @@ export interface NoteArt {
 }
 const drawn = new WeakMap<StudioNote, { face: string | undefined; art: NoteArt }>();
 
+/** Tipografía que lleva incrustada una nota. Una guardada antes no lleva ninguna: su dibujo no cambia de letra. */
+export function faceOf(note: StudioNote): { font: NoteFont; weight: NoteWeight } | null {
+  if (isPlain(note)) return null;
+  const { font, weight } = lookOf(note);
+  return { font, weight };
+}
+
 /** Medidas y dibujo de una nota. */
 export function drawNote(note: StudioNote): NoteArt {
   const { font, weight } = lookOf(note);
-  const face = faces.get(faceKey(font, weight));
+  const face = faceOf(note) ? faces.get(faceKey(font, weight)) : undefined;
   const known = drawn.get(note);
   if (known && known.face === face) return known.art;
   const { width, height, body } = isPlain(note) ? plainBody(note) : styledBody(note);

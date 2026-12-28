@@ -212,6 +212,10 @@ export async function pieceFile(a: StudioAsset): Promise<{ blob: Blob; extension
   return { blob: await piecePng(a), extension: "png" };
 }
 
+/** Lo que pesa el archivo de una pieza (0 si no se pudo leer). */
+export const pieceBytes = async (a: StudioAsset): Promise<number> =>
+  a.src.startsWith("data:") ? dataUrlBytes(a.src) : fetchImageBlob(a.src).then((blob) => blob.size, () => 0);
+
 /** Una pieza en PNG, a su resolución original. */
 export async function piecePng(a: StudioAsset): Promise<Blob> {
   const from = await loadPixels(a);

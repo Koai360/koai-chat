@@ -67,13 +67,14 @@ function placeAsset(
   let project = existing ?? newProject(name, "", zone, now);
   let asset = project.assets.find((a) => a.sourceId === input.id);
   const pageId = asset ? pageOf(project, asset) : activePage(project).id;
+  const prompt = input.prompt?.trim().slice(0, 8000);
   if (!asset) {
     asset = {
       id: newId("a"),
       sourceId: input.id,
       cleared,
       name,
-      ...(input.prompt?.trim() && { prompt: input.prompt.trim().slice(0, 8000) }),
+      ...(prompt && { prompt }),
       src: input.url,
       ...size,
       page: pageId,
@@ -87,7 +88,12 @@ function placeAsset(
       ...project,
       assets: project.assets.map((a) =>
         galleryOrigin(a) === input.id
-          ? { ...a, ...(cleared.length && { cleared }), ...(a.id === placed && a.hidden && { hidden: false }) }
+          ? {
+              ...a,
+              ...(cleared.length && { cleared }),
+              ...(a.id === placed && a.hidden && { hidden: false }),
+              ...(a.id === placed && !a.prompt && prompt && { prompt }),
+            }
           : a,
       ),
     };

@@ -421,10 +421,13 @@ export const pageAssets = (p: StudioProject, pageId: string): StudioAsset[] =>
   p.assets.filter((a) => pageOf(p, a) === pageId);
 
 
-/** Portada: la imagen más al frente (una nota no lo es; un trazo, sólo si no hay otra). */
+/** Montaje de una imagen con lo que se rayó encima, hecho para que NOA lo mire. */
+export const SKETCH_SHEET = "Boceto anotado";
+
+/** Portada: la imagen más al frente (una nota no lo es; un trazo o un boceto, sólo si no hay otra). */
 export const coverOf = (p: Pick<StudioProject, "assets">): StudioAsset | undefined => {
   const images = p.assets.filter((a) => !a.note);
-  return images.filter((a) => !a.sketch).at(-1) ?? images.at(-1);
+  return images.filter((a) => !a.sketch && a.operation !== SKETCH_SHEET).at(-1) ?? images.at(-1);
 };
 
 /* ------------------------------------------------------------ referencias */

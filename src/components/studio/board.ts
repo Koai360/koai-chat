@@ -4,6 +4,7 @@
  */
 import {
   MAX_REFS,
+  SKETCH_SHEET,
   activePage,
   boardSize,
   engineLabel,
@@ -180,9 +181,6 @@ export function besides(from: Box, size: { w: number; h: number }, taken: readon
 }
 
 /* --------------------------------------------------------------- versiones */
-
-/** Montaje de una imagen con lo que se rayó encima, hecho para que NOA lo mire. */
-export const SKETCH_SHEET = "Boceto anotado";
 
 export const rootOf = (a: StudioAsset) => a.root ?? a.id;
 export const versionOf = (a: StudioAsset): number => a.version ?? 1;

@@ -21,6 +21,7 @@ import {
 import {
   MAX_POINTS,
   MAX_REFS,
+  SKETCH_SHEET,
   activePage,
   activeThread,
   addPoint,
@@ -60,7 +61,6 @@ import {
 } from "@/lib/noa44StudioTypes";
 import { ArtDirectionPanel } from "./ArtDirectionPanel";
 import {
-  SKETCH_SHEET,
   addNote,
   addPage,
   addVersion,
@@ -93,7 +93,7 @@ import { useNoteFonts } from "./noteFonts";
 import { sketchScene, type Pen } from "./pen";
 import { NoteDialog, PieceSheet } from "./PieceDialogs";
 import { isSvg } from "./pieceFacts";
-import { dataUrl, montagePng, pieceFile, strokePng, turnPiece } from "./pixels";
+import { dataUrl, montagePng, pieceBytes, pieceFile, strokePng, turnPiece } from "./pixels";
 import { BrandDialog, ImagesDialog, PointDialog, TextFieldDialog, ThreadsDialog } from "./ProjectDialogs";
 import { exportProblem } from "./projectFile";
 import { StudioCanvas } from "./StudioCanvas";
@@ -104,8 +104,10 @@ import { IMAGE_ACCEPT, downloadFile, downloadText, readImageFile } from "./studi
 import type { SaveOutcome } from "./studioStore";
 import { useBackLayer } from "./useBackLayer";
 
-/** Lado mayor del boceto que mira NOA: se lee bien y no pesa de más. */
-const SKETCH_SIDE = 2048;
+/** Lado mayor del boceto que mira NOA: el servidor lo reduce a 1024 px, y un PNG más grande solo pesa. */
+const SKETCH_SIDE = 1536;
+/** El servidor acepta 12 MB de imágenes por pregunta: las originales van mientras quepan. */
+const SKETCH_BYTES = 11 * 1024 * 1024;
 /** Papel del boceto: deja ver un trazo claro y uno oscuro. */
 const SKETCH_PAPER = "#3a3a42";
 
@@ -597,10 +599,17 @@ export function StudioWorkspace({
       return;
     }
     const threadId = thread.id;
+    // La original limpia va también: lo que se cree después no sale de la rayada.
+    const clean = bases.filter((a) => !a.note && !isSvg(a)).slice(0, MAX_REFS);
+    const chosen = project.assets.filter((a) => thread.selection.includes(a.id));
     void work(async () => {
       const blob = await montagePng(pieces, { max: SKETCH_SIDE, background: SKETCH_PAPER });
       const { width, height } = await createImageBitmap(blob);
       const src = await dataUrl(blob);
+      const extra = clean.filter((a) => !chosen.includes(a)).slice(0, 3);
+      const [taken, added] = await Promise.all([Promise.all(chosen.filter((a) => a.src !== src).map(pieceBytes)), Promise.all(extra.map(pieceBytes))]);
+      let spare = SKETCH_BYTES - blob.size - taken.reduce((sum, n) => sum + n, 0);
+      const light = new Set(extra.filter((_, i) => added[i] <= spare && ((spare -= added[i]), true)).map((a) => a.id));
       const fresh = newId("a");
       let problem = "";
       let sheetId = "";
@@ -614,15 +623,14 @@ export function StudioWorkspace({
         // El mismo boceto otra vez es la misma pieza.
         const known = p.assets.find((a) => a.operation === SKETCH_SHEET && a.src === src);
         sheetId = known?.id ?? fresh;
-        // La original limpia va también: lo que se cree después no sale de la rayada.
-        const originals = bases.filter((a) => !a.note && !isSvg(a)).map((a) => a.id);
-        const missing = originals.filter((id) => !t.selection.includes(id));
+        const originals = clean.map((a) => a.id);
+        const missing = originals.filter((id) => light.has(id) && !t.selection.includes(id));
         const free = MAX_REFS - t.selection.length - (t.selection.includes(sheetId) ? 0 : 1);
         if (free < 0) {
           problem = `Máximo ${MAX_REFS} referencias. Quita una para enviar el boceto.`;
           return p;
         }
-        const selection = [...new Set([...t.selection, ...missing.slice(0, Math.min(free, 3)), sheetId])];
+        const selection = [...new Set([...t.selection, ...missing.slice(0, free), sheetId])];
         const area = boundsOf(pieces.map(boxOf));
         const pageId = pageOf(p, pieces[0]);
         const sheet: StudioAsset = {
@@ -641,8 +649,8 @@ export function StudioWorkspace({
         const next = known ? p : { ...p, assets: [...p.assets, sheet] };
         return updateThread(next, threadId, (now) => {
           const tag = (id: string) => `@Imagen ${selection.indexOf(id) + 1}`;
-          const clean = originals.filter((id) => selection.includes(id)).slice(0, 3).map(tag);
-          const line = `${tag(sheetId)} es mi boceto${clean.length ? ` sobre ${clean.join(", ")}` : ""}: las flechas señalan, los recuadros encierran y el resaltado marca lo que quiero cambiar. Interpreta lo que rayé y dime qué propones.`;
+          const under = originals.filter((id) => selection.includes(id)).slice(0, 3).map(tag);
+          const line = `${tag(sheetId)} es mi boceto${under.length ? ` sobre ${under.join(", ")}` : ""}: las flechas señalan, los recuadros encierran y el resaltado marca lo que quiero cambiar. Interpreta lo que rayé y dime qué propones.`;
           return {
             ...now,
             mode: "agent",

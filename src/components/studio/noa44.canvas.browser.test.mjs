@@ -711,7 +711,7 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     assert.equal(thread.direction.roles[sheet.id], "Boceto / anotación");
     // En el disco la imagen va aparte: se mira la que muestra el lienzo.
     const src = await piece(work, "Boceto anotado").locator("img").getAttribute("src");
-    assert.ok(src.startsWith("data:image/png") && Math.max(sheet.width, sheet.height) <= 2048 && !sheet.sketch);
+    assert.ok(src.startsWith("data:image/png") && Math.max(sheet.width, sheet.height) <= 1536 && !sheet.sketch);
     // El rectángulo rojo está en el PNG que verá NOA.
     const red = await page.evaluate(async (src) => {
       const img = new Image();
@@ -776,7 +776,8 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     await page.getByRole("button", { name: "Abrir en lienzo" }).click();
     const work = canvas(page, "logo.svg");
     await piece(work, "logo.svg").waitFor();
-    if (!(await bar(work, "Acciones").count())) await piece(work, "logo.svg").click();
+    // Al abrirla desde la galería queda elegida: un clic de más la soltaría.
+    await bar(work, "Acciones").waitFor();
     const get = async (button) => {
       const [file] = await Promise.all([page.waitForEvent("download"), button.click()]);
       assert.match(file.suggestedFilename(), /\.svg$/);

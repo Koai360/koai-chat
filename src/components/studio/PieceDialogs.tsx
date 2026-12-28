@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
 import {
+  SKETCH_SHEET,
   chargeTotals,
   formatUsd,
   galleryOrigin,
@@ -360,7 +361,17 @@ export function PieceSheet({
     ["Versión", label(asset)],
     [
       "Origen",
-      asset.sourceId ? "Galería" : galleryOrigin(asset) ? "Copia de una imagen de la galería" : origin.engine ? "Creada en este proyecto" : asset.sketch ? "Dibujada en el lienzo" : "Archivo de este dispositivo",
+      asset.sourceId
+        ? "Galería"
+        : asset.sketch || asset.operation === SKETCH_SHEET
+          ? "Dibujada en el lienzo"
+          : origin.engine && !origin.inherited
+            ? "Creada en este proyecto"
+            : galleryOrigin(asset)
+              ? "Copia de una imagen de la galería"
+              : origin.engine
+                ? "Creada en este proyecto"
+                : "Archivo de este dispositivo",
     ],
     ["Cliente", project.client || "Sin asignar"],
     [

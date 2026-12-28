@@ -2,8 +2,9 @@
 // Lienzo Pro: texto profesional, formas del lápiz y datos de la ficha.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ROLES, buildPlan, newProject, projectToJson } from "../../lib/noa44StudioTypes.ts";
+import { ROLES, SKETCH_SHEET, buildPlan, coverOf, newProject, projectToJson } from "../../lib/noa44StudioTypes.ts";
 import { addNote, boxOf, editNote, placeBoxes } from "./board.ts";
+import { applyStep, boardStep } from "./boardHistory.ts";
 import { NOTE_FONT_IDS, TEXT_PRESETS, UNIT, brandColors, drawNote, hasFace, inkOn, lookOf, newLook, noteLook, registerFace } from "./noteArt.ts";
 import { penAlpha, penShape, sketchScene } from "./pen.ts";
 import { dataUrlBytes, dominantColors, formatBytes, formatName, isSvg, pieceOrigin, printSize } from "./pieceFacts.ts";
@@ -216,4 +217,28 @@ test("procedencia: pedido, motor, fecha y referencias; hereda de la original y c
   const charge = { project_id: p.id, asset_id: "out", model: "gemini-nano-banana-3", occurred_at: "2026-12-20T15:00:00Z" };
   const bare = pieceOrigin({ ...p, threads: [t] }, byId(p, "out"), [charge]);
   assert.deepEqual([bare.engine, bare.at, bare.prompt], ["Nano Banana 3", Date.parse(charge.occurred_at), undefined]);
+});
+
+test("una nota de antes no cambia de letra aunque la tipografía ya esté cargada", () => {
+  registerFace("sans", 700, "data:font/woff2;base64,AAAA");
+  assert.doesNotMatch(svg({ kind: "note", text: "Vieja", color: "#effab5" }), /@font-face|NotaNOA/);
+  assert.match(svg({ kind: "note", text: "Nueva", color: "#effab5", ...newLook("note"), font: "sans", weight: 700 }), /@font-face/);
+});
+
+test("el boceto para NOA no es portada, y deshacerlo devuelve el modo del chat", () => {
+  const before = sample(piece("a"));
+  const [t] = before.threads;
+  const after = {
+    ...before,
+    assets: [...before.assets, piece("s", { operation: SKETCH_SHEET })],
+    threads: [{ ...t, mode: "agent", selection: ["a", "s"], draft: "@Imagen 2 es mi boceto" }],
+  };
+  assert.equal(coverOf(after).id, "a");
+  const step = boardStep(before, after);
+  const back = applyStep(after, step, "before");
+  assert.deepEqual([back.threads[0].mode, back.threads[0].draft, back.assets.length], [t.mode, t.draft, 1]);
+  assert.equal(applyStep(back, boardStep(after, back), "before").threads[0].mode, "agent");
+  // Si la persona cambió de modo después, no se lo pisa.
+  const moved = { ...after, threads: [{ ...after.threads[0], mode: "image" }] };
+  assert.equal(applyStep(moved, step, "before").threads[0].mode, "image");
 });

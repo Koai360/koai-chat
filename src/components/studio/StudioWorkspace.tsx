@@ -101,6 +101,16 @@ const inFlight = new Set<string>();
 /** Proyectos que todavía no existen en el servidor y tienen un envío o una pregunta creándolos: a la vez saldrían dos. */
 const starting = new Set<string>();
 
+/** Si el hilo aún tiene nombre genérico («Hilo 1»), toma un título legible del primer mensaje. */
+function autoThreadName(current: string, messageText: string): string {
+  if (!/^Hilo \d+$/.test(current.trim())) return current;
+  const cleaned = messageText.replace(/\s+/g, " ").trim();
+  if (!cleaned) return current;
+  const withoutLeadRef = cleaned.replace(/^(?:@Imagen\s+\d+\s*,?\s*)+/i, "").trim();
+  const base = withoutLeadRef || cleaned;
+  return base.length > 60 ? `${base.slice(0, 59).trimEnd()}…` : base;
+}
+
 /** Imagen que acompaña a la solicitud, en el orden de `plan.refs`. */
 export interface PlanInput extends StudioSubmitInput {
   tag: string;
@@ -683,7 +693,11 @@ export function StudioWorkspace({
     setAsking(threadId);
     setOutcome("idle");
     // También lo que escribe la persona: pregunta sobre lo que se viene hablando, aunque no nombre la imagen.
-    say({ from: "user", text: request.message, ...tagged(look.refs), ...(heard.length > 0 && { heard }) }, (t) => ({ ...t, draft: "" }));
+    say({ from: "user", text: request.message, ...tagged(look.refs), ...(heard.length > 0 && { heard }) }, (t) => ({
+      ...t,
+      name: autoThreadName(t.name, request.message),
+      draft: "",
+    }));
     try {
       const reply = await onAskAgent(request, inputs, context);
       if (!reply.ok) {
@@ -822,8 +836,9 @@ export function StudioWorkspace({
       requestId = claim.requestId;
     }
     const request: StudioPlan = { ...next, requestId };
-    append({ from: "user", text: summary || next.source || next.points.map((p) => `${p.n}. ${p.note}`).join("\n"), plan: request, ...(offer && { offerId: messageId, heard }) });
-    if (!offer) editThread((t) => ({ ...t, draft: "" }), false, threadId);
+    const userText = summary || next.source || next.points.map((p) => `${p.n}. ${p.note}`).join("\n");
+    append({ from: "user", text: userText, plan: request, ...(offer && { offerId: messageId, heard }) });
+    editThread((t) => ({ ...t, name: autoThreadName(t.name, userText), ...(!offer && { draft: "" }) }), false, threadId);
     // Sin almacenamiento persistente no hay dónde anotar la llave: no se envía nada facturable.
     if (!onSubmitPlan || !saveNow) {
       append({
@@ -1037,6 +1052,24 @@ export function StudioWorkspace({
       const next = { ...newThread(`Hilo ${p.threads.length + 1}`, thread.engine), mode: thread.mode };
       return { ...p, threads: [...p.threads, next], activeThreadId: next.id };
     });
+
+  const deleteConversation = (id: string) => {
+    const targetThread = project.threads.find((t) => t.id === id);
+    if (!targetThread) return;
+    if (asking === id || targetThread.pending) {
+      toast.info("Espera a que termine el envío de esta conversación antes de eliminarla.");
+      return;
+    }
+    update((p) => {
+      const left = p.threads.filter((t) => t.id !== id);
+      if (left.length === 0) {
+        const fresh = { ...newThread("Hilo 1", targetThread.engine), mode: targetThread.mode };
+        return { ...p, threads: [fresh], activeThreadId: fresh.id };
+      }
+      return { ...p, threads: left, activeThreadId: p.activeThreadId === id ? left[0].id : p.activeThreadId };
+    });
+    toast.success("Conversación eliminada. Tus imágenes y la marca siguen en el proyecto.");
+  };
 
   const exportJson = () => {
     if (project.zone === "private") {
@@ -1333,10 +1366,12 @@ export function StudioWorkspace({
         <ThreadsDialog
           threads={project.threads}
           activeId={thread.id}
+          busyThreadId={asking}
           onClose={closePanel}
           onOpen={(id) => update((p) => ({ ...p, activeThreadId: id }), { touch: false })}
           onNew={newConversation}
           onRename={(id, name) => editThread((t) => ({ ...t, name }), true, id)}
+          onDelete={deleteConversation}
         />
       )}
       {panel === "client" && (

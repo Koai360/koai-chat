@@ -257,22 +257,38 @@ export function ImagesDialog({
   );
 }
 
+function threadDisplayName(t: StudioThread): string {
+  const custom = t.name.trim();
+  if (custom && !/^Hilo \d+$/.test(custom)) return custom;
+  const firstUser = t.messages.find((m) => m.from === "user")?.text ?? "";
+  const cleaned = firstUser.replace(/\s+/g, " ").trim();
+  if (!cleaned) return "Conversación nueva";
+  const withoutLeadRef = cleaned.replace(/^(?:@Imagen\s+\d+\s*,?\s*)+/i, "").trim();
+  const base = withoutLeadRef || cleaned;
+  return base.length > 60 ? `${base.slice(0, 59).trimEnd()}…` : base;
+}
+
 export function ThreadsDialog({
   threads,
   activeId,
+  busyThreadId,
   onOpen,
   onNew,
   onRename,
+  onDelete,
   onClose,
 }: {
   threads: StudioThread[];
   activeId: string;
+  busyThreadId?: string | null;
   onOpen: (id: string) => void;
   onNew: () => void;
   onRename: (id: string, name: string) => void;
+  onDelete: (id: string) => void;
   onClose: () => void;
 }) {
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   return (
     <StudioDialog
       title="Hilos del proyecto"
@@ -291,43 +307,88 @@ export function ThreadsDialog({
       }
     >
       <ul className="space-y-1">
-        {threads.map((t) => (
-          <li key={t.id} className="flex items-center gap-1">
-            {renaming === t.id ? (
-              <InlineRename
-                className="flex-1"
-                placeholder="Nombre del hilo"
-                value={t.name}
-                onCancel={() => setRenaming(null)}
-                onSubmit={(name) => {
-                  onRename(t.id, name.slice(0, 80));
-                  setRenaming(null);
-                }}
-              />
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpen(t.id);
-                    onClose();
-                  }}
-                  aria-current={t.id === activeId}
-                  className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-white/[0.06]"
-                >
-                  <Check className={cn("size-4 shrink-0 text-[var(--color-noa)]", t.id !== activeId && "opacity-0")} />
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm">{t.name}</span>
-                    <span className="block truncate text-[11px] text-white/50">
-                      {t.messages.at(-1)?.text ?? "Sin mensajes"}
-                    </span>
-                  </span>
-                </button>
-                <IconButton size="sm" label={`Renombrar ${t.name}`} icon={<Pencil className="size-3.5" />} onClick={() => setRenaming(t.id)} />
-              </>
-            )}
-          </li>
-        ))}
+        {threads.map((t) => {
+          const label = threadDisplayName(t);
+          const locked = busyThreadId === t.id || Boolean(t.pending);
+          return (
+            <li key={t.id} className="space-y-1">
+              <div className="flex items-center gap-1">
+                {renaming === t.id ? (
+                  <InlineRename
+                    className="flex-1"
+                    placeholder="Nombre del hilo"
+                    value={label === "Conversación nueva" ? "" : label}
+                    onCancel={() => setRenaming(null)}
+                    onSubmit={(name) => {
+                      onRename(t.id, name.slice(0, 80));
+                      setRenaming(null);
+                    }}
+                  />
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpen(t.id);
+                        onClose();
+                      }}
+                      aria-current={t.id === activeId}
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-white/[0.06]"
+                    >
+                      <Check className={cn("size-4 shrink-0 text-[var(--color-noa)]", t.id !== activeId && "opacity-0")} />
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm">{label}</span>
+                        <span className="block truncate text-[11px] text-white/50">
+                          {t.messages.at(-1)?.text ?? "Sin mensajes"}
+                        </span>
+                      </span>
+                    </button>
+                    <IconButton
+                      size="sm"
+                      label={`Renombrar ${label}`}
+                      icon={<Pencil className="size-3.5" />}
+                      onClick={() => {
+                        setDeleting(null);
+                        setRenaming(t.id);
+                      }}
+                    />
+                    <IconButton
+                      size="sm"
+                      disabled={locked}
+                      label={locked ? "Espera a que termine el envío actual" : `Eliminar ${label}`}
+                      icon={<Trash2 className="size-3.5" />}
+                      onClick={() => {
+                        setRenaming(null);
+                        setDeleting(deleting === t.id ? null : t.id);
+                      }}
+                    />
+                  </>
+                )}
+              </div>
+              {deleting === t.id && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-400/25 bg-red-500/10 px-3 py-2 text-xs text-white/85">
+                  <span>¿Eliminar esta conversación? Las imágenes y la marca se conservan.</span>
+                  <div className="flex items-center gap-1.5">
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setDeleting(null)}>
+                      Cancelar
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="danger"
+                      onClick={() => {
+                        onDelete(t.id);
+                        setDeleting(null);
+                      }}
+                    >
+                      Eliminar
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </StudioDialog>
   );

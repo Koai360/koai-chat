@@ -265,6 +265,8 @@ export function StudioWorkspace({
     return () => void (open.current = false);
   }, []);
   const [recovering, setRecovering] = useState<string | null>(null);
+  /** Falso cuando el lienzo es tan bajo que la tarjeta de «generando» no se dibuja. */
+  const [busyFits, setBusyFits] = useState(true);
   /** Cómo terminó lo último que se pidió aquí: lo cuenta el logotipo. */
   const [outcome, setOutcome] = useState<NoaLogoState>("idle");
   /** Para revisar, a mitad de un envío, que las referencias sigan en el proyecto. */
@@ -1496,6 +1498,7 @@ export function StudioWorkspace({
             onAddImages={pickFiles}
             onDropFiles={(files) => void addImages(Array.from(files))}
             onChat={focusPrompt}
+            onBusyFits={setBusyFits}
             busy={
               live && (
                 <StudioBusy title={busyTitle} detail="Puede tardar unos minutos. Si sales del lienzo, sigue en el servidor.">
@@ -1525,6 +1528,7 @@ export function StudioWorkspace({
             onDiscardTool={(messageId) => editThread((t) => decideOffer(t, messageId, "discarded"))}
             unconfirmed={busy && !live}
             busyTitle={busyTitle}
+            recoverHere={!busyFits}
             recovering={recovering}
             saved={saved}
             onDismissPending={() => {

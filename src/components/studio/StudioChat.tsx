@@ -83,6 +83,8 @@ export interface StudioChatProps {
   unconfirmed: boolean;
   /** La herramienta de IA en curso; sin ella se está creando una imagen. */
   busyTitle?: string;
+  /** En el lienzo no cabe la tarjeta: «Recuperar resultado» se ofrece aquí. */
+  recoverHere: boolean;
   /** Solicitud por la que se está preguntando al servidor. */
   recovering: string | null;
   /** Dónde queda guardado el trabajo. */
@@ -113,7 +115,7 @@ export interface StudioChatProps {
 
 /** Conversación del hilo y compositor con las referencias `@Imagen N`. */
 export function StudioChat(props: StudioChatProps) {
-  const { project, thread, plan, busy, asking, mode, unconfirmed, recovering, saved, prompt } = props;
+  const { project, thread, plan, busy, asking, mode, unconfirmed, recovering, recoverHere, saved, prompt } = props;
   const box = useRef<HTMLDivElement>(null);
   const hasKeyboard = useMediaQuery("(pointer: fine)");
   /** Se acaba de escribir una arroba: se ofrecen las imágenes. */
@@ -145,7 +147,7 @@ export function StudioChat(props: StudioChatProps) {
     const el = box.current;
     if (el && thread.messages.length) el.scrollTop = el.scrollHeight;
   };
-  useEffect(toEnd, [thread.messages.length, thread.id, busy, asking]);
+  useEffect(toEnd, [thread.messages.length, thread.id, busy, asking, recoverHere]);
 
   const recover = (requestId: string | undefined) =>
     requestId &&
@@ -315,6 +317,7 @@ export function StudioChat(props: StudioChatProps) {
           <div className="nx-answer" role="status">
             <img src="/brand/noa-wordmark.svg" alt="NOA" draggable={false} />
             <p className="nx-thinking">{props.busyTitle ?? "Creando en el lienzo…"}</p>
+            {recoverHere && <div className="nx-actions">{recover(thread.pending)}</div>}
           </div>
         )}
         {unconfirmed && (

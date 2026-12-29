@@ -226,20 +226,33 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
       await ctx.close();
     });
 
-  test("generando con el teléfono apaisado: en un lienzo diminuto el botón sigue a mano", async () => {
-    const { ctx, page, card, canvas, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-    await page.setViewportSize({ width: 667, height: 375 });
-    await page.waitForTimeout(400);
-    const recover = card.getByRole("button", { name: "Recuperar resultado" });
-    const [button, area] = [await recover.boundingBox(), await canvas.boundingBox()];
-    assert.ok(area.height < 150, "es el caso del lienzo diminuto");
-    assert.ok(button.y >= area.y && button.y + button.height <= area.y + area.height, "el botón entero dentro del lienzo");
-    await recover.click({ trial: true });
-    await shot(page, "mob-busy-apaisado");
-    finish();
-    await card.waitFor({ state: "detached" });
-    await ctx.close();
-  });
+  for (const [where, shrink] of [
+    ["el teléfono apaisado", (page) => page.setViewportSize({ width: 667, height: 375 })],
+    ["la conversación al 75 %", async (page, work) => {
+      const handle = work.getByRole("separator", { name: "Tamaño de la conversación" });
+      for (let i = 0; i < 10; i++) await handle.press("ArrowUp");
+    }],
+  ])
+    test(`generando con ${where}: el dock queda libre y se recupera desde el chat`, async () => {
+      const { ctx, page, work, card, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+      await shrink(page, work);
+      // La tarjeta no cabe: se quita del lienzo y el botón pasa a la conversación.
+      await card.waitFor({ state: "detached" });
+      const recover = work.locator(".nx-panel").getByRole("button", { name: "Recuperar resultado" });
+      await recover.click({ trial: true });
+      await shot(page, `mob-busy-bajo-${where.includes("apaisado") ? "apaisado" : "chat75"}`);
+      const mark = work.getByRole("button", { name: "Marcar", exact: true });
+      if (where.includes("75")) {
+        await mark.click();
+        assert.equal(await work.getByRole("group", { name: "Tablero del proyecto" }).getAttribute("data-tool"), "mark");
+        // Marcando, la conversación se aparta y la tarjeta vuelve al lienzo.
+        await card.getByRole("button", { name: "Recuperar resultado" }).waitFor();
+      }
+      finish();
+      await work.locator("#nxBusy").waitFor({ state: "detached" });
+      await work.locator(".nx-thinking").waitFor({ state: "detached" });
+      await ctx.close();
+    });
 
   test("generando en el teléfono con el lienzo vacío: el lienzo se abre y la tarjeta no tapa las barras", async () => {
     const { ctx, page, card, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });

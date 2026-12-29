@@ -47,8 +47,8 @@ const TOP_BAR = 60;
 const BUSY_CARD = 290;
 /** Por debajo de este alto, en un lienzo angosto la tarjeta necesita el piso del zoom. */
 const BUSY_NEEDS_ZOOM_FLOOR = 560;
-/** Con menos hueco entre las barras, la tarjeta pasa por encima de ellas: su botón tiene que verse. */
-const BUSY_MIN_GAP = 90;
+/** Con menos hueco entre las barras la tarjeta no se dibuja: taparía el dock. El chat ofrece recuperar. */
+const BUSY_MIN_GAP = 72;
 /** Alto que ocupa la etiqueta de una pieza encima de la imagen, en px de pantalla. */
 const TAG = 49;
 const CHECKERS = "conic-gradient(#353539 25%, #26262c 0 50%, #353539 0 75%, #26262c 0)";
@@ -99,6 +99,7 @@ export function StudioCanvas({
   onDropFiles,
   onChat,
   busy,
+  onBusyFits,
 }: {
   /** Piezas visibles de la página abierta, del fondo al frente. */
   assets: StudioAsset[];
@@ -140,6 +141,8 @@ export function StudioCanvas({
   onChat: () => void;
   /** La tarjeta de lo que se está generando: flota sobre el lienzo, fuera de sus gestos. */
   busy?: ReactNode;
+  /** Si la tarjeta cabe entre las barras del lienzo. */
+  onBusyFits: (fits: boolean) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
@@ -462,12 +465,10 @@ export function StudioCanvas({
 
   // Centrada en el lienzo; si así chocara con las barras, en el hueco que dejan.
   const bars = Math.max(TOP_BAR, dockHeight);
-  const busyArea =
-    size.h - TOP_BAR - dockHeight < BUSY_MIN_GAP
-      ? { top: 0, bottom: 0, zIndex: 1 }
-      : size.h - bars * 2 >= BUSY_CARD
-        ? { top: bars, bottom: bars }
-        : { top: TOP_BAR, bottom: dockHeight };
+  const busyArea = size.h - bars * 2 >= BUSY_CARD ? { top: bars, bottom: bars } : { top: TOP_BAR, bottom: dockHeight };
+  // Sin medir todavía se da por hecho que cabe.
+  const busyFits = !dockHeight || size.h - TOP_BAR - dockHeight >= BUSY_MIN_GAP;
+  useEffect(() => onBusyFits(busyFits), [busyFits, onBusyFits]);
 
   const zoom = <ZoomBar zoom={view.k} onZoom={(k) => zoomTo(() => k)} onStep={(factor) => zoomTo((k) => k * factor)} onFit={fitAll} />;
 
@@ -675,7 +676,7 @@ export function StudioCanvas({
         </div>
       )}
 
-      {busy && (
+      {busy && busyFits && (
         <div className="nx-canvas-busy" style={busyArea}>
           {busy}
         </div>

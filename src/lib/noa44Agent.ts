@@ -351,7 +351,7 @@ export function proposalPlan(
   // Pidió SVG en Dirección y NOA dejó el motor abierto: desde cero, sólo uno lo entrega.
   const named = mentionedEngine(offer.prompt);
   const open = named ? named === "auto" : offer.engine === "auto";
-  const chosen: AgentEngine = open && format === "svg" && !offer.refs.length ? "recraftv4_vector" : offer.engine;
+  const chosen: AgentEngine = !open ? offer.engine : format === "svg" && !offer.refs.length ? "recraftv4_vector" : "auto";
   // Un vector se crea desde cero: las imágenes que NOA miró sin nombrarlas en el pedido no van. Manda el motor escrito en el texto.
   const vector = (named && named !== "auto" ? named : chosen) === "recraftv4_vector";
   const ids = offer.refs.filter((r) => !vector || mentions(offer.prompt).includes(tagNumber(r.tag))).map((r) => r.id);

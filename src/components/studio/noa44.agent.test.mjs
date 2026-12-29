@@ -705,6 +705,8 @@ test("SVG pedido en Dirección: una propuesta en Auto desde cero sale como vecto
   seen.thread.direction = s.thread.direction;
   const kept = proposalPlan(seen.project, seen.thread, { ...offer, engine: "recraftv4_vector", prompt: "@gpt Deja el fondo azul", refs: [{ id: "a", tag: "@Imagen 1" }] }).plan;
   assert.deepEqual([kept.engine, kept.operation, kept.refs.map((r) => r.id), kept.output.format], ["gpt-image-2.6-sunburst", "edit", ["a"], "png"]);
+  const auto = proposalPlan(seen.project, seen.thread, { ...offer, engine: "recraftv4_vector", prompt: "@auto Deja el fondo azul", refs: [{ id: "a", tag: "@Imagen 1" }] }).plan;
+  assert.deepEqual([auto.engine, auto.operation, auto.refs.map((r) => r.id), auto.output.format], ["gpt-image-2.6-sunburst", "edit", ["a"], "png"]);
   const raster = proposalPlan(s.project, s.thread, { ...offer, engine: "gpt-image-2.6" }).plan;
   assert.equal(raster.output.format, "png");
   assert.match(raster.warnings.join(" "), /pediste SVG y .* entrega PNG/);

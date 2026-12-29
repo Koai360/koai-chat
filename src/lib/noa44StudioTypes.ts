@@ -771,19 +771,20 @@ const OPENING =
 const TO_SVG = String.raw`(?:a|en|como)\s+(?:(?:un|formato|archivo)\s+)*(?:svg|vector(?:es)?)(?![\wáéíóúñ])`;
 const WORD_END = String.raw`(?![\wáéíóúñ])`;
 /** Una medida de archivo, la acepte Topaz o no: el pedido es el mismo. */
-const RESOLUTION = String.raw`(?:resoluci[oó]n|(?:\d+(?:[.,]\d+)?\s?(?:k|x|px|dpi)|[x×]\s?\d+)${WORD_END}|\d+(?:[.,]\d+)?\s?×)`;
-/** «Al doble» de la imagen; «el doble de luz» y «un 20 % el contraste» son cambios del dibujo. */
-const TIMES = String.raw`(?:\d+\s?(?:%|veces)|doble|triple|cu[aá]druple)(?!\s+(?:de\s(?!(?:su|lo)\s)|del\s(?!tama|original|ancho|alto|lado)|el\s|la\s|los\s|las\s))`;
+const SIZE = String.raw`(?:(?:\d+(?:[.,]\d+)?\s?(?:k|x|px|p[ií]xeles|dpi|%|veces)|[x×]\s?\d+|doble|triple|cu[aá]druple)(?![\wáéíóúñ])|\d+(?:[.,]\d+)?\s?[×%])`;
+/** Lo que puede seguir a la medida de una imagen entera. «300 px por arriba», «el doble de luz» y «un 20 % el contraste» son otra cosa. */
+const TAIL = String.raw`\s*(?:$|[,()]|(?:para|sin|y|con|por\s+favor|m[aá]s\s+grande|original)${WORD_END}|de\s+(?:su|lo|resoluci|ancho|alto|largo|lado)|del\s+(?:tama|original|ancho|alto|largo|lado|que))`;
+const RESOLUTION = String.raw`(?:resoluci[oó]n|${SIZE}${TAIL})`;
 const THE_IMAGE = String.raw`(?:(?:el|la|este|esta|mi)\s+)?(?:@imagen\s*\d+|foto(?:graf[ií]a)?|imagen|archivo|logo(?:tipo)?)${WORD_END}`;
 const VECTORIZES = new RegExp(String.raw`^(?:vector[ií](?:za(?!d|ci)|ce)|(?:convi[eé]rt|convert[ií]|p[aá]sa)[^.\n]{0,40}?\s${TO_SVG})`, "i");
 const ENLARGES = String.raw`^(?:ampl[ií][ae]|agr[aá]nda|aum[eé]nta|s[uú]be|esc[aá]la|upscale)[a-záéíóú]*`;
 /** La imagen entera y en seguida cuánto o para qué. Nada en medio: «amplía el logo del vaso a 600 px» es otra cosa. */
 const UPSCALES = new RegExp(
-  String.raw`${ENLARGES}\s*(?:${THE_IMAGE})?\s*(?:$|para\s+(?!que)|hasta\s|sin\s+perder|(?:(?:a|al|el|la|un|una|su|en|por)\s+)*(?:${RESOLUTION}|${TIMES}))`,
+  String.raw`${ENLARGES}\s*(?:${THE_IMAGE})?\s*(?:$|para\s+(?!que)|hasta\s|sin\s+perder|(?:(?:a|al|el|la|un|una|su|en|por)\s+)*${RESOLUTION})`,
   "i",
 );
 /** Extender un lado es editar la imagen. */
-const SIDES = /(?:^|\s)(?:hacia|arriba|abajo|lados?|costados?|bordes?|derech[ao]|izquierd[ao])(?![\wáéíóúñ])/i;
+const SIDES = /(?:^|\s)(?:hacia|arriba|abajo|lados?|costados?|bordes?|derech[ao]|izquierd[ao]|superior|inferior|esquinas?|parte)(?![\wáéíóúñ])/i;
 /** Con la imagen a la vista, «el logo» puede ser una parte del diseño. */
 const LOGO = new RegExp(String.raw`${ENLARGES}\s+(?:(?:el|este|mi)\s+)?logo(?:tipo)?${WORD_END}(?!\s+(?:a|en)\s)`, "i");
 /** «Aumenta el contraste» no habla del tamaño. */
@@ -792,12 +793,14 @@ const ENLARGING = new RegExp(ENLARGES, "i");
 /** Con la imagen a la vista: «@Imagen 1 en SVG», «hazla 4K». */
 const GIVE_IT = String.raw`^(?:(?:h[aá]z|d[aá]me|p[oó]n)?l[ao]s?\s+)?`;
 const AS_SVG = new RegExp(GIVE_IT + TO_SVG, "i");
-const AS_BIGGER = new RegExp(String.raw`${GIVE_IT}(?:(?:en|a|al)\s+)?(?:${RESOLUTION}|${TIMES})\s*$`, "i");
+const AS_BIGGER = new RegExp(String.raw`${GIVE_IT}(?:(?:en|a|al)\s+)?${SIZE}\s*$`, "i");
 const CUTS_OUT = /^(?:qu[ií]ta|elim[ií]na|borra|remueve|saca)[a-záéíóú]*\s+(?:todo\s+)?el\s+fondo\b/i;
 
 /** Las órdenes de un pedido, sin saludos. Sin imagen, lo que sigue a la primera frase suele ser el texto de la pieza. */
 const orders = (text: string, withImage: boolean): string[] => {
-  const all = text.split(/[.!?;\n]+(?!\d)/).map((part) => part.replace(OPENING, "").trim()).filter(Boolean);
+  // El motor nombrado sale entero, con su versión: «@gpt sunburst», «@nano banana 3».
+  const said = MENTIONS.reduce((left, [, re]) => left.replace(new RegExp(`${re.source}(?:\\s+(?:image|imagine|pro|lite|vector|v?\\d+(?:[.,]\\d+)?)(?![\\wáéíóúñ%×]))*`, "gi"), " "), text);
+  const all = said.split(/[.!?;\n]+(?!\d)/).map((part) => part.replace(OPENING, "").trim()).filter(Boolean);
   return withImage ? all : all.slice(0, 1);
 };
 
@@ -907,8 +910,9 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
   const { width: w, height: h } = output;
   if (engine.startsWith("gpt-image") && Math.max(w / h, h / w) <= 3) {
     const [realW, realH] = openAiSize(w, h).split("x").map(Number);
-    // Redondear a múltiplos de 16 (1080 → 1088) no cambia el encargo.
-    if (Math.abs(realW / w - 1) > 0.03 || Math.abs(realH / h - 1) > 0.03) warnings.push(`GPT Image no crea ${w} × ${h}: la imagen sale en ${realW} × ${realH} px.`);
+    const outside = w * h < 655_360 || w * h > 8_294_400 || Math.max(w, h) > 3840;
+    // Dentro de sus límites sólo redondea a múltiplos de 16 (1080 → 1088): no cambia el encargo.
+    if (outside || Math.abs(realW / w - 1) > 0.03 || Math.abs(realH / h - 1) > 0.03) warnings.push(`GPT Image no crea ${w} × ${h}: la imagen sale en ${realW} × ${realH} px.`);
   }
 
   const brand = project.brand;

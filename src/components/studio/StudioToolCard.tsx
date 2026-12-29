@@ -54,7 +54,14 @@ export function StudioToolCard({
             <dt>Herramienta</dt>
             <dd>
               {engineLabel(plan.engine)}
-              {offer.tool === "upscale_topaz" && ` · ${offer.scale ?? 2}× → ${asset.width * (offer.scale ?? 2)} × ${asset.height * (offer.scale ?? 2)} px`}
+              {offer.tool === "upscale_topaz" && (
+                <>
+                  {` · ${offer.scale ?? 2}× → `}
+                  <span className="whitespace-nowrap">
+                    {asset.width * (offer.scale ?? 2)} × {asset.height * (offer.scale ?? 2)} px
+                  </span>
+                </>
+              )}
             </dd>
           </div>
           <div>

@@ -75,7 +75,7 @@ function Segmented<T extends string | number>({
             aria-pressed={v === value}
             onClick={() => onChange(v)}
             className={cn(
-              "flex h-8 min-w-0 flex-1 items-center justify-center whitespace-nowrap rounded-[7px] px-1.5 text-[12px] transition-colors max-md:h-10",
+              "flex h-8 min-w-0 flex-1 items-center justify-center whitespace-nowrap rounded-[7px] px-1.5 text-[12px] transition-colors max-md:h-[40px]",
               v === value ? "bg-[#dee6ff] font-semibold text-[#10101a]" : "text-white/75 hover:bg-white/[0.07] hover:text-white",
             )}
           >
@@ -120,7 +120,7 @@ function Slider({
         step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="h-8 w-full accent-[var(--color-noa)] max-md:h-10"
+        className="h-8 w-full accent-[var(--color-noa)] max-md:h-[40px]"
       />
     </label>
   );
@@ -133,7 +133,7 @@ function Switch({ label, on, onChange }: { label: string; on: boolean; onChange:
       role="switch"
       aria-checked={on}
       onClick={() => onChange(!on)}
-      className="flex min-h-9 w-full items-center justify-between gap-3 text-left text-[13px] text-white/90 max-md:min-h-10"
+      className="flex min-h-9 w-full items-center justify-between gap-3 text-left text-[13px] text-white/90 max-md:min-h-[40px]"
     >
       {label}
       <span aria-hidden className={cn("relative h-5 w-9 shrink-0 rounded-full transition-colors", on ? "bg-[var(--color-noa)]" : "bg-[#303036]")}>
@@ -215,7 +215,7 @@ export function NoteDialog({
                   key={p.name}
                   type="button"
                   onClick={() => applyPreset(p)}
-                  className="h-8 rounded-full border border-[#303036] px-3 text-[12px] text-white/85 hover:border-[#8bbaff] hover:text-white max-md:h-10"
+                  className="h-8 rounded-full border border-[#303036] px-3 text-[12px] text-white/85 hover:border-[#8bbaff] hover:text-white max-md:h-[40px]"
                 >
                   {p.name}
                 </button>
@@ -406,16 +406,16 @@ export function PieceSheet({
       onClose={onClose}
       footer={
         <>
-          <Button type="button" size="sm" className="max-md:h-10" leadingIcon={<Pencil className="size-4" />} onClick={onRename}>
+          <Button type="button" size="sm" className="max-md:h-[40px]" leadingIcon={<Pencil className="size-4" />} onClick={onRename}>
             Renombrar
           </Button>
-          <Button type="button" size="sm" className="max-md:h-10" leadingIcon={<Scan className="size-4" />} onClick={onLocate}>
+          <Button type="button" size="sm" className="max-md:h-[40px]" leadingIcon={<Scan className="size-4" />} onClick={onLocate}>
             Ver en el lienzo
           </Button>
-          <Button type="button" size="sm" className="max-md:h-10" title={vector ? "Descargar SVG" : "Descargar PNG"} leadingIcon={<Download className="size-4" />} onClick={onDownload}>
+          <Button type="button" size="sm" className="max-md:h-[40px]" title={vector ? "Descargar SVG" : "Descargar PNG"} leadingIcon={<Download className="size-4" />} onClick={onDownload}>
             Descargar
           </Button>
-          <Button type="button" size="sm" variant="primary" className="max-md:h-10" leadingIcon={<Shuffle className="size-4" />} onClick={onRemix}>
+          <Button type="button" size="sm" variant="primary" className="max-md:h-[40px]" leadingIcon={<Shuffle className="size-4" />} onClick={onRemix}>
             Remix
           </Button>
         </>
@@ -432,7 +432,7 @@ export function PieceSheet({
                   aria-pressed={a === asset}
                   onClick={() => a !== asset && onOpen(a.id)}
                   className={cn(
-                    "h-8 shrink-0 rounded-full border px-3 text-[12px] max-md:h-10",
+                    "h-8 shrink-0 rounded-full border px-3 text-[12px] max-md:h-[40px]",
                     a === asset
                       ? "border-[var(--color-noa)] bg-[var(--color-noa)] font-semibold text-black"
                       : "border-[var(--color-border-hi)] text-white/80 hover:bg-white/[0.06]",
@@ -475,7 +475,7 @@ export function PieceSheet({
                   max={100}
                   value={divider}
                   onChange={(e) => setDivider(Number(e.target.value))}
-                  className="h-10 accent-[var(--color-noa)]"
+                  className="h-10 max-md:h-[40px] accent-[var(--color-noa)]"
                 />
               </label>
             </div>
@@ -491,7 +491,7 @@ export function PieceSheet({
                     title="Copiar color"
                     aria-label={`Copiar ${c.toUpperCase()}`}
                     onClick={() => void copyText(c.toUpperCase(), `${c.toUpperCase()} copiado`)}
-                    className="flex h-10 min-w-0 items-center gap-2 rounded-[10px] border border-[#25252b] bg-[#111114] pl-1.5 pr-2 text-left hover:border-[#8bbaff]"
+                    className="flex h-10 max-md:h-[40px] min-w-0 items-center gap-2 rounded-[10px] border border-[#25252b] bg-[#111114] pl-1.5 pr-2 text-left hover:border-[#8bbaff]"
                   >
                     <span aria-hidden className="size-7 shrink-0 rounded-[7px] border border-white/15" style={{ background: c }} />
                     <span className="truncate font-[family-name:var(--font-mono)] text-[11.5px] text-white/90">{c.toUpperCase()}</span>
@@ -539,7 +539,7 @@ export function PieceSheet({
                       setTimeout(() => setCopied(false), 1600);
                     })
                   }
-                  className="flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] text-[#8bbaff] hover:bg-white/[0.06] max-md:h-10"
+                  className="flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] text-[#8bbaff] hover:bg-white/[0.06] max-md:h-[40px]"
                 >
                   {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                   {copied ? "Copiado" : "Copiar prompt"}

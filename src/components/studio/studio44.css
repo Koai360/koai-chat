@@ -923,6 +923,10 @@
   }
 }
 @media (max-width: 767px) {
+  /* Aprobar o descartar algo que se cobra: blanco cómodo para el dedo. */
+  .nx-proposal .nx-actions button {
+    min-height: 40px;
+  }
   .nx-head {
     height: calc(48px + env(safe-area-inset-top));
     justify-content: space-between;

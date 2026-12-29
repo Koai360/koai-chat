@@ -235,7 +235,7 @@ export function LayersPopover({
   onShift: (id: string, by: 1 | -1) => void;
 }) {
   const small =
-    "flex size-8 shrink-0 items-center justify-center rounded-lg text-white/65 hover:bg-white/[0.08] hover:text-white disabled:opacity-25 max-md:size-10";
+    "flex size-8 shrink-0 items-center justify-center rounded-lg text-white/65 hover:bg-white/[0.08] hover:text-white disabled:opacity-25 max-md:size-[40px]";
   return (
     <Popover.Root modal>
       <Popover.Trigger asChild>

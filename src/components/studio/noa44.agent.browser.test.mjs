@@ -1,6 +1,7 @@
 // Modo Agente con la app real y la API simulada (nada sale de esta máquina ni se cobra).
 // PLAYWRIGHT=/ruta/a/node_modules/playwright [CAPTURAS=/carpeta] node --test src/components/studio/noa44.agent.browser.test.mjs
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,7 @@ const DESK = { viewport: { width: 1440, height: 900 } };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 const COMPARE =
   "**@Imagen 1** es un retrato cálido: la luz entra de costado y el producto queda en segundo plano.\n\n**@Imagen 2** es más gráfica. El fondo oscuro separa la figura y se lee mejor en un teléfono.\n\nPara un anuncio elegiría @Imagen 2. Si quieres, te preparo una versión que combine las dos.";
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 600" width="480" height="600"><path fill="#10162e" d="M0 0h480v600H0z"/><circle cx="330" cy="170" r="62" fill="#d1ff03"/><path fill="#05070f" d="M90 600 240 260l150 340z"/></svg>';
 const answer = (extra = {}) => ({ action: "reply", reply: COMPARE, canvas_command: null, proposal: null, ...extra });
 const propose = (extra = {}) =>
   answer({
@@ -26,6 +28,13 @@ const propose = (extra = {}) =>
       prompt: "Convierte @Imagen 2 en una escena nocturna con luz de neón lateral. Conserva igual la figura y el encuadre de @Imagen 2.",
       engine: "gpt-image-2.6", format: "4:5", ref_tags: ["@Imagen 2"], needs_mask: false, ...extra,
     },
+  });
+/** NOA propone una herramienta: todavía no se cobra nada. */
+const useTool = (tool = "upscale_topaz", extra = {}) =>
+  answer({
+    action: "tool_action",
+    reply: "Para una valla conviene ampliar @Imagen 2. Revísalo antes de aplicarlo.",
+    tool_proposal: { tool, ref_tag: "@Imagen 2", summary: "Ampliar @Imagen 2 a 4× para impresión grande", ...(tool === "upscale_topaz" && { scale: 4, model: "topaz-wonder-3.5" }), ...extra },
   });
 let server, browser, base;
 const errors = [];
@@ -80,6 +89,8 @@ async function open(device = DESK, { pieces = 2 } = {}) {
     const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
     const json = (body, status = 200) => route.fulfill({ status, headers, json: body });
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    // El CDN y la descarga de la app, que pasa por el servidor.
+    if ((url.searchParams.get("url") ?? url.pathname).endsWith(".svg")) return route.fulfill({ contentType: "image/svg+xml", headers, body: SVG });
     if (url.hostname === "cdn.koai360.com") return route.fulfill({ contentType: "image/png", headers, body: Buffer.from(api.png, "base64") });
     if (url.pathname === "/api/noa44/charges") return json({ items: [], open_orders: [] });
     if (url.pathname.startsWith("/api/noa44/")) {
@@ -95,7 +106,7 @@ async function open(device = DESK, { pieces = 2 } = {}) {
       if (path === "plans") return json({ plan_id: "66666666-6666-4666-8666-666666666666" }, 201);
       if (path === "orders") return json({ order_id: "o-1", status: "reserved", result: null }, 201);
       if (path.endsWith("/render"))
-        return json({ image_generated: true, image_url: "https://cdn.koai360.com/noa/res.png", asset_id: RESULT, model: "gpt-image-2.6-sunburst", width: 1088, height: 1360 });
+        return json({ image_generated: true, image_url: "https://cdn.koai360.com/noa/res.png", asset_id: RESULT, model: "gpt-image-2.6-sunburst", width: 1088, height: 1360, ...api.result });
     }
     if (url.pathname === "/api/noa/flags") return json({ flags: {}, ttl: 60 });
     return url.hostname.startsWith("api.") ? json({ items: [], conversations: [] }) : route.abort();
@@ -124,6 +135,8 @@ const question = async (work, text) => {
   await askNoa(work).click();
 };
 const settled = (page) => page.evaluate(() => document.fonts.ready.then(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)))));
+/** Terminó la entrada de un diálogo: antes, sus medidas salen encogidas. */
+const still = (dialog) => dialog.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)).then(() => undefined));
 
 describe("Modo Agente", { concurrency: 3 }, () => {
   test("pregunta con dos imágenes: responde en texto, con sus dos referencias y sin plan, orden ni render", async () => {
@@ -513,6 +526,286 @@ describe("Modo Agente", { concurrency: 3 }, () => {
     assert.ok(box.x >= 0 && box.x + box.width <= 390);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/mob-agente-proposal.png` });
     await ctx.close();
+  });
+});
+
+describe("Herramientas con IA y seis motores", { concurrency: 3 }, () => {
+  const apply = (work) => work.getByRole("button", { name: "Aplicar en el lienzo (se cobra)" });
+  const actions = (work) => work.getByRole("toolbar", { name: "Acciones de la pieza" });
+  const pickPiece = async (work, n = 0) => {
+    await work.locator("[data-asset] > button").nth(n).click();
+    await actions(work).waitFor();
+  };
+  const once = ["plans", "orders", "orders/o-1/render"];
+  const shoot = async (page, name) => {
+    if (!SHOTS) return;
+    await settled(page);
+    await page.waitForTimeout(350); // la entrada del diálogo o del menú
+    await page.screenshot({ path: `${SHOTS}/${name}.png` });
+  };
+  const imageMode = async (page, work) => {
+    await work.getByRole("button", { name: "Modo: Agente" }).click();
+    await page.getByRole("menuitem", { name: /^Imagen/ }).click();
+  };
+
+  test("selector: Auto y seis motores, sin Topaz; FLUX 3 viaja con su operación y su tamaño", async () => {
+    const { ctx, page, work, api } = await open(DESK, { pieces: 0 });
+    await imageMode(page, work);
+    await work.getByRole("button", { name: /^Motor de imagen/ }).click();
+    const names = await page.getByRole("menuitem").allInnerTexts();
+    assert.equal(names.length, 7, names.join(" | "));
+    for (const name of ["Auto", "GPT Image 2.6", "Nano Banana 3", "Recraft V4", "FLUX 3", "Grok"]) assert.ok(names.some((n) => n.includes(name)), name);
+    assert.ok(!names.some((n) => /topaz/i.test(n)));
+    await shoot(page, "desk-selector-motores");
+    await page.getByRole("menuitem", { name: /FLUX 3/ }).click();
+    await prompt(work).fill("Un afiche");
+    await work.getByRole("button", { name: "Crear imagen (se cobra)" }).click();
+    await work.locator(".nx-answer .nx-row img").waitFor();
+    assert.deepEqual(paid(api), once);
+    assert.equal(api.bodies.plans.engine, "flux-3-image");
+    assert.equal(api.bodies.plans.operation, "create");
+    assert.equal(typeof api.bodies.projects.client_key, "string");
+    await ctx.close();
+  });
+
+  test("Recraft V4 Vector: con una imagen de referencia avisa y no envía; sin ella entrega un SVG real que se descarga como SVG", async () => {
+    const { ctx, page, work, api } = await open(DESK, { pieces: 1 });
+    await imageMode(page, work);
+    await work.getByRole("button", { name: /^Motor de imagen/ }).click();
+    await page.getByRole("menuitem", { name: /Recraft V4/ }).click();
+    await pickPiece(work);
+    await prompt(work).fill("Un logo como @Imagen 1");
+    await work.getByText("Recraft V4 Vector crea desde cero, sin referencias.").waitFor();
+    await work.getByRole("button", { name: "Crear imagen (se cobra)" }).click();
+    await page.waitForTimeout(400);
+    assert.deepEqual(paid(api), []);
+
+    await page.keyboard.press("Escape");
+    await work.getByRole("button", { name: "Nuevo hilo" }).click();
+    await work.getByRole("button", { name: /^Motor de imagen/ }).click();
+    await page.getByRole("menuitem", { name: /Recraft V4/ }).click();
+    api.result = { image_url: "https://cdn.koai360.com/noa/logo.svg", model: "recraftv4_vector", width: 1024, height: 1024 };
+    await prompt(work).fill("Un logo de panadería");
+    await work.getByRole("button", { name: "Crear imagen (se cobra)" }).click();
+    await work.locator(".nx-answer .nx-row img").waitFor();
+    assert.equal(api.bodies.plans.engine, "recraftv4_vector");
+    await work.locator('[data-asset] img[src$=".svg"]').waitFor();
+    const drawn = work.locator("[data-asset]").filter({ has: page.locator('img[src$=".svg"]') });
+    if (!(await actions(work).getByRole("button", { name: "Descargar SVG" }).count())) await drawn.locator("> button").first().click();
+    // Un SVG ya es vector: ese botón no aparece.
+    assert.equal(await actions(work).getByRole("button", { name: "Vectorizar a SVG" }).count(), 0);
+    const [file] = await Promise.all([page.waitForEvent("download"), actions(work).getByRole("button", { name: "Descargar SVG" }).click()]);
+    assert.match(file.suggestedFilename(), /\.svg$/);
+    assert.equal(await readFile(await file.path(), "utf8"), SVG);
+    await ctx.close();
+  });
+
+  test("Ampliar con Topaz: elegir no cobra; al confirmar sale un solo pedido con modelo, medida y operación", async () => {
+    const { ctx, page, work, api } = await open(DESK, { pieces: 1 });
+    await prompt(work).fill("lo que estaba escribiendo");
+    await pickPiece(work);
+    await actions(work).getByRole("button", { name: "Ampliar" }).click();
+    const dialog = page.getByRole("dialog", { name: "Ampliar imagen" });
+    await dialog.getByRole("tab", { name: /Topaz AI/ }).click();
+    await dialog.getByRole("group", { name: "Modelo de Topaz" }).getByRole("button", { name: /Recover 3/ }).click();
+    await dialog.getByRole("group", { name: "Tamaño final" }).getByRole("button", { name: /4×/ }).click();
+    await dialog.getByText("480 × 600 px → 1920 × 2400 px").waitFor();
+    await shoot(page, "desk-topaz-dialog");
+    await page.waitForTimeout(300);
+    assert.deepEqual(api.calls, []);
+    api.result = { model: "topaz-recover-3", width: 1920, height: 2400 };
+    await dialog.getByRole("button", { name: "Ampliar con Topaz AI (se cobra)" }).dblclick();
+    await work.locator(".nx-answer .nx-row img").waitFor();
+    assert.deepEqual(paid(api), once);
+    const { plans } = api.bodies;
+    assert.deepEqual([plans.engine, plans.operation, plans.output], ["topaz-recover-3", "upscale", { count: 1, w: 1920, h: 2400 }]);
+    assert.equal(plans.refs.length, 1);
+    // La ampliada queda junto a la original y el borrador sigue donde estaba.
+    assert.equal(await work.locator("[data-asset]").count(), 2);
+    assert.equal(await prompt(work).inputValue(), "lo que estaba escribiendo");
+    await ctx.close();
+  });
+
+  test("Quitar fondo con IA: la versión local sigue gratis y Recraft sólo se pide con su botón", async () => {
+    const { ctx, page, work, api } = await open(DESK, { pieces: 1 });
+    await pickPiece(work);
+    await actions(work).getByRole("button", { name: "Quitar fondo" }).click();
+    const dialog = page.getByRole("dialog", { name: "Quitar fondo" });
+    await dialog.getByRole("button", { name: "Guardar copia" }).waitFor();
+    await dialog.getByRole("tab", { name: /Recraft IA/ }).click();
+    await dialog.getByText("PNG transparente de 480 × 600 px").waitFor();
+    await shoot(page, "desk-cut-ia-dialog");
+    assert.deepEqual(api.calls, []);
+    api.result = { model: "recraft", width: 480, height: 600 };
+    await dialog.getByRole("button", { name: "Quitar fondo IA · Recraft (se cobra)" }).click();
+    await work.locator(".nx-answer .nx-row img").waitFor();
+    assert.deepEqual(paid(api), once);
+    assert.deepEqual([api.bodies.plans.engine, api.bodies.plans.operation], ["Recraft · quitar fondo", "remove_bg"]);
+    await ctx.close();
+  });
+
+  test("Vectorizar: el botón de la barra y el de la ficha piden confirmación; el resultado es un SVG", async () => {
+    const { ctx, page, work, api } = await open(DESK, { pieces: 1 });
+    await pickPiece(work);
+    const dialog = page.getByRole("dialog", { name: "Vectorizar a SVG" });
+    await actions(work).getByRole("button", { name: "Vectorizar a SVG" }).click();
+    await dialog.waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await actions(work).getByRole("button", { name: "Ficha y versiones" }).click();
+    const tools = page.getByRole("dialog", { name: /^Ficha/ }).getByRole("region", { name: "Herramientas" });
+    assert.deepEqual(await tools.getByRole("button").allInnerTexts(), ["Ampliar", "Quitar fondo", "Vectorizar a SVG"]);
+    await shoot(page, "desk-ficha-vectorizar");
+    await tools.getByRole("button", { name: "Vectorizar a SVG" }).click();
+    await dialog.getByText("480 × 600 px → SVG escalable").waitFor();
+    await page.waitForTimeout(300);
+    assert.deepEqual(api.calls, []);
+    api.result = { image_url: "https://cdn.koai360.com/noa/vector.svg", model: "recraft", width: 480, height: 600 };
+    await dialog.getByRole("button", { name: "Vectorizar a SVG con Recraft (se cobra)" }).click();
+    await work.locator('[data-asset] img[src$=".svg"]').waitFor();
+    assert.deepEqual(paid(api), once);
+    assert.deepEqual([api.bodies.plans.engine, api.bodies.plans.operation], ["Recraft · vectorización", "vectorize"]);
+    await ctx.close();
+  });
+
+  test("tarjeta de herramienta: no cobra al llegar, un doble toque es un pedido y descartar no cobra", async () => {
+    const { ctx, page, work, api } = await open();
+    api.answer = useTool();
+    await question(work, "Quiero @Imagen 2 para una valla");
+    const card = work.getByRole("group", { name: /^Herramienta propuesta:/ });
+    await card.waitFor();
+    assert.match(await card.innerText(), /Topaz Wonder 3\.5 · 4× → 1920 × 2400 px[\s\S]*480 × 600 px/);
+    const look = api.bodies.agent.refs[0];
+    assert.deepEqual([look.width, look.height, look.is_sketch], [480, 600, false]);
+    assert.deepEqual(paid(api), []);
+    await shoot(page, "desk-agente-tool-card");
+    await work.getByRole("button", { name: "Descartar" }).click();
+    await work.getByText("Herramienta descartada · sin cargos").waitFor();
+    assert.equal(await apply(work).count(), 0);
+    assert.deepEqual(paid(api), []);
+
+    await question(work, "Sí, amplía @Imagen 2");
+    api.result = { model: "topaz-wonder-3.5", width: 1920, height: 2400 };
+    await apply(work).dblclick();
+    await work.locator(".nx-answer .nx-row img").waitFor();
+    await work.getByText("Herramienta aprobada").waitFor();
+    assert.deepEqual(paid(api), once);
+    assert.deepEqual([api.bodies.plans.engine, api.bodies.plans.operation, api.bodies.plans.output], ["topaz-wonder-3.5", "upscale", { count: 1, w: 1920, h: 2400 }]);
+    assert.deepEqual(api.bodies.plans.refs.map((r) => r.id), [uploaded(1)]);
+    await ctx.close();
+  });
+
+  test("tarjeta de herramienta en dos pestañas: la segunda no la cobra", async () => {
+    const { ctx, page, work, api } = await open();
+    api.answer = useTool("remove_bg", { summary: "Quitar el fondo de @Imagen 2" });
+    await question(work, "Quita el fondo de @Imagen 2 para un catálogo");
+    await apply(work).waitFor();
+    await page.waitForTimeout(800);
+    const tab = await ctx.newPage();
+    await tab.goto(`${base}#/creacion-imagenes`);
+    await tab.getByTitle("Campaña").click({ timeout: 40_000 });
+    const there = tab.getByRole("dialog", { name: /^Lienzo de Campaña/ });
+    await apply(there).waitFor();
+    await apply(work).click();
+    await work.locator(".nx-answer .nx-row img").waitFor();
+    await page.waitForTimeout(800);
+    assert.deepEqual(paid(api), once);
+    await apply(there).click();
+    await there.getByText("ya se aprobó en otra pestaña").waitFor();
+    assert.equal(await apply(there).count(), 0);
+    assert.deepEqual(paid(api), once);
+    await ctx.close();
+  });
+
+  test("tarjeta de herramienta: si el servidor no acepta el plan, vuelve a estar disponible y no hubo orden", async () => {
+    const { ctx, work, api } = await open();
+    api.answer = useTool("vectorize_svg", { summary: "Vectorizar @Imagen 2" });
+    await question(work, "Pasa @Imagen 2 a vector");
+    await ctx.route("**/api/noa44/plans", (route) =>
+      route.fulfill({ status: 422, headers: { "access-control-allow-origin": "*" }, json: { detail: "Motor no reconocido." } }));
+    await apply(work).click();
+    await work.locator('[data-tone="error"]').getByText("La propuesta sigue disponible").waitFor();
+    assert.ok(await apply(work).isEnabled());
+    assert.ok(!paid(api).includes("orders"));
+    await ctx.close();
+  });
+
+  test("proyecto privado: las tres herramientas con IA dicen por qué no y no sale ni una llamada", async () => {
+    const ctx = await browser.newContext(DESK);
+    ctx.setDefaultTimeout(15_000);
+    ctx.on("page", (p) => p.on("pageerror", (e) => errors.push(e.message)));
+    const calls = [];
+    await ctx.route((url) => url.pathname.startsWith("/api/"), (route) => (calls.push(route.request().url()), route.abort()));
+    const page = await ctx.newPage();
+    await page.goto(`${base}src/components/studio/noa44.harness.html?privado`);
+    const work = page.getByRole("dialog", { name: "Lienzo de Privado", exact: true });
+    await work.waitFor({ timeout: 40_000 });
+    const data = await scene(page, true);
+    await work.locator("input[type=file]").setInputFiles([{ name: "noche.png", mimeType: "image/png", buffer: Buffer.from(data, "base64") }]);
+    await work.locator("[data-asset]").waitFor();
+    await pickPiece(work);
+    for (const [button, title, tab, run] of [
+      ["Ampliar", "Ampliar imagen", /Topaz AI/, "Ampliar con Topaz AI (se cobra)"],
+      ["Quitar fondo", "Quitar fondo", /Recraft IA/, "Quitar fondo IA · Recraft (se cobra)"],
+      ["Vectorizar a SVG", "Vectorizar a SVG", null, "Vectorizar a SVG con Recraft (se cobra)"],
+    ]) {
+      await actions(work).getByRole("button", { name: button }).click();
+      const dialog = page.getByRole("dialog", { name: title });
+      if (tab) await dialog.getByRole("tab", { name: tab }).click();
+      await dialog.getByRole("alert").getByText("Los proyectos privados no salen a proveedores externos").waitFor();
+      assert.ok(await dialog.getByRole("button", { name: run }).isDisabled(), title);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+    }
+    assert.deepEqual(calls, []);
+    await ctx.close();
+  });
+
+  test("teléfono: barra, diálogos y tarjeta con controles de 40 px o más y sin desbordes, también a 320 px", async () => {
+    for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 640 }]) {
+      const { ctx, page, work, api } = await open({ ...PHONE, viewport });
+      /** Cada control mide 40 px o más de alto y cabe a lo ancho; un carril que se desliza puede seguir fuera. */
+      const touch = async (scope, slides = false) => {
+        await settled(page);
+        for (const button of await scope.getByRole("button").or(scope.getByRole("tab")).all()) {
+          if (!(await button.isVisible())) continue;
+          const [box, name] = [await button.boundingBox(), (await button.getAttribute("aria-label")) ?? (await button.innerText())];
+          assert.ok(box.height >= 40 && box.width >= 40, `${name}: ${box.width}×${box.height}`);
+          if (!slides) assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, `${name} se sale a ${viewport.width}`);
+        }
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "la página se desborda");
+      };
+      api.answer = useTool();
+      await question(work, "Quiero @Imagen 2 para una valla");
+      const card = work.getByRole("group", { name: /^Herramienta propuesta:/ });
+      await card.waitFor();
+      await touch(card.locator(".nx-actions"));
+      await apply(work).scrollIntoViewIfNeeded();
+      if (viewport.width === 390) await shoot(page, "mob-agente-tool-card");
+      const back = work.getByRole("button", { name: /^(Lienzo|Ver lienzo|Cerrar chat|Ocultar chat)/ });
+      if (await back.count()) await back.first().click();
+      await pickPiece(work);
+      await touch(actions(work), true);
+      if (viewport.width === 390) await shoot(page, "mob-estudio-pro");
+      for (const [button, title, tab] of [["Ampliar", "Ampliar imagen", /Topaz AI/], ["Quitar fondo", "Quitar fondo", /Recraft IA/], ["Vectorizar a SVG", "Vectorizar a SVG", null]]) {
+        await actions(work).getByRole("button", { name: button }).click();
+        const dialog = page.getByRole("dialog", { name: title });
+        if (tab) await dialog.getByRole("tab", { name: tab }).click();
+        await still(dialog);
+        await touch(dialog);
+        if (viewport.width === 390) await shoot(page, `mob-${title.split(" ")[0].toLowerCase()}`);
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "detached" });
+      }
+      await actions(work).getByRole("button", { name: "Ficha y versiones" }).click();
+      const sheet = page.getByRole("dialog", { name: /^Ficha/ });
+      await sheet.getByRole("region", { name: "Herramientas" }).waitFor();
+      await still(sheet);
+      await touch(sheet);
+      if (viewport.width === 390) await shoot(page, "mob-ficha");
+      assert.deepEqual(paid(api), []);
+      await ctx.close();
+    }
   });
 });
 

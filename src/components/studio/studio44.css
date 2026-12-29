@@ -650,6 +650,18 @@
 #nxBusy button {
   pointer-events: auto;
 }
+/* Solo cabe el botón: queda suelto. */
+@container (max-height: 70px) {
+  .nx-canvas-busy #nxBusy {
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+  #nxBusy b {
+    display: none;
+  }
+}
 /* Marcando o dibujando mandan las piezas: la tarjeta se trasluce; su botón no. */
 :is([data-tool="mark"], [data-tool="draw"]) ~ .nx-canvas-busy #nxBusy {
   border-color: #42425673;

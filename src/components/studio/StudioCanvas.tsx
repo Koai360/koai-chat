@@ -47,8 +47,8 @@ const TOP_BAR = 60;
 const BUSY_CARD = 290;
 /** Por debajo de este alto, con el zoom apilado en el dock, la tarjeta necesita ese piso. */
 const BUSY_NEEDS_ZOOM_FLOOR = 560;
-/** Con menos hueco entre las barras la tarjeta no se dibuja: taparía el dock. El chat ofrece recuperar. */
-const BUSY_MIN_GAP = 72;
+/** Entre las barras debe caber al menos el botón; si no, la tarjeta no se dibuja y el chat ofrece recuperar. */
+const BUSY_MIN_GAP = 34;
 /** Alto que ocupa la etiqueta de una pieza encima de la imagen, en px de pantalla. */
 const TAG = 49;
 const CHECKERS = "conic-gradient(#353539 25%, #26262c 0 50%, #353539 0 75%, #26262c 0)";
@@ -712,7 +712,10 @@ export function StudioCanvas({
           </p>
         )}
         {tool === "draw" && penBar(size.w < (coarse ? 900 : 780))}
-        <TapBar tool={tool} multi={multi} onTool={onTool} onMulti={onMulti} onChat={onChat} />
+        {/* Lo mismo, con la barra del lápiz abierta: se sale del modo desde las herramientas. */}
+        {!(busy && tool === "draw" && !short && size.h < BUSY_NEEDS_ZOOM_FLOOR) && (
+          <TapBar tool={tool} multi={multi} onTool={onTool} onMulti={onMulti} onChat={onChat} />
+        )}
         {!short && (
           <ToolsBar
             tool={tool}

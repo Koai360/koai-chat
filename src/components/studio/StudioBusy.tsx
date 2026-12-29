@@ -39,7 +39,7 @@ function Dots() {
   return <canvas ref={ref} id="nxDots" width={WIDTH} height={HEIGHT} aria-hidden />;
 }
 
-/** Tarjeta viva del hilo mientras la imagen se genera. */
+/** Tarjeta viva del lienzo mientras la imagen se genera. */
 export function StudioBusy({ title = "Creando tu imagen…", detail, children }: { title?: string; detail: string; children?: ReactNode }) {
   return (
     <div id="nxBusy" role="status">

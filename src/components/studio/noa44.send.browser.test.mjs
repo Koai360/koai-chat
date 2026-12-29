@@ -72,7 +72,10 @@ async function open(device = { viewport: { width: 1440, height: 900 } }) {
       if (path === "orders") await api.orderWait;
       if (path === "plans") return json({ plan_id: "66666666-6666-4666-8666-666666666666" }, 201);
       if (path === "orders") return json({ order_id: "o-1", status: api.order, result: api.order === "succeeded" ? RENDERED : null }, 201);
-      if (path.endsWith("/render")) return api.render === "lost" ? route.abort() : json(RENDERED);
+      if (path.endsWith("/render")) {
+        if (api.render === "hold") await api.gate;
+        return api.render === "lost" ? route.abort() : json(RENDERED);
+      }
     }
     if (url.pathname === "/api/noa/flags") return json({ flags: {}, ttl: 60 });
     return url.hostname.startsWith("api.") ? json({ items: [], conversations: [] }) : route.abort();
@@ -115,7 +118,89 @@ const photo = (page) =>
     return c.toDataURL("image/png").split(",")[1];
   });
 
+/** Con SHOTS=/ruta se guardan las capturas. */
+const shot = (page, name) => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
+const hits = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+const poll = async (done) => {
+  for (let i = 0; i < 100 && !done(); i++) await new Promise((next) => setTimeout(next, 50));
+  assert.ok(done());
+};
+
+/** Envía y deja la generación en vuelo: la tarjeta está en el lienzo y no en la conversación. */
+async function generating(device) {
+  const session = await open(device);
+  const { page, work, api } = session;
+  api.render = "hold";
+  api.gate = new Promise((done) => (session.finish = done));
+  const canvas = work.locator("div", { has: page.getByRole("group", { name: "Tablero del proyecto" }) }).last();
+  await prompt(work).fill("Un afiche");
+  await create(work).click();
+  const card = canvas.locator("#nxBusy");
+  await card.getByRole("button", { name: "Recuperar resultado" }).waitFor();
+  await poll(() => renders(api) === 1);
+  assert.equal(await work.locator("#nxBusy").count(), 1);
+  assert.equal(await work.locator(".nx-panel #nxBusy").count(), 0);
+  await work.locator(".nx-panel .nx-thinking").getByText("Creando en el lienzo…").waitFor();
+  assert.equal(await work.getByText("Un lienzo en blanco").count(), 0);
+  await card.getByText("Creando tu imagen…").waitFor();
+  await card.getByText("Si sales del lienzo, sigue en el servidor.").waitFor();
+
+  const [box, area] = [await card.boundingBox(), await canvas.boundingBox()];
+  assert.ok(Math.abs(box.x + box.width / 2 - (area.x + area.width / 2)) < 2, "centrada a lo ancho");
+  assert.ok(box.y >= area.y && box.y + box.height <= area.y + area.height, "entera dentro del lienzo");
+  for (const control of await canvas.locator("button:visible:not(#nxBusy button)").all()) {
+    const other = await control.boundingBox();
+    assert.ok(!hits(box, other), `no tapa «${await control.getAttribute("aria-label")}»`);
+  }
+  // La tarjeta se desplaza si no cabe: aquí tiene que caber sin eso.
+  assert.ok(await card.evaluate((el) => el.scrollHeight <= el.clientHeight), "no se corta");
+  return { ...session, canvas, card, box, area };
+}
+
 describe("Envío del estudio", { concurrency: 3 }, () => {
+  test("generando: la tarjeta flota en el lienzo y «Recuperar resultado» no mueve el tablero", async () => {
+    const { ctx, page, work, api, card, box, area, finish } = await generating();
+    assert.ok(Math.abs(box.y + box.height / 2 - (area.y + area.height / 2)) < 2, "centrada a lo alto");
+    await shot(page, "desk-busy-canvas");
+
+    const world = work.getByRole("group", { name: "Tablero del proyecto" }).locator("> div").first();
+    const camera = await world.getAttribute("style");
+    const recover = card.getByRole("button", { name: "Recuperar resultado" });
+    const button = await recover.boundingBox();
+    await page.mouse.move(button.x + 10, button.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(button.x + 130, button.y - 90, { steps: 4 });
+    assert.equal(await work.locator("[data-marquee]").count(), 0);
+    await page.mouse.up();
+    assert.equal(await world.getAttribute("style"), camera);
+    // Control: el mismo arrastre fuera de la tarjeta sí es un gesto del tablero.
+    await page.mouse.move(area.x + 30, area.y + area.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(area.x + 130, area.y + area.height / 2 + 60, { steps: 4 });
+    assert.equal(await work.locator("[data-marquee]").count(), 1);
+    await page.mouse.up();
+
+    api.order = "dispatched";
+    await recover.click();
+    await page.getByText("todavía se está generando").waitFor();
+    finish();
+    await work.locator(".nx-answer .nx-row img").waitFor();
+    await card.waitFor({ state: "detached" });
+    assert.equal(await work.locator(".nx-thinking").count(), 0);
+    assert.equal(renders(api), 1);
+    await ctx.close();
+  });
+
+  test("generando en el teléfono con el lienzo vacío: el lienzo se abre y la tarjeta no tapa las barras", async () => {
+    const { ctx, page, card, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await card.getByRole("button", { name: "Recuperar resultado" }).click({ trial: true });
+    await shot(page, "mob-busy-canvas");
+    finish();
+    await card.waitFor({ state: "detached" });
+    await ctx.close();
+  });
+
   test("Marcar: cancelar no sube ni cobra; confirmar manda la máscara del tamaño de la base", async () => {
     const { ctx, page, work, api } = await open();
     const picker = page.waitForEvent("filechooser");

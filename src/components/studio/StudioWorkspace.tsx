@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, BarChart3, ChevronDown, Download, Image as ImageIcon, Images, LayoutGrid, MessagesSquare, Palette, Pencil, SlidersHorizontal, User } from "lucide-react";
+import { ArrowLeft, BarChart3, ChevronDown, Download, Image as ImageIcon, Images, LayoutGrid, MessagesSquare, Palette, Pencil, RotateCcw, SlidersHorizontal, User } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { toast } from "sonner";
 import { Dropdown, DropdownItem, DropdownSeparator } from "@/components/ui/Dropdown";
@@ -45,6 +45,7 @@ import {
   pagesOf,
   pickEngine,
   planTool,
+  type StudioTool,
   projectToJson,
   removeReference,
   renumberMentions,
@@ -106,6 +107,7 @@ import { isSvg } from "./pieceFacts";
 import { dataUrl, montagePng, pieceBytes, pieceFile, strokePng, turnPiece } from "./pixels";
 import { BrandDialog, ImagesDialog, PointDialog, TextFieldDialog, ThreadsDialog } from "./ProjectDialogs";
 import { exportProblem } from "./projectFile";
+import { StudioBusy } from "./StudioBusy";
 import { StudioCanvas } from "./StudioCanvas";
 import { StudioChat } from "./StudioChat";
 import { StudioChatSplit } from "./StudioChatSplit";
@@ -185,6 +187,12 @@ export type ProjectUpdater = (change: (p: StudioProject) => StudioProject, optio
 /** Todo lo que se aprueba con la máscara: el pedido completo de ese hilo y los píxeles de la base. */
 const maskKey = (p: StudioProject, plan: StudioPlan) =>
   JSON.stringify([plan, p.assets.find((a) => a.id === plan.refs[0]?.id)?.src]);
+
+const WORKING: Record<StudioTool, string> = {
+  upscale_topaz: "Ampliando con Topaz…",
+  remove_bg: "Quitando el fondo…",
+  vectorize_svg: "Vectorizando a SVG…",
+};
 
 /** Lienzo a pantalla completa de un proyecto. */
 export function StudioWorkspace({
@@ -301,6 +309,12 @@ export function StudioWorkspace({
   const busy = Boolean(thread.pending);
   /** En vuelo desde ESTE montaje o desde uno anterior de la misma sesión. */
   const live = Boolean(thread.pending && inFlight.has(thread.pending));
+
+  const sentPlan = thread.messages.find((m) => m.plan?.requestId === thread.pending && thread.pending)?.plan;
+  const sentTool = sentPlan && planTool(sentPlan);
+  const busyTitle = sentTool && WORKING[sentTool];
+  /** La orden sigue abierta en el servidor: se puede preguntar por ella. */
+  const recoverable = thread.messages.some((m) => m.order && m.plan?.requestId === thread.pending) ? thread.pending : undefined;
 
   const editThread = (change: (t: StudioThread) => StudioThread, touch = false, threadId = thread.id) =>
     update((p) => updateThread(p, threadId, change), { touch });
@@ -1398,7 +1412,8 @@ export function StudioWorkspace({
       <StudioChatSplit
         focused={markMode || tool === "draw"}
         collapsed={collapsed}
-        roomy={!project.assets.length}
+        // Generando, el teléfono enseña el lienzo: ahí está el aviso.
+        roomy={!project.assets.length && !live}
         onCollapsed={setCollapsed}
         canvas={
           <StudioCanvas
@@ -1481,6 +1496,18 @@ export function StudioWorkspace({
             onAddImages={pickFiles}
             onDropFiles={(files) => void addImages(Array.from(files))}
             onChat={focusPrompt}
+            busy={
+              live && (
+                <StudioBusy title={busyTitle} detail="Puede tardar unos minutos. Si sales del lienzo, sigue en el servidor.">
+                  {recoverable && (
+                    <button type="button" disabled={recovering !== null} onClick={() => void recover(recoverable)}>
+                      <RotateCcw />
+                      {recovering === recoverable ? "Consultando…" : "Recuperar resultado"}
+                    </button>
+                  )}
+                </StudioBusy>
+              )
+            }
           />
         }
         chat={
@@ -1497,6 +1524,7 @@ export function StudioWorkspace({
             onProposal={(messageId, change) => editThread((t) => editProposal(t, messageId, change))}
             onDiscardTool={(messageId) => editThread((t) => decideOffer(t, messageId, "discarded"))}
             unconfirmed={busy && !live}
+            busyTitle={busyTitle}
             recovering={recovering}
             saved={saved}
             onDismissPending={() => {

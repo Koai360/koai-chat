@@ -42,6 +42,9 @@ const TOUCH_SLOP = 7;
 const MOUSE_SLOP = 3;
 const DOUBLE_TAP_MS = 320;
 const GRID = 21;
+/** Alto de la barra superior y alto de la tarjeta de «generando», en px de pantalla. */
+const TOP_BAR = 60;
+const BUSY_CARD = 290;
 /** Alto que ocupa la etiqueta de una pieza encima de la imagen, en px de pantalla. */
 const TAG = 49;
 const CHECKERS = "conic-gradient(#353539 25%, #26262c 0 50%, #353539 0 75%, #26262c 0)";
@@ -91,6 +94,7 @@ export function StudioCanvas({
   onAddImages,
   onDropFiles,
   onChat,
+  busy,
 }: {
   /** Piezas visibles de la página abierta, del fondo al frente. */
   assets: StudioAsset[];
@@ -130,12 +134,17 @@ export function StudioCanvas({
   onAddImages: () => void;
   onDropFiles: (files: FileList) => void;
   onChat: () => void;
+  /** La tarjeta de lo que se está generando: flota sobre el lienzo, fuera de sus gestos. */
+  busy?: ReactNode;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [drag, setDrag] = useState<Drag | null>(null);
   const [dropping, setDropping] = useState(false);
+  /** Lo que ocupa el dock desde abajo. */
+  const dock = useRef<HTMLDivElement>(null);
+  const [dockHeight, setDockHeight] = useState(0);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef({
     startX: 0,
@@ -212,6 +221,14 @@ export function StudioCanvas({
     const frame = requestAnimationFrame(() => fit());
     return () => cancelAnimationFrame(frame);
   }, [size, assets.length, fit]);
+
+  useEffect(() => {
+    const el = dock.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setDockHeight(el.parentElement!.clientHeight - el.offsetTop + 8));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // En el teléfono, dibujar cambia el alto libre del lienzo (barra del lápiz, conversación apartada).
   const drawing = tool === "draw";
@@ -439,6 +456,10 @@ export function StudioCanvas({
       view.y + (chosenBounds.y + chosenBounds.h) * view.k > 0,
   };
 
+  // Centrada en el lienzo; si así chocara con las barras, en el hueco que dejan.
+  const bars = Math.max(TOP_BAR, dockHeight);
+  const busyArea = size.h - bars * 2 >= BUSY_CARD ? { top: bars, bottom: bars } : { top: TOP_BAR, bottom: dockHeight };
+
   const zoom = <ZoomBar zoom={view.k} onZoom={(k) => zoomTo(() => k)} onStep={(factor) => zoomTo((k) => k * factor)} onFit={fitAll} />;
 
   return (
@@ -624,7 +645,7 @@ export function StudioCanvas({
         </div>
       </div>
 
-      {!assets.length && (
+      {!assets.length && !busy && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
           <p className="font-[family-name:var(--font-display)] text-[17px] font-semibold">{empty ? "Un lienzo en blanco" : "Todo está oculto"}</p>
           <p className="max-w-[300px] text-sm text-white/55">
@@ -645,6 +666,12 @@ export function StudioCanvas({
         </div>
       )}
 
+      {busy && (
+        <div className="nx-canvas-busy" style={busyArea}>
+          {busy}
+        </div>
+      )}
+
       <div className="pointer-events-none absolute inset-x-2 top-2 flex items-start justify-between gap-1.5 md:inset-x-3.5 md:top-3.5">
         {top(compact)}
         {history}
@@ -658,6 +685,7 @@ export function StudioCanvas({
 
       {/* Dock de dos pisos: arriba qué se hace con las piezas, abajo las herramientas. */}
       <div
+        ref={dock}
         className={cn(
           "pointer-events-none absolute inset-x-2 flex flex-col items-center",
           compact ? "bottom-2.5 gap-[18px]" : "bottom-5 gap-[13px]",
@@ -665,7 +693,8 @@ export function StudioCanvas({
         )}
       >
         {/* Con el lápiz su barra ocupa ese piso; el pellizco y la rueda siguen acercando. */}
-        {narrow && !short && tool !== "draw" && <div className="self-end">{zoom}</div>}
+        {/* Generando en el teléfono, su piso es para la tarjeta. */}
+        {narrow && !short && tool !== "draw" && !(busy && compact) && <div className="self-end">{zoom}</div>}
         {tool === "mark" && (
           <p role="status" className="rounded-full bg-[var(--color-bg-elevated)]/95 px-3 py-1 text-[12px] text-white/90">
             {`Toca las zonas a cambiar · ${points.length}/${MAX_POINTS}`}

@@ -21,7 +21,6 @@ import {
   OUTPUT_FORMATS,
   engineLabel,
   formatOf,
-  planTool,
   type EngineId,
   type StudioMessage,
   type StudioMode,
@@ -29,10 +28,8 @@ import {
   type StudioProject,
   type StudioProposal,
   type StudioThread,
-  type StudioTool,
 } from "@/lib/noa44StudioTypes";
 import { pieceSrc } from "./board";
-import { StudioBusy } from "./StudioBusy";
 import { StudioEnginePicker } from "./StudioEnginePicker";
 import { StudioMenu } from "./StudioMenu";
 import { StudioProposalCard } from "./StudioProposalCard";
@@ -43,12 +40,6 @@ const MODES: { key: StudioMode; label: string; hint: string; Icon: typeof Bot }[
   { key: "agent", label: "Agente", hint: "Pregunta, compara o pide una propuesta. Se cobra sólo si la creas.", Icon: Bot },
   { key: "image", label: "Imagen", hint: "Tu texto va directo al motor. Se cobra al crear.", Icon: ImageIcon },
 ];
-
-const WORKING: Record<StudioTool, string> = {
-  upscale_topaz: "Ampliando con Topaz…",
-  remove_bg: "Quitando el fondo…",
-  vectorize_svg: "Vectorizando a SVG…",
-};
 
 /** Texto de NOA con sus **negritas**. Nada más: un enlace o una imagen de su respuesta no se carga. */
 const spoken = (text: string) =>
@@ -90,6 +81,8 @@ export interface StudioChatProps {
   onDiscardTool: (messageId: string) => void;
   /** Hubo un envío cuya respuesta se perdió (se salió del lienzo). */
   unconfirmed: boolean;
+  /** La herramienta de IA en curso; sin ella se está creando una imagen. */
+  busyTitle?: string;
   /** Solicitud por la que se está preguntando al servidor. */
   recovering: string | null;
   /** Dónde queda guardado el trabajo. */
@@ -130,8 +123,6 @@ export function StudioChat(props: StudioChatProps) {
   const images = project.assets.filter((a) => !a.note);
   const grokOver = plan.engine === "grok-imagine-image-2.0" && thread.selection.length > GROK_MAX_REFS;
   const live = busy && !unconfirmed;
-  const sentPlan = thread.messages.find((m) => m.plan?.requestId === thread.pending && thread.pending)?.plan;
-  const working = sentPlan && planTool(sentPlan);
   const agent = mode === "agent";
   const { Icon: ModeIcon, label: modeLabel } = MODES.find((m) => m.key === mode)!;
   const waiting = asking !== null || (!agent && busy);
@@ -321,9 +312,9 @@ export function StudioChat(props: StudioChatProps) {
           </div>
         )}
         {live && (
-          <div className="nx-answer">
+          <div className="nx-answer" role="status">
             <img src="/brand/noa-wordmark.svg" alt="NOA" draggable={false} />
-            <StudioBusy title={working && WORKING[working]} detail="Puede tardar unos minutos. Si sales del lienzo, sigue en el servidor.">{recover(thread.pending)}</StudioBusy>
+            <p className="nx-thinking">{props.busyTitle ?? "Creando en el lienzo…"}</p>
           </div>
         )}
         {unconfirmed && (

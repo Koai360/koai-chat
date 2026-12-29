@@ -693,6 +693,13 @@ test("SVG pedido en Dirección: una propuesta en Auto desde cero sale como vecto
   const offer = { summary: "Logo", prompt: "Un logo de panadería", engine: "auto", width: 1080, height: 1080, refs: [], needsMask: false };
   const vector = proposalPlan(s.project, s.thread, offer).plan;
   assert.deepEqual([vector.engine, vector.output.format, vector.operation, vector.errors, vector.engineKey], ["recraftv4_vector", "svg", "generate_vector", [], undefined]);
+  for (const extra of [{ prompt: "@auto Un logo de panadería" }, { prompt: "@auto Un logo de panadería", engine: "gpt-image-2.6" }]) {
+    const open = proposalPlan(s.project, s.thread, { ...offer, ...extra }).plan;
+    assert.deepEqual([open.engine, open.output.format, open.errors], ["recraftv4_vector", "svg", []]);
+  }
+  const grok = proposalPlan(s.project, s.thread, { ...offer, prompt: "@grok Un logo de panadería" }).plan;
+  assert.deepEqual([grok.engine, grok.output.format, grok.errors], ["grok-imagine-image-2.0", "png", []]);
+  assert.match(grok.warnings.join(" "), /pediste SVG/);
   const raster = proposalPlan(s.project, s.thread, { ...offer, engine: "gpt-image-2.6" }).plan;
   assert.equal(raster.output.format, "png");
   assert.match(raster.warnings.join(" "), /pediste SVG y .* entrega PNG/);

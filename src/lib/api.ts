@@ -25,6 +25,7 @@ import {
   ORDER_LIMIT,
   mergeCharges,
   nearestRatio,
+  openAiSize,
   parseCharge,
   planOperation,
   planTool,
@@ -930,8 +931,8 @@ const RUN_LIMIT = 45 * 60_000;
 const PREPARE_TIMEOUT = 60_000;
 const UPLOAD_TIMEOUT = 120_000;
 const RENDER_TIMEOUT = 300_000;
-/** Motores que pueden tardar más que la conexión: cuánto los espera el servidor, con un minuto de margen. */
-const SLOW_ENGINES: Partial<Record<EngineId, number>> = { "topaz-wonder-3.5": 16 * 60_000, "topaz-recover-3": 16 * 60_000, "flux-3-image": 11 * 60_000 };
+/** Motores que pueden tardar más que la conexión: cuánto los espera el servidor, más 5 min para preparar y entregar. */
+const SLOW_ENGINES: Partial<Record<EngineId, number>> = { "topaz-wonder-3.5": 20 * 60_000, "topaz-recover-3": 20 * 60_000, "flux-3-image": 15 * 60_000 };
 const POLL_EVERY = 15_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -951,28 +952,6 @@ function requireRatio(engine: keyof typeof ENGINE_RATIOS, width: number, height:
   const options = ENGINE_RATIOS[engine];
   const best = nearestRatio(width, height, options);
   if (!best) throw new Error(`${width} × ${height} no es un formato que acepte este motor (${options.join(", ")}). Cámbialo en Dirección.`);
-  return best;
-}
-
-/**
- * Tamaño para GPT Image: múltiplos de 16, lado ≤3840, hasta 3:1 y entre 655.360 y 8.294.400 píxeles.
- * Se busca entre los tamaños válidos el más parecido, para que redondear no rompa ningún límite.
- */
-function openAiSize(width: number, height: number): string {
-  const ratio = width / height;
-  if (Math.max(ratio, 1 / ratio) > 3)
-    throw new Error("GPT Image admite como máximo una proporción de 3:1. Cambia la medida en Dirección.");
-  const target = Math.min(8_294_400, Math.max(655_360, width * height));
-  let best = "";
-  let score = Infinity;
-  for (let w = 16; w <= 3840; w += 16) {
-    for (const h of [Math.floor(w / ratio / 16) * 16, Math.ceil(w / ratio / 16) * 16]) {
-      const off = Math.abs(w / (h * ratio) - 1);
-      if (h < 16 || h > 3840 || w > h * 3 || h > w * 3 || w * h < 655_360 || w * h > 8_294_400 || off > 0.02) continue;
-      const next = Math.abs((w * h) / target - 1) + off * 5;
-      if (next < score) [best, score] = [`${w}x${h}`, next];
-    }
-  }
   return best;
 }
 
@@ -1462,7 +1441,7 @@ export async function submitStudioPlan(
         };
       // Se cortó la espera, no el trabajo: se pregunta por la orden hasta que termine. Preguntar no genera ni cobra.
       const limit = SLOW_ENGINES[plan.engine];
-      if (limit && sentOrder && (!state || state === "dispatched") && (!status || status >= 500)) {
+      if (limit && sentOrder && (state === "dispatched" || (!state && (!status || status >= 500)))) {
         while (Date.now() - sentOrder.at < limit && context.isOwner()) {
           await new Promise((resolve) => setTimeout(resolve, POLL_EVERY));
           const { state: now, ...found } = await recoverStudioOrder(sentOrder, plan, context);

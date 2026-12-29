@@ -472,7 +472,7 @@ test("un pedido sobre un archivo no se cobra como un dibujo: con imagen o sin el
     ["quiero vectorizar @Imagen 1", trace], ["¿Puedes vectorizarla?", trace], ["vectorízala, por favor", trace], ["convierte @Imagen 1 a SVG", trace],
     ["necesito @Imagen 1 en SVG", trace], ["pásala a vector", trace], ["hazla en SVG", trace],
     ["quiero ampliar @Imagen 1 a 4K", grow], ["amplía @Imagen 1 al doble", grow], ["hazla 4K", grow], ["amplíala", grow], ["amplía @Imagen 1", grow],
-    ["Amplía @Imagen 1 a 3x", grow], ["amplía @Imagen 1 un 50%", grow], ["agranda la foto 3 veces", grow], ["amplía la imagen para una valla", grow],
+    ["Amplía @Imagen 1 a 3x", grow], ["amplía @Imagen 1 un 50%", grow], ["agranda la foto 3 veces", grow], ["Amplía @Imagen 1 al 150 % de su tamaño actual", grow], ["amplía la imagen para una valla", grow],
     ["amplía el logo a 6000 px", grow], ["escala @Imagen 1 a 300 dpi", grow], ["aumenta la resolución", grow], ["Me gusta. Ahora amplía la foto a 4x", grow],
   ]) assert.match(read(draft, true), says, draft);
   for (const [draft, says] of [
@@ -483,7 +483,7 @@ test("un pedido sobre un archivo no se cobra como un dibujo: con imagen o sin el
   for (const draft of [
     "una toma más amplia, estilo vectorizado", "amplía el fondo", "aumenta el contraste 2x de @Imagen 1", "no la quiero convertir a svg, cambia el fondo",
     "convierte @Imagen 1 en una ilustración vectorial", "quita el fondo y pon una playa", "sube el brillo", "sube el brillo un 20%", "aumenta un 20% el contraste", "aumenta el doble de luz", "agranda el logo", "agranda el logo un 20%",
-    "amplía la foto hacia la derecha", "amplía la imagen para que quepa el texto", "amplía el espacio de arriba", "vectorizada al estilo Bauhaus",
+    "amplía la foto hacia la derecha", "Amplía @Imagen 1 hacia la derecha 300 px", "Amplía el logo dentro del diseño a 600 px", "amplía @Imagen 1 200 px a los lados", "amplía la imagen para que quepa el texto", "amplía el espacio de arriba", "vectorizada al estilo Bauhaus",
     "pasa el texto a mayúsculas",
   ]) assert.equal(read(draft, true), "", draft);
   for (const draft of [
@@ -500,7 +500,12 @@ test("FLUX no recibe más píxeles de los que crea: ni elegido ni por Auto", asy
     thread.direction.output = { ...thread.direction.output, width: 6000, height: 4000 };
     return { plan: { ...buildPlan(project, thread), requestId: "req-0001-abcd" }, inputs: [] };
   };
-  assert.equal(big("auto").plan.engine, "gpt-image-2.6-flare");
+  // Auto cae en otro motor, y antes de crear dice qué medida sale de verdad.
+  const auto = big("auto");
+  assert.equal(auto.plan.engine, "gpt-image-2.6-flare");
+  assert.match(auto.plan.warnings.join(" "), /no llega a 6000 × 4000: la imagen se crea en 3504 × 2336 px/);
+  assert.equal(studioRenderOptions(auto.plan.engine, 6000, 4000).size, "3504x2336");
+  assert.deepEqual(order([], { draft: "un afiche" }).plan.warnings, []);
   const out = await send(big("flux-3-image"));
   assert.match(out.text, /pasa de lo que crea FLUX 3.*ni hubo cargos/);
   assert.equal(calls.length, 0);
@@ -526,6 +531,24 @@ test("un trabajo lento que corta la conexión se espera preguntando, sin otro re
   assert.equal(paths().filter((p) => p.endsWith("/render")).length, 1);
   const bodies = calls.filter((c) => c.path === "/api/noa44/orders").map((c) => JSON.stringify(c.body));
   assert.equal(new Set(bodies).size, 1);
+});
+
+test("si el servidor dice que la orden sigue en marcha (409), también se espera; en un motor rápido no", async (t) => {
+  answers["/api/noa44/orders/o-1/render"] = () => reply({ detail: { message: "Falta registrar el cargo.", status: "dispatched" } }, 409);
+  const fast = await send(order());
+  assert.match(fast.text, /pendiente de verificar/);
+  calls = [];
+  let asks = 0;
+  answers["/api/noa44/orders"] = () => reply({ order_id: "o-1", ...(++asks < 2 ? { status: "reserved", result: null } : { status: "succeeded", result: RENDERED }) });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let out;
+  void send(tool({ tool: "upscale_topaz", size: { width: 2048, height: 1536 } })).then((r) => (out = r));
+  while (!out) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(15_000);
+  }
+  assert.ok(out.image, out.text);
+  assert.equal(paths().filter((p) => p.endsWith("/render")).length, 1);
 });
 
 /** Una herramienta tal como la manda el diálogo o la tarjeta de NOA. */

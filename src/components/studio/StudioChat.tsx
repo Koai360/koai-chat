@@ -437,6 +437,14 @@ export function StudioChat(props: StudioChatProps) {
               Grok no admite 4:5: se crea en 3:4 ({width} × {height}).
             </p>
           )}
+          {!agent &&
+            plan.warnings
+              .filter((text) => text.startsWith("GPT Image no llega"))
+              .map((text) => (
+                <p key={text} role="status" className="px-1 text-[12px] text-[var(--color-warning)]">
+                  {text}
+                </p>
+              ))}
           {!agent && plan.engine === "recraftv4_vector" && plan.refs.length > 0 && (
             <p role="alert" className="px-1 text-[12px] text-[var(--color-warning)]">
               Recraft V4 Vector crea desde cero, sin referencias. Quítalas o toca «Vectorizar a SVG» en la imagen.

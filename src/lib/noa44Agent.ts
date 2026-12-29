@@ -11,6 +11,7 @@ import {
   SKETCH_SHEET,
   buildPlan,
   engineLabel,
+  mentionedEngine,
   renumberMentions,
   isSvg,
   type AgentEngine,
@@ -349,7 +350,9 @@ export function proposalPlan(
   // Un vector se crea desde cero: las imágenes que NOA miró sin nombrarlas en el pedido no van.
   const { format } = thread.direction.output;
   // Pidió SVG en Dirección y NOA dejó el motor abierto: desde cero, sólo uno lo entrega.
-  const chosen: AgentEngine = offer.engine === "auto" && format === "svg" && !offer.refs.length ? "recraftv4_vector" : offer.engine;
+  const named = mentionedEngine(offer.prompt);
+  const open = named ? named === "auto" : offer.engine === "auto";
+  const chosen: AgentEngine = open && format === "svg" && !offer.refs.length ? "recraftv4_vector" : offer.engine;
   const vector = chosen === "recraftv4_vector";
   const ids = offer.refs.filter((r) => !vector || mentions(offer.prompt).includes(tagNumber(r.tag))).map((r) => r.id);
   const points = thread.points.filter((p) => ids.includes(p.assetId));
@@ -393,7 +396,7 @@ export function proposalPlan(
     engine,
     direction: {
       ...rest.direction,
-      output: { format: format === "svg" ? "png" : format, width: offer.width, height: offer.height, count: 1 },
+      output: { format: format !== "svg" ? format : vector && (open || !named) ? "svg" : "png", width: offer.width, height: offer.height, count: 1 },
     },
   };
   const plan = buildPlan(project, request);

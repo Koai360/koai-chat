@@ -101,6 +101,28 @@ export const ENGINE_RATIOS = {
 /** Lo más grande que crea FLUX: su 4K, con el 10 % de margen del servidor. */
 export const FLUX_MAX_PIXELS = 16_800_000 * 1.1;
 
+/**
+ * Tamaño para GPT Image: múltiplos de 16, lado ≤3840, hasta 3:1 y entre 655.360 y 8.294.400 píxeles.
+ * Se busca entre los tamaños válidos el más parecido, para que redondear no rompa ningún límite.
+ */
+export function openAiSize(width: number, height: number): string {
+  const ratio = width / height;
+  if (Math.max(ratio, 1 / ratio) > 3)
+    throw new Error("GPT Image admite como máximo una proporción de 3:1. Cambia la medida en Dirección.");
+  const target = Math.min(8_294_400, Math.max(655_360, width * height));
+  let best = "";
+  let score = Infinity;
+  for (let w = 16; w <= 3840; w += 16) {
+    for (const h of [Math.floor(w / ratio / 16) * 16, Math.ceil(w / ratio / 16) * 16]) {
+      const off = Math.abs(w / (h * ratio) - 1);
+      if (h < 16 || h > 3840 || w > h * 3 || h > w * 3 || w * h < 655_360 || w * h > 8_294_400 || off > 0.02) continue;
+      const next = Math.abs((w * h) / target - 1) + off * 5;
+      if (next < score) [best, score] = [`${w}x${h}`, next];
+    }
+  }
+  return best;
+}
+
 /** La proporción admitida más cercana, o `null`: el servidor rechaza una que se aparte más de 3 % de la salida. */
 export function nearestRatio(width: number, height: number, options: readonly string[]): string | null {
   const off = (ratio: string) => {
@@ -751,7 +773,7 @@ const WORD_END = String.raw`(?![\wáéíóúñ])`;
 /** Una medida de archivo, la acepte Topaz o no: el pedido es el mismo. */
 const RESOLUTION = String.raw`(?:resoluci[oó]n|(?:\d+(?:[.,]\d+)?\s?(?:k|x|px|dpi)|[x×]\s?\d+)${WORD_END}|\d+(?:[.,]\d+)?\s?×)`;
 /** «Al doble» de la imagen; «el doble de luz» y «un 20 % el contraste» son cambios del dibujo. */
-const TIMES = String.raw`(?:(?:a|al|el|un|en|por)\s+)*(?:\d+\s?(?:%|veces)|doble|triple|cu[aá]druple)(?!\s+(?:de\s|del\s|el\s|la\s|los\s|las\s))`;
+const TIMES = String.raw`(?:(?:a|al|el|un|en|por)\s+)*(?:\d+\s?(?:%|veces)|doble|triple|cu[aá]druple)(?!\s+(?:de\s(?!(?:su|lo)\s)|del\s(?!tama|original)|el\s|la\s|los\s|las\s))`;
 const THE_IMAGE = String.raw`(?:(?:el|la|este|esta|mi)\s+)?(?:@imagen\s*\d+|foto(?:graf[ií]a)?|imagen|archivo)${WORD_END}`;
 const VECTORIZES = new RegExp(String.raw`^(?:vector[ií](?:za(?!d|ci)|ce)|(?:convi[eé]rt|convert[ií]|p[aá]sa)[^.\n]{0,40}?\s${TO_SVG})`, "i");
 const ENLARGES = String.raw`(?:ampl[ií][ae]|agr[aá]nda|aum[eé]nta|s[uú]be|esc[aá]la|upscale)[a-záéíóú]*`;
@@ -759,9 +781,11 @@ const ENLARGES = String.raw`(?:ampl[ií][ae]|agr[aá]nda|aum[eé]nta|s[uú]be|es
 const PART = String.raw`(?!\s+(?:(?:el|la|los|las|un|una|su|m[aá]s|poco)\s+)*(?:contraste|brillo|saturaci|luz|sombra|nitidez|fondo|texto|t[ií]tulo|letra|margen|espacio|volumen|lienzo|encuadre|cielo|escena))`;
 /** Sin nada más, o diciendo para qué: «amplíala», «amplía la foto para una valla». «Amplía la foto hacia la derecha» es otra cosa. */
 const WHOLE = String.raw`\s*(?:$|para\s+(?!que)|hasta\s|sin\s+perder|${TIMES})`;
-const UPSCALES = new RegExp(String.raw`^(?:${ENLARGES}${PART}[^.\n]{0,40}?\s${RESOLUTION}|${ENLARGES}\s*(?:${THE_IMAGE})?${WHOLE})`, "i");
+/** Extender un lado, o agrandar algo que está dentro de la imagen, es editarla. */
+const INSIDE = String.raw`(?![^.\n]*\s(?:hacia|dentro|arriba|abajo|(?:a|por)\s+(?:la\s+(?:derecha|izquierda)|los\s+(?:lados|costados|bordes)))${WORD_END})`;
+const UPSCALES = new RegExp(String.raw`^${INSIDE}(?:${ENLARGES}${PART}[^.\n]{0,40}?\s${RESOLUTION}|${ENLARGES}\s*(?:${THE_IMAGE})?${WHOLE})`, "i");
 /** Sin imagen elegida, «el logo» es el archivo; con ella puede ser una parte del diseño. */
-const UPSCALES_LOGO = new RegExp(String.raw`^${ENLARGES}\s+(?:(?:el|este|mi)\s+)?logo(?:tipo)?${WORD_END}${WHOLE}`, "i");
+const UPSCALES_LOGO = new RegExp(String.raw`^${INSIDE}${ENLARGES}\s+(?:(?:el|este|mi)\s+)?logo(?:tipo)?${WORD_END}${WHOLE}`, "i");
 /** Con la imagen a la vista: «@Imagen 1 en SVG», «hazla 4K». */
 const GIVE_IT = String.raw`^(?:(?:h[aá]z|d[aá]me|p[oó]n)?l[ao]s?\s+)?`;
 const AS_SVG = new RegExp(GIVE_IT + TO_SVG, "i");
@@ -868,6 +892,10 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
 
   if (engine === "gpt-image-2.6-flare" && (refs.length || points.length))
     warnings.push("Flare crea desde cero. Para editar con referencias usa Sunburst.");
+
+  const { width: w, height: h } = output;
+  if (engine.startsWith("gpt-image") && (w * h > 8_294_400 || Math.max(w, h) > 3840) && Math.max(w / h, h / w) <= 3)
+    warnings.push(`GPT Image no llega a ${w} × ${h}: la imagen se crea en ${openAiSize(w, h).replace("x", " × ")} px.`);
 
   const brand = project.brand;
   if (vector) output = { ...output, format: "svg" };

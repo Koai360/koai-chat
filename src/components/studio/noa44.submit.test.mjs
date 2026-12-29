@@ -499,11 +499,11 @@ test("un pedido sobre un archivo no se cobra como un dibujo: con imagen o sin el
   // Lo que no queda claro se crea, pero avisando antes qué se paga.
   const warned = (draft) => order([piece("a")], { draft }).plan;
   for (const draft of ["Amplía @Imagen 1 300 px por el lado derecho", "Amplía @Imagen 1 300 px por la parte superior", "Amplía @Imagen 1 200 px de cielo", "Amplía @Imagen 1 300 px, por encima del encuadre", "Con cuidado, ampliá la foto", "Amplía @Imagen 1 a 2160 × 2160 px sin redibujarla", "amplía la imagen para una valla", "amplía el logo a 6000 px", "Me gusta. Ahora amplía la foto a 4x",
-    "Sin retocar nada, escala @Imagen 1 al 200 % de su tamaño original", "Tal cual está, súbela a 4K", "Sin cambios: la quiero al doble", "la necesito en 4K", "Sin tocarla, pásala a 300 dpi", "Que tenga más resolución", "necesito esta foto en 4K", "sin modificarla, dame la foto a 5000 px", "redimensiónala a 4096 px", "duplica el tamaño de la foto", "enlarge the photo 2x", "Hazla a 2160x2160 px", "Hazla a 3840 por 2160", "Quiero duplicar su tamaño", "cuadruplícala", "2160 × 2160", "que mida 3000 px de ancho", "pásala a HD", "mejora la calidad", "Sin tocar nada, amplia la foto", "Por favor, solo agrándala", "Está bien, hazla más grande", "Me gustaría que la agrandes bastante", "@gpt sunburst amplía el fondo", "amplía la foto de la gorra a 4K", "agranda el logo un 20%", "amplía el fondo", "Amplía el logo dentro del diseño a 600 px"]) {
+    "Sin retocar nada, escala @Imagen 1 al 200 % de su tamaño original", "Tal cual está, súbela a 4K", "Sin cambios: la quiero al doble", "la necesito en 4K", "Sin tocarla, pásala a 300 dpi", "Que tenga más resolución", "necesito esta foto en 4K", "sin modificarla, dame la foto a 5000 px", "redimensiónala a 4096 px", "duplica el tamaño de la foto", "enlarge the photo 2x", "Hazla a 2160x2160 px", "Hazla a 3840 por 2160", "Hazla de 3.840 por 2.160", "Quiero que tenga el doble de resolución", "Quiero duplicar su tamaño", "cuadruplícala", "2160 × 2160", "que mida 3000 px de ancho", "pásala a HD", "mejora la calidad", "Sin tocar nada, amplia la foto", "Por favor, solo agrándala", "Está bien, hazla más grande", "Me gustaría que la agrandes bastante", "@gpt sunburst amplía el fondo", "amplía la foto de la gorra a 4K", "agranda el logo un 20%", "amplía el fondo", "Amplía el logo dentro del diseño a 600 px"]) {
     assert.deepEqual(warned(draft).errors, [], draft);
     assert.match(warned(draft).warnings.join(" "), /vuelve a dibujar.*«Ampliar»/, draft);
   }
-  for (const draft of ["me encantaría vectorizar esto", "Sin cambiar el dibujo, convierte la imagen a formato SVG", "Tal cual, dámela como vector", "vectorizado del logo", "pásala a curvas", "Convierte esta imagen en un archivo vectorial", "la quiero en formato vectorial"])
+  for (const draft of ["me encantaría vectorizar esto", "Sin cambiar el dibujo, convierte la imagen a formato SVG", "Tal cual, dámela como vector", "vectorizado del logo", "pásala a curvas", "Convierte esta imagen en un archivo vectorial", "la quiero en formato vectorial", "Convierte este logo en trazados editables para Illustrator"])
     assert.match(warned(draft).warnings.join(" "), /pasarla a vector.*«Vectorizar a SVG»/, draft);
   const marked = order([piece("a")], { draft: "Amplía @Imagen 1 al doble y borra la mancha marcada", points: true }).plan;
   assert.equal(marked.points.length > 0, true);
@@ -513,7 +513,14 @@ test("un pedido sobre un archivo no se cobra como un dibujo: con imagen o sin el
   const { thread } = addPoint({ ...newThread("H", "auto"), selection: ["a"] }, "a", 0.5, 0.5);
   const noted = (note) => buildPlan(project, { ...thread, points: thread.points.map((p) => ({ ...p, note })) }).warnings;
   assert.match(noted("Amplía la imagen al doble y borra esta mancha").join(" "), /vuelve a dibujar.*«Ampliar»/);
+  assert.match(noted("Que tenga el doble de resolución y borra esta mancha").join(" "), /«Ampliar»/);
   assert.deepEqual(noted("borra esta mancha"), []);
+  // Con un texto exacto que agregar, ampliar no es todo el pedido: se puede crear, avisando.
+  const titled = { ...newThread("H", "auto"), selection: ["a"], draft: "Amplía la imagen al doble" };
+  assert.match(buildPlan(project, titled).errors.join(" "), /toca «Ampliar»/);
+  const captioned = buildPlan(project, { ...titled, direction: { ...titled.direction, copy: "OFERTA DE VERANO" } });
+  assert.deepEqual(captioned.errors, []);
+  assert.match(captioned.warnings.join(" "), /vuelve a dibujar.*«Ampliar»/);
   for (const draft of ["sube el brillo", "aumenta un 20% el contraste", "cambia el fondo", "una toma más amplia, estilo vectorizado", "pásala a escala de grises", "fotografía de producto en alta resolución", "ponle 3 gorras", "ponle un marco de 20 px", "ilustración vectorizada al estilo Bauhaus", "sin tocar el fondo, aumenta un 20% el contraste"]) assert.deepEqual(warned(draft).warnings, [], draft);
   for (const draft of [
     "un afiche que diga amplía tu negocio", "Amplía tu negocio", "un gato durmiendo. Amplía la foto", "hazlo en 4K: un perro en la playa", "un logo en SVG de una panadería",

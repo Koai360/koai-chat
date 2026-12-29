@@ -827,7 +827,7 @@ function fileJob(text: string, withImage: boolean): "Ampliar" | "Vectorizar a SV
 }
 
 /** Todo lo vectorial, menos «vectorizada al estilo…». */
-const SPEAKS_OF_VECTOR = /(?<!\p{L})(?:vector(?!izad)\p{L}*|vectorizad[oa]\s+del?(?!\p{L})|svg(?!\p{L})|(?:a|en|como)\s+(?:curvas|trazos)(?!\p{L}))/iu;
+const SPEAKS_OF_VECTOR = /(?<!\p{L})(?:vector(?!izad)\p{L}*|vectorizad[oa]\s+del?(?!\p{L})|svg(?!\p{L})|(?:a|en|como)\s+(?:curvas|traz(?:os|ados)|contornos)(?!\p{L}))/iu;
 /** Sin confundir «una toma más amplia» ni «escala de grises». */
 const SPEAKS_OF_SIZE = new RegExp(
   [
@@ -835,7 +835,7 @@ const SPEAKS_OF_SIZE = new RegExp(
     String.raw`(?:m[aá]s|foto|imagen|en)\s+grande|tama[ñn]o\s+(?:p[oó]ster|valla|real)|(?:mayor|m[aá]s)\s+tama|\p{L}+[ae]r?\s+la\s+(?:resoluci|calidad|definici)|(?:m[aá]s|mayor|mejor)\s+(?:alta\s+)?(?:resoluci|calidad|definici)|(?:resoluci[oó]n|calidad|definici[oó]n)\s+(?:m[aá]s|mayor)`,
     // Cualquier medida de archivo: 4K, 300 dpi, 6000 px, 2160x2160, x2.
     String.raw`(?<![\p{L}\p{N}])(?:[2-9]\s?k|\d+\s?(?:dpi|ppp|megap\p{L}*|mp)|(?:ultra\s*|full\s*)?hd|[x×]\s?\d+)(?!\p{L})|(?<!\p{N})\d{3,5}\s?(?:px|p[ií]xeles|de\s+(?:ancho|alto|largo))|\p{N}\s?[x×](?!\p{L})`,
-    String.raw`(?:du|tri|cuadru)pl[ií][cq]\p{L}*|\p{N}\s?(?:por|by)\s?\d{2}|(?:doble|triple|\p{N}\s?(?:x|veces))\s+(?:de\s+|el\s+|m[aá]s\s+)?(?:grande|tama[ñn]o)`,
+    String.raw`(?:du|tri|cuadru)pl[ií][cq]\p{L}*|\p{N}\s?(?:por|by)\s?\d{2}|(?:doble|triple|\p{N}\s?(?:x|veces))\s+(?:de\s+|el\s+|m[aá]s\s+)?(?:grande|tama[ñn]o|resoluci|calidad|definici)|(?<!\p{N})\d{1,2}[.,]\d{3}(?!\p{N})`,
     String.raw`(?<!\p{L})(?:al\s+(?:doble|triple|cu[aá]druple|\d+\s?%)|(?:la|lo)\s+(?:quiero|necesito|quisiera)\s+(?:en|a|al|de)\s+\d)`,
     String.raw`(?<!\p{L})(?:aum[eé]nt|s[uú]b[ae]|haz|hac[eé]|ll[eé]va|p[aá]sa|p[oó]n)\p{L}*(?:\s+(?:la|el|esta|este|mi|@?imagen|foto|\d+))*\s+(?:a|al|en|un|hasta|por)?\s*${SIZE}(?!\s+(?:m[aá]s\s+)?(?:de|el|la|los|las)\s)`,
   ].join("|"),
@@ -909,7 +909,9 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
   if (engine === "topaz") errors.push("Topaz amplía una imagen que ya existe: elígela en el lienzo y toca «Ampliar».");
   if (vector && (refs.length || points.length))
     errors.push("Recraft V4 Vector crea desde cero, sin referencias: quítalas para usarlo o, para convertir una imagen, elígela y toca «Vectorizar a SVG».");
-  const job = points.length || (vector && refs.length) ? null : fileJob(source, refs.length > 0);
+  // Con un texto exacto que agregar, ampliar ya no es todo el pedido.
+  const copy = thread.direction.copy.trim();
+  const job = points.length || (refs.length && (vector || copy)) ? null : fileJob(source, refs.length > 0);
   if (job)
     errors.push(
       refs.length
@@ -954,7 +956,6 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
     output = { ...output, height: Math.round((output.width * 4) / 3) };
     warnings.push(`Grok no admite 4:5: la imagen se crea en 3:4 (${output.width} × ${output.height}).`);
   }
-  const copy = thread.direction.copy.trim();
   const keep =
     thread.direction.keep.trim() ||
     "Conservar los elementos no solicitados, las proporciones y la identidad del producto. No redibujar logotipos ni inventar texto.";

@@ -45,6 +45,8 @@ const GRID = 21;
 /** Alto de la barra superior y alto de la tarjeta de «generando», en px de pantalla. */
 const TOP_BAR = 60;
 const BUSY_CARD = 290;
+/** Por debajo de este alto, en un lienzo angosto la tarjeta necesita el piso del zoom. */
+const BUSY_NEEDS_ZOOM_FLOOR = 560;
 /** Alto que ocupa la etiqueta de una pieza encima de la imagen, en px de pantalla. */
 const TAG = 49;
 const CHECKERS = "conic-gradient(#353539 25%, #26262c 0 50%, #353539 0 75%, #26262c 0)";
@@ -677,7 +679,8 @@ export function StudioCanvas({
         {history}
       </div>
 
-      {anchor?.visible && !drag && tool === "select" && !short && (
+      {/* Generando se apartan las acciones de la pieza: caerían encima de la tarjeta. */}
+      {anchor?.visible && !drag && tool === "select" && !short && !busy && (
         <ActionDock x={anchor.x} y={anchor.y} width={size.w} height={size.h} above={chosen.some((a) => !a.note) ? TAG + 11 : 30} below={touch ? 128 : 135}>
           {action(size.w < 610)}
         </ActionDock>
@@ -694,7 +697,7 @@ export function StudioCanvas({
       >
         {/* Con el lápiz su barra ocupa ese piso; el pellizco y la rueda siguen acercando. */}
         {/* Generando en el teléfono, su piso es para la tarjeta. */}
-        {narrow && !short && tool !== "draw" && !(busy && compact) && <div className="self-end">{zoom}</div>}
+        {narrow && !short && tool !== "draw" && !(busy && compact && size.h < BUSY_NEEDS_ZOOM_FLOOR) && <div className="self-end">{zoom}</div>}
         {tool === "mark" && (
           <p role="status" className="rounded-full bg-[var(--color-bg-elevated)]/95 px-3 py-1 text-[12px] text-white/90">
             {`Toca las zonas a cambiar · ${points.length}/${MAX_POINTS}`}

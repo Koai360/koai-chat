@@ -128,9 +128,10 @@ const poll = async (done) => {
 };
 
 /** Envía y deja la generación en vuelo: la tarjeta está en el lienzo y no en la conversación. */
-async function generating(device) {
+async function generating(device, setup) {
   const session = await open(device);
   const { page, work, api } = session;
+  await setup?.(page, work);
   api.render = "hold";
   api.gate = new Promise((done) => (session.finish = done));
   const canvas = work.locator("div", { has: page.getByRole("group", { name: "Tablero del proyecto" }) }).last();
@@ -149,7 +150,7 @@ async function generating(device) {
   const [box, area] = [await card.boundingBox(), await canvas.boundingBox()];
   assert.ok(Math.abs(box.x + box.width / 2 - (area.x + area.width / 2)) < 2, "centrada a lo ancho");
   assert.ok(box.y >= area.y && box.y + box.height <= area.y + area.height, "entera dentro del lienzo");
-  for (const control of await canvas.locator("button:visible:not(#nxBusy button)").all()) {
+  for (const control of await canvas.locator("button:visible:not(#nxBusy button):not([data-asset] button)").all()) {
     const other = await control.boundingBox();
     assert.ok(!hits(box, other), `no tapa «${await control.getAttribute("aria-label")}»`);
   }
@@ -191,6 +192,33 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
     assert.equal(renders(api), 1);
     await ctx.close();
   });
+
+  for (const [where, device] of [
+    ["escritorio", undefined],
+    ["el teléfono", { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }],
+  ])
+    test(`generando con una foto elegida en ${where}: sin barra de acciones encima y se puede marcar bajo la tarjeta`, async () => {
+      const { ctx, page, work, card, finish } = await generating(device, async (page, work) => {
+        await work.locator("input[type=file]").setInputFiles({ name: "gorra.png", mimeType: "image/png", buffer: Buffer.from(await photo(page), "base64") });
+        const piece = work.locator("[data-asset] > button").first();
+        await piece.click();
+        await work.locator("[data-actions]").waitFor();
+      });
+      assert.equal(await work.locator("[data-actions]").count(), 0);
+      await work.getByRole("button", { name: "Marcar", exact: true }).click();
+      // En el teléfono marcar aparta la conversación y el lienzo crece.
+      await page.waitForTimeout(400);
+      const [piece, now] = [await work.locator("[data-asset] > button").first().boundingBox(), await card.boundingBox()];
+      const at = { x: piece.x + piece.width / 2, y: piece.y + piece.height / 2 };
+      assert.ok(hits(now, { ...at, width: 1, height: 1 }), "el toque cae bajo la tarjeta");
+      if (device) await page.touchscreen.tap(at.x, at.y);
+      else await page.mouse.click(at.x, at.y);
+      await work.getByRole("button", { name: /^Punto 1/ }).first().waitFor();
+      await card.getByRole("button", { name: "Recuperar resultado" }).click({ trial: true });
+      finish();
+      await card.waitFor({ state: "detached" });
+      await ctx.close();
+    });
 
   test("generando en el teléfono con el lienzo vacío: el lienzo se abre y la tarjeta no tapa las barras", async () => {
     const { ctx, page, card, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });

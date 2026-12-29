@@ -633,6 +633,25 @@
     display: none;
   }
 }
+/* Teclado abierto: título y botón. */
+@container (max-height: 122px) {
+  #nxBusy {
+    gap: 4px;
+    padding-block: 6px;
+  }
+  #nxBusy small {
+    display: none;
+  }
+}
+/* Marcando o dibujando mandan las piezas: la tarjeta se atenúa y deja pasar el toque; su botón no. */
+[data-tool="mark"] ~ .nx-canvas-busy #nxBusy,
+[data-tool="draw"] ~ .nx-canvas-busy #nxBusy {
+  opacity: 0.45;
+  pointer-events: none;
+}
+[data-tool] ~ .nx-canvas-busy #nxBusy button {
+  pointer-events: auto;
+}
 
 /* ------------------------------------------------------------------ compositor */
 .nx-panel {

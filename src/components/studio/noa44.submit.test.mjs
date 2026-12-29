@@ -472,7 +472,8 @@ test("un pedido sobre un archivo no se cobra como un dibujo: con imagen o sin el
     ["quiero vectorizar @Imagen 1", trace], ["¿Puedes vectorizarla?", trace], ["vectorízala, por favor", trace], ["convierte @Imagen 1 a SVG", trace],
     ["necesito @Imagen 1 en SVG", trace], ["pásala a vector", trace], ["hazla en SVG", trace],
     ["quiero ampliar @Imagen 1 a 4K", grow], ["amplía @Imagen 1 al doble", grow], ["hazla 4K", grow], ["amplíala", grow], ["amplía @Imagen 1", grow],
-    ["Amplía @Imagen 1 a 3x", grow], ["amplía @Imagen 1 un 50%", grow], ["agranda la foto 3 veces", grow], ["Amplía @Imagen 1 al 150 % de su tamaño actual", grow], ["amplía la imagen para una valla", grow],
+    ["Amplía @Imagen 1 a 3x", grow], ["amplía @Imagen 1 un 50%", grow], ["agranda la foto 3 veces", grow], ["Amplía @Imagen 1 al 150 % de su tamaño actual", grow],
+    ["Amplía @Imagen 1 al 150 % de su tamaño actual para imprimirla dentro de un folleto", grow], ["Amplía @Imagen 1 al 150 % del ancho original", grow], ["amplía la imagen para una valla", grow],
     ["amplía el logo a 6000 px", grow], ["escala @Imagen 1 a 300 dpi", grow], ["aumenta la resolución", grow], ["Me gusta. Ahora amplía la foto a 4x", grow],
   ]) assert.match(read(draft, true), says, draft);
   for (const [draft, says] of [
@@ -486,6 +487,13 @@ test("un pedido sobre un archivo no se cobra como un dibujo: con imagen o sin el
     "amplía la foto hacia la derecha", "Amplía @Imagen 1 hacia la derecha 300 px", "Amplía el logo dentro del diseño a 600 px", "amplía @Imagen 1 200 px a los lados", "amplía la imagen para que quepa el texto", "amplía el espacio de arriba", "vectorizada al estilo Bauhaus",
     "pasa el texto a mayúsculas",
   ]) assert.equal(read(draft, true), "", draft);
+  // Lo que no queda claro se crea, pero avisando antes qué se paga.
+  const warned = (draft) => order([piece("a")], { draft }).plan;
+  for (const draft of ["Amplía @Imagen 1 300 px por el lado derecho", "amplía la foto de la gorra a 4K", "agranda el logo un 20%", "amplía el fondo", "Amplía el logo dentro del diseño a 600 px"]) {
+    assert.deepEqual(warned(draft).errors, [], draft);
+    assert.match(warned(draft).warnings.join(" "), /vuelve a dibujar.*«Ampliar»/, draft);
+  }
+  for (const draft of ["sube el brillo", "aumenta un 20% el contraste", "cambia el fondo"]) assert.deepEqual(warned(draft).warnings, [], draft);
   for (const draft of [
     "un afiche que diga amplía tu negocio", "Amplía tu negocio", "un gato durmiendo. Amplía la foto", "hazlo en 4K: un perro en la playa", "un logo en SVG de una panadería",
     "Un afiche de gimnasio.\nAmplía tus límites", "crea un ícono vectorial",
@@ -503,9 +511,13 @@ test("FLUX no recibe más píxeles de los que crea: ni elegido ni por Auto", asy
   // Auto cae en otro motor, y antes de crear dice qué medida sale de verdad.
   const auto = big("auto");
   assert.equal(auto.plan.engine, "gpt-image-2.6-flare");
-  assert.match(auto.plan.warnings.join(" "), /no llega a 6000 × 4000: la imagen se crea en 3504 × 2336 px/);
+  assert.match(auto.plan.warnings.join(" "), /no crea 6000 × 4000: la imagen sale en 3504 × 2336 px/);
   assert.equal(studioRenderOptions(auto.plan.engine, 6000, 4000).size, "3504x2336");
   assert.deepEqual(order([], { draft: "un afiche" }).plan.warnings, []);
+  const small = order([], { draft: "un ícono" });
+  const thread = { ...newThread("H", "auto"), draft: "un ícono" };
+  thread.direction.output = { ...thread.direction.output, width: 256, height: 256 };
+  assert.match(buildPlan({ ...newProject("P", "C", "general", 1), id: small.plan.projectId }, thread).warnings.join(" "), /256 × 256: la imagen sale en 816 × 816 px/);
   const out = await send(big("flux-3-image"));
   assert.match(out.text, /pasa de lo que crea FLUX 3.*ni hubo cargos/);
   assert.equal(calls.length, 0);

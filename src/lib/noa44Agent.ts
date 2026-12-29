@@ -347,13 +347,13 @@ export function proposalPlan(
   for (const n of mentions(offer.prompt))
     if (!before[n - 1]) errors.push(`@Imagen ${n} no es parte de esta propuesta: quítala del texto o pídele otra a NOA.`);
 
-  // Un vector se crea desde cero: las imágenes que NOA miró sin nombrarlas en el pedido no van.
   const { format } = thread.direction.output;
   // Pidió SVG en Dirección y NOA dejó el motor abierto: desde cero, sólo uno lo entrega.
   const named = mentionedEngine(offer.prompt);
   const open = named ? named === "auto" : offer.engine === "auto";
   const chosen: AgentEngine = open && format === "svg" && !offer.refs.length ? "recraftv4_vector" : offer.engine;
-  const vector = chosen === "recraftv4_vector";
+  // Un vector se crea desde cero: las imágenes que NOA miró sin nombrarlas en el pedido no van. Manda el motor escrito en el texto.
+  const vector = (named && named !== "auto" ? named : chosen) === "recraftv4_vector";
   const ids = offer.refs.filter((r) => !vector || mentions(offer.prompt).includes(tagNumber(r.tag))).map((r) => r.id);
   const points = thread.points.filter((p) => ids.includes(p.assetId));
   // La máscara se aplica a la primera imagen: la marcada pasa adelante.
@@ -396,7 +396,7 @@ export function proposalPlan(
     engine,
     direction: {
       ...rest.direction,
-      output: { format: format !== "svg" ? format : vector && (open || !named) ? "svg" : "png", width: offer.width, height: offer.height, count: 1 },
+      output: { format: format !== "svg" ? format : vector ? "svg" : "png", width: offer.width, height: offer.height, count: 1 },
     },
   };
   const plan = buildPlan(project, request);

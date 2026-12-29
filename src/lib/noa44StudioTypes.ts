@@ -773,41 +773,49 @@ const WORD_END = String.raw`(?![\wáéíóúñ])`;
 /** Una medida de archivo, la acepte Topaz o no: el pedido es el mismo. */
 const RESOLUTION = String.raw`(?:resoluci[oó]n|(?:\d+(?:[.,]\d+)?\s?(?:k|x|px|dpi)|[x×]\s?\d+)${WORD_END}|\d+(?:[.,]\d+)?\s?×)`;
 /** «Al doble» de la imagen; «el doble de luz» y «un 20 % el contraste» son cambios del dibujo. */
-const TIMES = String.raw`(?:(?:a|al|el|un|en|por)\s+)*(?:\d+\s?(?:%|veces)|doble|triple|cu[aá]druple)(?!\s+(?:de\s(?!(?:su|lo)\s)|del\s(?!tama|original)|el\s|la\s|los\s|las\s))`;
-const THE_IMAGE = String.raw`(?:(?:el|la|este|esta|mi)\s+)?(?:@imagen\s*\d+|foto(?:graf[ií]a)?|imagen|archivo)${WORD_END}`;
+const TIMES = String.raw`(?:\d+\s?(?:%|veces)|doble|triple|cu[aá]druple)(?!\s+(?:de\s(?!(?:su|lo)\s)|del\s(?!tama|original|ancho|alto|lado)|el\s|la\s|los\s|las\s))`;
+const THE_IMAGE = String.raw`(?:(?:el|la|este|esta|mi)\s+)?(?:@imagen\s*\d+|foto(?:graf[ií]a)?|imagen|archivo|logo(?:tipo)?)${WORD_END}`;
 const VECTORIZES = new RegExp(String.raw`^(?:vector[ií](?:za(?!d|ci)|ce)|(?:convi[eé]rt|convert[ií]|p[aá]sa)[^.\n]{0,40}?\s${TO_SVG})`, "i");
-const ENLARGES = String.raw`(?:ampl[ií][ae]|agr[aá]nda|aum[eé]nta|s[uú]be|esc[aá]la|upscale)[a-záéíóú]*`;
-/** «Amplía el fondo» o «aumenta el contraste 2x» cambian el dibujo. */
-const PART = String.raw`(?!\s+(?:(?:el|la|los|las|un|una|su|m[aá]s|poco)\s+)*(?:contraste|brillo|saturaci|luz|sombra|nitidez|fondo|texto|t[ií]tulo|letra|margen|espacio|volumen|lienzo|encuadre|cielo|escena))`;
-/** Sin nada más, o diciendo para qué: «amplíala», «amplía la foto para una valla». «Amplía la foto hacia la derecha» es otra cosa. */
-const WHOLE = String.raw`\s*(?:$|para\s+(?!que)|hasta\s|sin\s+perder|${TIMES})`;
-/** Extender un lado, o agrandar algo que está dentro de la imagen, es editarla. */
-const INSIDE = String.raw`(?![^.\n]*\s(?:hacia|dentro|arriba|abajo|(?:a|por)\s+(?:la\s+(?:derecha|izquierda)|los\s+(?:lados|costados|bordes)))${WORD_END})`;
-const UPSCALES = new RegExp(String.raw`^${INSIDE}(?:${ENLARGES}${PART}[^.\n]{0,40}?\s${RESOLUTION}|${ENLARGES}\s*(?:${THE_IMAGE})?${WHOLE})`, "i");
-/** Sin imagen elegida, «el logo» es el archivo; con ella puede ser una parte del diseño. */
-const UPSCALES_LOGO = new RegExp(String.raw`^${INSIDE}${ENLARGES}\s+(?:(?:el|este|mi)\s+)?logo(?:tipo)?${WORD_END}${WHOLE}`, "i");
+const ENLARGES = String.raw`^(?:ampl[ií][ae]|agr[aá]nda|aum[eé]nta|s[uú]be|esc[aá]la|upscale)[a-záéíóú]*`;
+/** La imagen entera y en seguida cuánto o para qué. Nada en medio: «amplía el logo del vaso a 600 px» es otra cosa. */
+const UPSCALES = new RegExp(
+  String.raw`${ENLARGES}\s*(?:${THE_IMAGE})?\s*(?:$|para\s+(?!que)|hasta\s|sin\s+perder|(?:(?:a|al|el|la|un|una|su|en|por)\s+)*(?:${RESOLUTION}|${TIMES}))`,
+  "i",
+);
+/** Extender un lado es editar la imagen. */
+const SIDES = /(?:^|\s)(?:hacia|arriba|abajo|lados?|costados?|bordes?|derech[ao]|izquierd[ao])(?![\wáéíóúñ])/i;
+/** Con la imagen a la vista, «el logo» puede ser una parte del diseño. */
+const LOGO = new RegExp(String.raw`${ENLARGES}\s+(?:(?:el|este|mi)\s+)?logo(?:tipo)?${WORD_END}(?!\s+(?:a|en)\s)`, "i");
+/** «Aumenta el contraste» no habla del tamaño. */
+const TONE = /^\S+\s+(?:(?:el|la|los|las|un|una|m[aá]s|poco|\d+\s?%)\s+)*(?:contraste|brillo|saturaci|luz|sombra|nitidez|volumen)/i;
+const ENLARGING = new RegExp(ENLARGES, "i");
 /** Con la imagen a la vista: «@Imagen 1 en SVG», «hazla 4K». */
 const GIVE_IT = String.raw`^(?:(?:h[aá]z|d[aá]me|p[oó]n)?l[ao]s?\s+)?`;
 const AS_SVG = new RegExp(GIVE_IT + TO_SVG, "i");
-const AS_BIGGER = new RegExp(String.raw`${GIVE_IT}(?:(?:en|a)\s+)?(?:${RESOLUTION}|${TIMES})\s*$`, "i");
+const AS_BIGGER = new RegExp(String.raw`${GIVE_IT}(?:(?:en|a|al)\s+)?(?:${RESOLUTION}|${TIMES})\s*$`, "i");
 const CUTS_OUT = /^(?:qu[ií]ta|elim[ií]na|borra|remueve|saca)[a-záéíóú]*\s+(?:todo\s+)?el\s+fondo\b/i;
+
+/** Las órdenes de un pedido, sin saludos. Sin imagen, lo que sigue a la primera frase suele ser el texto de la pieza. */
+const orders = (text: string, withImage: boolean): string[] => {
+  const all = text.split(/[.!?;\n]+(?!\d)/).map((part) => part.replace(OPENING, "").trim()).filter(Boolean);
+  return withImage ? all : all.slice(0, 1);
+};
 
 /**
  * El texto pide un trabajo sobre un archivo (ampliarlo, vectorizarlo o, sin imagen elegida, quitarle el fondo), y eso
- * no lo hace un motor que dibuja: se cobraría otra cosa. Sólo lo que empieza pidiéndolo: «una toma más amplia»,
- * «amplía el fondo» y «no la conviertas a SVG» no son eso.
+ * no lo hace un motor que dibuja: se cobraría otra cosa. Sólo lo inequívoco; lo demás se avisa (`mayEnlarge`).
  */
 function fileJob(text: string, withImage: boolean): "Ampliar" | "Vectorizar a SVG" | "Quitar fondo" | null {
-  const sentences = text.split(/[.!?;\n]+/).filter((part) => part.trim());
-  // Sin imagen, lo que sigue a la primera frase suele ser el texto de la pieza.
-  for (const sentence of withImage ? sentences : sentences.slice(0, 1)) {
-    const order = sentence.replace(OPENING, "").trim();
+  for (const order of orders(text, withImage)) {
     if (VECTORIZES.test(order) || (withImage && AS_SVG.test(order))) return "Vectorizar a SVG";
-    if (UPSCALES.test(order) || (withImage ? AS_BIGGER : UPSCALES_LOGO).test(order)) return "Ampliar";
+    if ((UPSCALES.test(order) && !SIDES.test(order) && !(withImage && LOGO.test(order))) || (withImage && AS_BIGGER.test(order))) return "Ampliar";
     if (!withImage && CUTS_OUT.test(order)) return "Quitar fondo";
   }
   return null;
 }
+
+/** Empieza pidiendo ampliar algo, sin quedar claro si es la imagen entera: se crea, pero sabiendo qué se paga. */
+const mayEnlarge = (text: string): boolean => orders(text, true).some((order) => ENLARGING.test(order) && !TONE.test(order));
 
 /** La operación de un plan; en los de antes sale de lo que llevan. */
 export const planOperation = (plan: Pick<StudioPlan, "operation" | "engine" | "points" | "refs">): StudioOperation =>
@@ -893,9 +901,15 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
   if (engine === "gpt-image-2.6-flare" && (refs.length || points.length))
     warnings.push("Flare crea desde cero. Para editar con referencias usa Sunburst.");
 
+  if (refs.length && !points.length && !job && mayEnlarge(source))
+    warnings.push("Crear vuelve a dibujar la imagen. Si solo quieres hacerla más grande sin cambiarla, elígela y toca «Ampliar».");
+
   const { width: w, height: h } = output;
-  if (engine.startsWith("gpt-image") && (w * h > 8_294_400 || Math.max(w, h) > 3840) && Math.max(w / h, h / w) <= 3)
-    warnings.push(`GPT Image no llega a ${w} × ${h}: la imagen se crea en ${openAiSize(w, h).replace("x", " × ")} px.`);
+  if (engine.startsWith("gpt-image") && Math.max(w / h, h / w) <= 3) {
+    const [realW, realH] = openAiSize(w, h).split("x").map(Number);
+    // Redondear a múltiplos de 16 (1080 → 1088) no cambia el encargo.
+    if (Math.abs(realW / w - 1) > 0.03 || Math.abs(realH / h - 1) > 0.03) warnings.push(`GPT Image no crea ${w} × ${h}: la imagen sale en ${realW} × ${realH} px.`);
+  }
 
   const brand = project.brand;
   if (vector) output = { ...output, format: "svg" };

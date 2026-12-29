@@ -439,7 +439,7 @@ export function StudioChat(props: StudioChatProps) {
           )}
           {!agent &&
             plan.warnings
-              .filter((text) => text.startsWith("GPT Image no llega"))
+              .filter((text) => !text.startsWith("Grok no admite"))
               .map((text) => (
                 <p key={text} role="status" className="px-1 text-[12px] text-[var(--color-warning)]">
                   {text}

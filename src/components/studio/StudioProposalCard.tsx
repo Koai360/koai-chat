@@ -43,13 +43,15 @@ export function StudioProposalCard({
   const { plan } = proposalPlan(project, thread, offer, heard);
   const { width, height } = plan.output;
   const format = formatOf(width, height);
+  // Las que de verdad van: cambiar el motor en el texto puede dejar alguna afuera.
+  const refs = offer.refs.filter((r) => plan.refs.some((p) => p.id === r.id));
   const unmarked = offer.needsMask && !plan.points.length;
   return (
     <div className="nx-proposal" role="group" aria-label={`Propuesta: ${offer.summary}`}>
       <b>{offer.summary}</b>
-      {offer.refs.length > 0 && (
+      {refs.length > 0 && (
         <div className="msgRefs44">
-          {offer.refs.map((r) => {
+          {refs.map((r) => {
             const asset = project.assets.find((a) => a.id === r.id);
             return (
               asset && (

@@ -447,6 +447,8 @@ test("respuestas fuera de contrato no llegan al hilo", async () => {
     assert.equal(parseAgentAnswer(bad, tags), null, JSON.stringify(bad));
   // Nombrada en el texto pero no en la lista: entra igual, para que no apunte a otra.
   assert.deepEqual(parseAgentAnswer(offer({ ref_tags: [] }), tags).proposal.tags, ["@Imagen 2"]);
+  // Un vector no usa la imagen, pero queda en la propuesta: si después se nombra otro motor, la lleva.
+  assert.deepEqual(parseAgentAnswer(offer({ engine: "recraftv4_vector", prompt: "Un ícono de café", ref_tags: ["@Imagen 1"] }), tags).proposal.tags, ["@Imagen 1"]);
   answers.agent = () => reply({ action: "render" });
   assert.match((await ask(studio())).text, /No entendí la respuesta/);
 });

@@ -277,13 +277,12 @@ export function parseAgentAnswer(raw: unknown, tags: readonly string[]): AgentAn
   const asked = new Set([...p.ref_tags.map((t) => tagNumber(String(t))), ...mentions(prompt)]);
   // Una imagen que NOA no vio no puede entrar en el pedido: quedaría apuntando a otra.
   if ([...asked].some((n) => !tags.some((t) => tagNumber(t) === n))) return null;
-  // Un vector se crea desde cero: sólo quedan las que nombra el texto, para avisar.
-  const vector = engine === "recraftv4_vector";
-  const used = tags.filter((t) => (vector ? mentions(prompt).includes(tagNumber(t)) : asked.has(tagNumber(t))));
+  // Se guardan todas, también con un motor que no las usa: el texto se puede editar y nombrar otro (`proposalPlan`).
+  const used = tags.filter((t) => asked.has(tagNumber(t)));
   return {
     action: "propose_render",
     reply,
-    proposal: { summary: text(p.summary) || reply, prompt, engine, format, tags: used, needsMask: p.needs_mask === true && used.length > 0 && !vector },
+    proposal: { summary: text(p.summary) || reply, prompt, engine, format, tags: used, needsMask: p.needs_mask === true && used.length > 0 && engine !== "recraftv4_vector" },
   };
 }
 

@@ -567,12 +567,12 @@ test("si se perdió la nota pero el servidor recuerda la llave, no se repite ni 
 });
 
 test("una imagen del lienzo que no se puede leer no frena la pregunta; si se la nombró, sí", async () => {
-  const svg = piece("v", { src: "data:image/svg+xml;base64,PHN2Zz4=" });
-  const out = await ask(studio([svg, piece("b")]));
+  const gif = piece("v", { src: "data:image/gif;base64,R0lGODlh" });
+  const out = await ask(studio([gif, piece("b")]));
   assert.deepEqual(calls.at(-1).body.refs.map((r) => r.tag), ["@Imagen 2"]);
   assert.deepEqual(out.refs.map((r) => r.id), ["b"]);
   calls = [];
-  const named = await ask(studio([svg, piece("b")], { draft: "describe @Imagen 1" }));
+  const named = await ask(studio([gif, piece("b")], { draft: "describe @Imagen 1" }));
   assert.match(named.text, /@Imagen 1: usa una imagen PNG, JPG o WebP/);
   assert.ok(!paths().includes("agent"));
 });
@@ -675,4 +675,14 @@ test("herramienta sin decidir: se descarta si su imagen se retiró, y NOA recuer
   assert.equal(after.threads[0].messages[0].toolProposal.state, "discarded");
   s.thread.messages = [say({ state: "approved" })];
   assert.match(asked(s).history[0].text, /\[Herramienta aprobada: Quitar el fondo\]/);
+});
+
+test("un SVG en el lienzo no deja sin servicio al Agente: se salta sin mover los números, y si se nombra se explica", async () => {
+  const logo = piece("logo", { src: "https://cdn.koai360.com/noa/logo.svg", serverAssetId: "99999999-9999-4999-8999-999999999999", serverAssetKey: "x" });
+  const s = studio([logo, piece("b")], { draft: "¿Cómo va?" });
+  s.thread.selection = [];
+  const look = (text) => agentLooks(s.project, s.thread, s.project.assets, text);
+  assert.deepEqual(look("¿Cómo va?").refs.map((r) => [r.id, r.tag]), [["b", "@Imagen 2"]]);
+  assert.deepEqual(look("Mira @Imagen 2").refs.map((r) => r.id), ["b"]);
+  assert.match(look("Mira @Imagen 1").problem, /es un SVG/);
 });

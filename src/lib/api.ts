@@ -27,6 +27,7 @@ import {
   parseCharge,
   planOperation,
   planTool,
+  isSvg,
   type BrandIdentity,
   type ChargeEvent,
   type EngineId,
@@ -1248,6 +1249,8 @@ async function serverReference(
   tag: string,
   onAsset: StudioSubmitContext["onAsset"],
 ): Promise<string> {
+  // También los que ya están en el servidor: ninguno lee un SVG como imagen.
+  if (isSvg(input)) throw new Error(`${tag}: usa una imagen PNG, JPG o WebP. ${NOTHING_SENT}`);
   const key = await studioAssetKey(input.src);
   if (input.serverAssetId && input.serverAssetKey === key) return input.serverAssetId;
   if (input.sourceId && UUID.test(input.sourceId)) return input.sourceId;

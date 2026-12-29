@@ -8,6 +8,7 @@ import {
   MAX_POINTS,
   MAX_REFS,
   ROLES,
+  TOPAZ_MODELS,
   emptyBrand,
   isEngineId,
   newId,
@@ -269,8 +270,12 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
   const parseTool = (v: unknown): StudioToolProposal => {
     const offer = object(v, "Una herramienta propuesta");
     const [ref] = parseTagged([offer.ref]);
-    const state = offer.state === "approved" ? "approved" : offer.state === "discarded" || !imageIds.has(ref.id) ? "discarded" : undefined;
-    const tool = oneOf<StudioTool>(offer.tool, ["upscale_topaz", "remove_bg", "vectorize_svg"], "upscale_topaz");
+    const tools: readonly StudioTool[] = ["upscale_topaz", "remove_bg", "vectorize_svg"];
+    const tool = oneOf<StudioTool>(offer.tool, tools, "upscale_topaz");
+    // Lo que no se entiende no se adivina: aprobarlo se cobra.
+    const clear =
+      offer.tool === tool && (tool !== "upscale_topaz" || ((offer.scale === 2 || offer.scale === 4) && TOPAZ_MODELS.some((m) => m.id === offer.model)));
+    const state = offer.state === "approved" ? "approved" : offer.state === "discarded" || !clear || !imageIds.has(ref.id) ? "discarded" : undefined;
     return {
       tool,
       summary: text(offer.summary, 2000),

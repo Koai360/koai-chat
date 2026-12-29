@@ -739,14 +739,37 @@ function autoEngine(text: string, refs: number, points: number, output: OutputSp
   return refs ? "gpt-image-2.6-sunburst" : "gpt-image-2.6-flare";
 }
 
+/** Cómo se empieza un pedido: no cambia lo que se pide. */
+const OPENING =
+  /^(?:(?:@imagen\s*\d+|@[a-z]+|hola|noa|por favor|me|puedes|podr[ií]as|quiero|quisiera|necesito|hay que|vamos a|ahora|que|y|luego|despu[eé]s)(?![\wáéíóúñ])|[\s¡¿,:])+/i;
+const TO_SVG = String.raw`(?:a|en|como)\s+(?:(?:un|formato|archivo)\s+)*(?:svg|vector(?:es)?)(?![\wáéíóúñ])`;
+const BIGGER = String.raw`(?:[248]\s?k|[24]\s?[x×]|\d{4,5}\s?px|doble)(?![\wáéíóúñ])`;
+const THE_FILE = String.raw`(?:(?:(?:el|la|este|esta|mi)\s+)?(?:@imagen\s*\d+|foto|imagen|archivo|logo(?:tipo)?))`;
+const VECTORIZES = new RegExp(String.raw`^(?:vector[ií](?:za(?!d|ci)|ce)|(?:convi[eé]rt|convert[ií]|p[aá]sa)[^.\n]{0,40}?\s${TO_SVG})`, "i");
+const ENLARGES = String.raw`(?:ampl[ií][ae]|agr[aá]nda|aum[eé]nta|s[uú]be|esc[aá]la|upscale)[a-záéíóú]*`;
+/** «Amplía el fondo» o «aumenta el contraste 2x» cambian el dibujo. */
+const PART = String.raw`(?!\s+(?:(?:el|la|los|las|un|una|su|m[aá]s|poco)\s+)*(?:contraste|brillo|saturaci|luz|sombra|nitidez|fondo|texto|t[ií]tulo|letra|margen|espacio|volumen))`;
+const UPSCALES = new RegExp(String.raw`^(?:${ENLARGES}${PART}[^.\n]{0,40}?\s(?:resoluci[oó]n|${BIGGER})|${ENLARGES}\s*${THE_FILE}?\s*$)`, "i");
+/** Con la imagen a la vista: «@Imagen 1 en SVG», «hazla 4K». */
+const GIVE_IT = String.raw`^(?:(?:h[aá]z|d[aá]me|p[oó]n)?l[ao]s?\s+)?`;
+const AS_SVG = new RegExp(GIVE_IT + TO_SVG, "i");
+const AS_BIGGER = new RegExp(String.raw`${GIVE_IT}(?:(?:en|a|al)\s+)?${BIGGER}\s*$`, "i");
+const CUTS_OUT = /^(?:qu[ií]ta|elim[ií]na|borra|remueve|saca)[a-záéíóú]*\s+(?:todo\s+)?el\s+fondo\b/i;
+
 /**
- * El texto pide ampliar o vectorizar un archivo, y eso no lo hace un motor que redibuja: se cobraría otra cosa. Sólo
- * lo inequívoco: «una toma más amplia» o «amplía el fondo» sí son ediciones.
+ * El texto pide un trabajo sobre un archivo (ampliarlo, vectorizarlo o, sin imagen elegida, quitarle el fondo), y eso
+ * no lo hace un motor que dibuja: se cobraría otra cosa. Sólo lo que empieza pidiéndolo: «una toma más amplia»,
+ * «amplía el fondo» y «no la conviertas a SVG» no son eso.
  */
-function fileJob(text: string): "Ampliar" | "Vectorizar a SVG" | null {
-  const order = text.replace(/^(?:\s|@imagen\s*\d+|@[a-z]+|,|por favor)+/i, "");
-  if (/^vector[ií]z[aá]\w*\b|convertir\w* a svg|\bconvi[eé]rt[ea]\w*[^.\n]{0,40}\bsvg\b/i.test(order)) return "Vectorizar a SVG";
-  if (/^(?:ampl[ií]a\w*|aum[eé]nta\w*|sube)\b[^.\n]{0,40}(?:\bresoluci[oó]n\b|\b[24]\s?[x×](?!\w)|\b[24]k\b)|^upscale\b/i.test(order)) return "Ampliar";
+function fileJob(text: string, withImage: boolean): "Ampliar" | "Vectorizar a SVG" | "Quitar fondo" | null {
+  const sentences = text.split(/[.!?;\n]+/).filter((part) => part.trim());
+  // Sin imagen, lo que sigue a la primera frase suele ser el texto de la pieza.
+  for (const sentence of withImage ? sentences : sentences.slice(0, 1)) {
+    const order = sentence.replace(OPENING, "").trim();
+    if (VECTORIZES.test(order) || (withImage && AS_SVG.test(order))) return "Vectorizar a SVG";
+    if (UPSCALES.test(order) || (withImage && AS_BIGGER.test(order))) return "Ampliar";
+    if (!withImage && CUTS_OUT.test(order)) return "Quitar fondo";
+  }
   return null;
 }
 
@@ -808,8 +831,13 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
   if (engine === "topaz") errors.push("Topaz amplía una imagen que ya existe: elígela en el lienzo y toca «Ampliar».");
   if (vector && (refs.length || points.length))
     errors.push("Recraft V4 Vector crea desde cero, sin referencias: quítalas para usarlo o, para convertir una imagen, elígela y toca «Vectorizar a SVG».");
-  const job = refs.length && !points.length && !vector ? fileJob(source) : null;
-  if (job) errors.push(`Para eso elige la imagen en el lienzo y toca «${job}»: este motor la volvería a dibujar.`);
+  const job = points.length || (vector && refs.length) ? null : fileJob(source, refs.length > 0);
+  if (job)
+    errors.push(
+      refs.length
+        ? `Para eso elige la imagen en el lienzo y toca «${job}»: este motor la volvería a dibujar.`
+        : `Para eso añade la imagen al lienzo, elígela y toca «${job}»: sin ella se dibujaría una nueva.`,
+    );
   const drawing = refs.find((r) => isSvg(byId.get(r.id)!));
   if (drawing && !vector)
     errors.push(`${drawing.tag} es un SVG y los motores no lo leen como referencia. Quítala o añade esa imagen en PNG, JPG o WebP.`);

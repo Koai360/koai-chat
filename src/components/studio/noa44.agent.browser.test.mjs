@@ -597,6 +597,32 @@ describe("Herramientas con IA y seis motores", { concurrency: 3 }, () => {
     const [file] = await Promise.all([page.waitForEvent("download"), actions(work).getByRole("button", { name: "Descargar SVG" }).click()]);
     assert.match(file.suggestedFilename(), /\.svg$/);
     assert.equal(await readFile(await file.path(), "utf8"), SVG);
+
+    // Con ese SVG en el lienzo, NOA sigue respondiendo: lo salta y mira la otra imagen.
+    await work.getByRole("button", { name: "Nuevo hilo" }).click();
+    await work.getByRole("button", { name: "Modo: Imagen" }).click();
+    await page.getByRole("menuitem", { name: /^Agente/ }).click();
+    await question(work, "¿Qué te parece?");
+    await work.locator(".nx-answer").getByText("Para un anuncio").waitFor();
+    assert.deepEqual(api.bodies.agent.refs.map((r) => r.id), [uploaded(1)]);
+    await ctx.close();
+  });
+
+  test("Dirección: con Auto el formato SVG se puede deshacer; con Recraft V4 Vector elegido queda fijo", async () => {
+    const { ctx, page, work } = await open(DESK, { pieces: 0 });
+    await imageMode(page, work);
+    await work.getByRole("button", { name: "Dirección de arte" }).click();
+    const format = page.getByRole("dialog", { name: "Dirección de arte" }).getByLabel("Formato");
+    await format.selectOption("svg");
+    assert.ok(await format.isEnabled());
+    await format.selectOption("png");
+    assert.equal(await format.inputValue(), "png");
+    await page.keyboard.press("Escape");
+    await work.getByRole("button", { name: /^Motor de imagen/ }).click();
+    await page.getByRole("menuitem", { name: /Recraft V4/ }).click();
+    await work.getByRole("button", { name: "Dirección de arte" }).click();
+    assert.ok(await format.isDisabled());
+    assert.equal(await format.inputValue(), "svg");
     await ctx.close();
   });
 

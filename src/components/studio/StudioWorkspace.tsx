@@ -721,7 +721,7 @@ export function StudioWorkspace({
       if (version)
         return {
           ...version.project,
-          assets: version.project.assets.map((a) => (a.id === version.id ? { ...a, ...made, hidden: undefined } : a)),
+          assets: version.project.assets.map((a) => (a.id === version.id ? { ...a, ...made, hidden: undefined, sketch: undefined } : a)),
         };
       const pageId = activePage(p).id;
       const piece: StudioAsset = {
@@ -947,7 +947,8 @@ export function StudioWorkspace({
     if (thread.pending || consulting.current || claiming.current) return;
     const asked = messageId ? thread.messages.find((m) => m.id === messageId) : undefined;
     const offer = asked?.proposal;
-    const heard = asked?.heard;
+    // Una herramienta no manda texto de la conversación: sólo depende de su imagen.
+    const heard = asked?.toolProposal ? undefined : asked?.heard;
     const decided = offer ?? asked?.toolProposal;
     // Ya aprobada (aquí o en otra copia), descartada o retirada: no se envía de nuevo.
     if (messageId && (!decided || decided.state || usedOffers.has(messageId))) return;

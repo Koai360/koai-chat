@@ -11,6 +11,7 @@ import {
   SKETCH_SHEET,
   buildPlan,
   renumberMentions,
+  isSvg,
   type AgentEngine,
   type BrandIdentity,
   type EngineId,
@@ -118,7 +119,11 @@ export function agentLooks(
   if (missing !== undefined) return { refs: [], pool, problem: `Falta la referencia @Imagen ${missing}. Escribe @ para elegirla.` };
   if (named.length > AGENT_MAX_REFS)
     return { refs: [], pool, problem: `NOA mira hasta ${AGENT_MAX_REFS} imágenes por mensaje. Nombra menos y vuelve a preguntar.` };
-  const numbers = named.length ? named : pool.slice(0, AGENT_MAX_REFS).map((_, i) => i + 1);
+  const drawing = named.find((n) => isSvg(byId.get(pool[n - 1])!));
+  if (drawing !== undefined)
+    return { refs: [], pool, problem: `@Imagen ${drawing} es un SVG y NOA sólo mira imágenes PNG, JPG o WebP. Nombra la original y vuelve a preguntar.` };
+  // Las que nadie nombró y NOA no puede mirar se saltan, sin mover el número de las demás.
+  const numbers = named.length ? named : pool.flatMap((id, i) => (isSvg(byId.get(id)!) ? [] : [i + 1])).slice(0, AGENT_MAX_REFS);
   return {
     pool,
     refs: numbers.map((n) => {

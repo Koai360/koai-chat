@@ -182,7 +182,7 @@ export function ArtDirectionPanel({
             <legend className="mb-1.5 text-[12px] font-medium text-white/65">Salida</legend>
             <label className={LABEL}>
               Formato
-              <select value={plan.output.format} disabled={plan.engine === "recraftv4_vector"} onChange={(e) => setFormat(e.target.value as OutputSpec["format"])} className={FIELD}>
+              <select value={plan.output.format} disabled={plan.engine === "recraftv4_vector" && plan.selection !== "auto"} onChange={(e) => setFormat(e.target.value as OutputSpec["format"])} className={FIELD}>
                 <option value="png">PNG</option>
                 <option value="jpg">JPG</option>
                 <option value="svg">SVG</option>

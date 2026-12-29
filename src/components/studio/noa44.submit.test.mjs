@@ -464,6 +464,32 @@ test("operación explícita desde el compositor, en cada motor", async () => {
   assert.equal(sent("plans").operation, "mask");
 });
 
+test("un pedido sobre un archivo no se cobra como un dibujo: con imagen o sin ella lleva a su herramienta", () => {
+  const read = (draft, refs, engine = "auto") => order(refs ? [piece("a")] : [], { draft, engine }).plan.errors.join(" ");
+  const grow = /toca «Ampliar»/;
+  const trace = /toca «Vectorizar a SVG»/;
+  for (const [draft, says] of [
+    ["quiero vectorizar @Imagen 1", trace], ["¿Puedes vectorizarla?", trace], ["vectorízala, por favor", trace], ["convierte @Imagen 1 a SVG", trace],
+    ["necesito @Imagen 1 en SVG", trace], ["pásala a vector", trace], ["hazla en SVG", trace],
+    ["quiero ampliar @Imagen 1 a 4K", grow], ["amplía @Imagen 1 al doble", grow], ["hazla 4K", grow], ["amplíala", grow], ["amplía @Imagen 1", grow],
+    ["aumenta la resolución", grow], ["Me gusta. Ahora amplía la foto a 4x", grow],
+  ]) assert.match(read(draft, true), says, draft);
+  for (const [draft, says] of [
+    ["vectoriza el logo", trace], ["convierte el logo a SVG", trace], ["quiero pasar esta foto a vector", trace], ["amplía la foto a 4K", grow],
+    ["amplía la imagen", grow], ["quita el fondo de la foto", /toca «Quitar fondo»/],
+  ]) assert.match(read(draft, false), says, draft);
+  assert.match(read("vectoriza el logo", false, "recraftv4_vector"), trace);
+  for (const draft of [
+    "una toma más amplia, estilo vectorizado", "amplía el fondo", "aumenta el contraste 2x de @Imagen 1", "no la quiero convertir a svg, cambia el fondo",
+    "convierte @Imagen 1 en una ilustración vectorial", "quita el fondo y pon una playa", "sube el brillo", "amplía el espacio de arriba", "vectorizada al estilo Bauhaus",
+    "pasa el texto a mayúsculas",
+  ]) assert.equal(read(draft, true), "", draft);
+  for (const draft of [
+    "un afiche que diga amplía tu negocio", "Amplía tu negocio", "un gato durmiendo. Amplía la foto", "hazlo en 4K: un perro en la playa", "un logo en SVG de una panadería",
+    "Un afiche de gimnasio.\nAmplía tus límites", "crea un ícono vectorial",
+  ]) assert.equal(read(draft, false), "", draft);
+});
+
 /** Una herramienta tal como la manda el diálogo o la tarjeta de NOA. */
 function tool(choice, extra = {}) {
   const asset = piece("a", { width: 1024, height: 768, ...extra });

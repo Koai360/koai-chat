@@ -181,6 +181,12 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
     await page.mouse.move(area.x + 130, area.y + area.height / 2 + 60, { steps: 4 });
     assert.equal(await work.locator("[data-marquee]").count(), 1);
     await page.mouse.up();
+    // Y desde la tarjeta, fuera del botón, también: el toque la atraviesa.
+    await page.mouse.move(box.x + 20, box.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 140, box.y + 90, { steps: 4 });
+    assert.equal(await work.locator("[data-marquee]").count(), 1);
+    await page.mouse.up();
 
     api.order = "dispatched";
     await recover.click();
@@ -219,6 +225,21 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
       await card.waitFor({ state: "detached" });
       await ctx.close();
     });
+
+  test("generando con el teléfono apaisado: en un lienzo diminuto el botón sigue a mano", async () => {
+    const { ctx, page, card, canvas, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await page.setViewportSize({ width: 667, height: 375 });
+    await page.waitForTimeout(400);
+    const recover = card.getByRole("button", { name: "Recuperar resultado" });
+    const [button, area] = [await recover.boundingBox(), await canvas.boundingBox()];
+    assert.ok(area.height < 150, "es el caso del lienzo diminuto");
+    assert.ok(button.y >= area.y && button.y + button.height <= area.y + area.height, "el botón entero dentro del lienzo");
+    await recover.click({ trial: true });
+    await shot(page, "mob-busy-apaisado");
+    finish();
+    await card.waitFor({ state: "detached" });
+    await ctx.close();
+  });
 
   test("generando en el teléfono con el lienzo vacío: el lienzo se abre y la tarjeta no tapa las barras", async () => {
     const { ctx, page, card, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });

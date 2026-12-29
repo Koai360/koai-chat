@@ -584,9 +584,10 @@
   transform: translate(-50%, -50%);
   place-items: center;
   gap: 13px;
-  overflow: hidden auto;
+  overflow: hidden;
   padding-bottom: 15px;
-  pointer-events: auto;
+  /* Como en el prototipo, el toque la atraviesa: debajo siguen las piezas. Solo su botón lo recibe. */
+  pointer-events: none;
   border: 1px solid #424256;
   border-radius: 18px;
   background: #111118f7;
@@ -643,14 +644,17 @@
     display: none;
   }
 }
-/* Marcando o dibujando mandan las piezas: la tarjeta se atenúa y deja pasar el toque; su botón no. */
-[data-tool="mark"] ~ .nx-canvas-busy #nxBusy,
-[data-tool="draw"] ~ .nx-canvas-busy #nxBusy {
-  opacity: 0.45;
-  pointer-events: none;
-}
-[data-tool] ~ .nx-canvas-busy #nxBusy button {
+#nxBusy button {
   pointer-events: auto;
+}
+/* Marcando o dibujando mandan las piezas: la tarjeta se trasluce; su botón no. */
+:is([data-tool="mark"], [data-tool="draw"]) ~ .nx-canvas-busy #nxBusy {
+  border-color: #42425673;
+  background: #11111873;
+  box-shadow: none;
+}
+:is([data-tool="mark"], [data-tool="draw"]) ~ .nx-canvas-busy #nxBusy > :not(button) {
+  opacity: 0.45;
 }
 
 /* ------------------------------------------------------------------ compositor */

@@ -47,6 +47,8 @@ const TOP_BAR = 60;
 const BUSY_CARD = 290;
 /** Por debajo de este alto, en un lienzo angosto la tarjeta necesita el piso del zoom. */
 const BUSY_NEEDS_ZOOM_FLOOR = 560;
+/** Con menos hueco entre las barras, la tarjeta pasa por encima de ellas: su botón tiene que verse. */
+const BUSY_MIN_GAP = 90;
 /** Alto que ocupa la etiqueta de una pieza encima de la imagen, en px de pantalla. */
 const TAG = 49;
 const CHECKERS = "conic-gradient(#353539 25%, #26262c 0 50%, #353539 0 75%, #26262c 0)";
@@ -460,7 +462,12 @@ export function StudioCanvas({
 
   // Centrada en el lienzo; si así chocara con las barras, en el hueco que dejan.
   const bars = Math.max(TOP_BAR, dockHeight);
-  const busyArea = size.h - bars * 2 >= BUSY_CARD ? { top: bars, bottom: bars } : { top: TOP_BAR, bottom: dockHeight };
+  const busyArea =
+    size.h - TOP_BAR - dockHeight < BUSY_MIN_GAP
+      ? { top: 0, bottom: 0, zIndex: 1 }
+      : size.h - bars * 2 >= BUSY_CARD
+        ? { top: bars, bottom: bars }
+        : { top: TOP_BAR, bottom: dockHeight };
 
   const zoom = <ZoomBar zoom={view.k} onZoom={(k) => zoomTo(() => k)} onStep={(factor) => zoomTo((k) => k * factor)} onFit={fitAll} />;
 

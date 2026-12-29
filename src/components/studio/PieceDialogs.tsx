@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode, type SyntheticEvent } from "react";
-import { AlignCenter, AlignLeft, AlignRight, Check, Copy, Download, Pencil, Scan, Shuffle } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Check, Copy, Download, Eraser, Maximize2, Pencil, Scan, Shuffle, Spline } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
@@ -308,6 +308,7 @@ export function PieceSheet({
   onLocate,
   onDownload,
   onRemix,
+  onTool,
   onClose,
 }: {
   project: StudioProject;
@@ -319,6 +320,8 @@ export function PieceSheet({
   onLocate: () => void;
   onDownload: () => void;
   onRemix: () => void;
+  /** Abre la herramienta sobre esta imagen: todavía no hace ni cobra nada. */
+  onTool: (task: "scale" | "cut" | "vector") => void;
   onClose: () => void;
 }) {
   const [divider, setDivider] = useState(48);
@@ -403,16 +406,16 @@ export function PieceSheet({
       onClose={onClose}
       footer={
         <>
-          <Button type="button" size="sm" leadingIcon={<Pencil className="size-4" />} onClick={onRename}>
+          <Button type="button" size="sm" className="max-md:h-10" leadingIcon={<Pencil className="size-4" />} onClick={onRename}>
             Renombrar
           </Button>
-          <Button type="button" size="sm" leadingIcon={<Scan className="size-4" />} onClick={onLocate}>
+          <Button type="button" size="sm" className="max-md:h-10" leadingIcon={<Scan className="size-4" />} onClick={onLocate}>
             Ver en el lienzo
           </Button>
-          <Button type="button" size="sm" title={vector ? "Descargar SVG" : "Descargar PNG"} leadingIcon={<Download className="size-4" />} onClick={onDownload}>
+          <Button type="button" size="sm" className="max-md:h-10" title={vector ? "Descargar SVG" : "Descargar PNG"} leadingIcon={<Download className="size-4" />} onClick={onDownload}>
             Descargar
           </Button>
-          <Button type="button" size="sm" variant="primary" leadingIcon={<Shuffle className="size-4" />} onClick={onRemix}>
+          <Button type="button" size="sm" variant="primary" className="max-md:h-10" leadingIcon={<Shuffle className="size-4" />} onClick={onRemix}>
             Remix
           </Button>
         </>
@@ -501,6 +504,28 @@ export function PieceSheet({
           </section>
         </div>
         <div className="flex min-w-0 flex-col gap-4">
+          <section aria-label="Herramientas" className="flex flex-col gap-2">
+            <h3 className="text-[12px] font-medium text-white/65">Herramientas</h3>
+            <div className={cn("grid gap-1.5", vector ? "grid-cols-2" : "grid-cols-3")}>
+              {(
+                [
+                  ["scale", "Ampliar", Maximize2],
+                  ["cut", "Quitar fondo", Eraser],
+                  ...(vector ? [] : ([["vector", "Vectorizar a SVG", Spline]] as const)),
+                ] as const
+              ).map(([task, name, Icon]) => (
+                <button
+                  key={task}
+                  type="button"
+                  onClick={() => onTool(task)}
+                  className="flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-[10px] border border-[#303036] bg-[#17171a] px-1.5 py-2 text-center text-[12px] leading-tight text-white/90 hover:border-[#8bbaff]"
+                >
+                  <Icon aria-hidden className="size-4 text-[#8bbaff]" />
+                  {name}
+                </button>
+              ))}
+            </div>
+          </section>
           {origin.prompt && (
             <section aria-label="Prompt" className="rounded-[12px] border border-[#25252b] bg-[#111114]">
               <header className="flex items-center justify-between gap-2 border-b border-[#25252b] py-1.5 pl-3 pr-1.5">

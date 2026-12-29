@@ -36,8 +36,9 @@ import {
   RotateCw,
   Shuffle,
   SlidersHorizontal,
-  Square,
   Sparkles,
+  Spline,
+  Square,
   StickyNote,
   Trash2,
   Type,
@@ -372,6 +373,7 @@ export function ActionBar({
               {action("adjust", "Editar", <SlidersHorizontal />)}
               {action("scale", "Ampliar", <Maximize2 />)}
               {action("cut", "Quitar fondo", <Eraser />)}
+              {!isSvg(single!) && action("vector", "Vectorizar a SVG", <Spline />)}
               {action("crop", "Recortar", <Crop />)}
               {action("remix", "Remix", <Shuffle />)}
               {action("sheet", "Ficha y versiones", <Info />, false)}
@@ -382,7 +384,6 @@ export function ActionBar({
             {!isNote && item("rename", "Cambiar nombre", <PenLine className="size-4" />)}
             {!isNote && item("rotate", "Girar 90°", <RotateCw className="size-4" />)}
             {!isNote && item("flip", "Voltear horizontalmente", <FlipHorizontal2 className="size-4" />)}
-            {!isNote && item("vector", "Preparar vectorización (SVG)", <Sparkles className="size-4" />)}
             {item("front", "Traer al frente", <ArrowUp className="size-4" />)}
             {item("back", "Enviar al fondo", <ArrowDown className="size-4" />)}
             {item("hide", "Ocultar", <EyeOff className="size-4" />)}

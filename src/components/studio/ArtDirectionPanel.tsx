@@ -8,6 +8,7 @@ import {
   engineLabel,
   fileSlug,
   isEngineId,
+  pickEngine,
   updateThread,
   type ArtDirection,
   type BrandIdentity,
@@ -42,7 +43,7 @@ export function ArtDirectionPanel({
   const [keep, setKeep] = useState(thread.direction.keep);
   const [copy, setCopy] = useState(thread.direction.copy);
   const [brand, setBrand] = useState(project.brand);
-  const [engine, setEngine] = useState(thread.engine);
+  const [engine, setEngine] = useState(pickEngine(thread.engine));
   const [format, setFormat] = useState(thread.direction.output.format);
   const [width, setWidth] = useState(String(thread.direction.output.width));
   const [height, setHeight] = useState(String(thread.direction.output.height));
@@ -181,7 +182,7 @@ export function ArtDirectionPanel({
             <legend className="mb-1.5 text-[12px] font-medium text-white/65">Salida</legend>
             <label className={LABEL}>
               Formato
-              <select value={format} onChange={(e) => setFormat(e.target.value as OutputSpec["format"])} className={FIELD}>
+              <select value={plan.output.format} disabled={plan.engine === "recraftv4_vector"} onChange={(e) => setFormat(e.target.value as OutputSpec["format"])} className={FIELD}>
                 <option value="png">PNG</option>
                 <option value="jpg">JPG</option>
                 <option value="svg">SVG</option>

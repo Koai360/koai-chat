@@ -40,11 +40,11 @@ function Dots() {
 }
 
 /** Tarjeta viva del hilo mientras la imagen se genera. */
-export function StudioBusy({ detail, children }: { detail: string; children?: ReactNode }) {
+export function StudioBusy({ title = "Creando tu imagen…", detail, children }: { title?: string; detail: string; children?: ReactNode }) {
   return (
     <div id="nxBusy" role="status">
       <Dots />
-      <b>Creando tu imagen…</b>
+      <b>{title}</b>
       <small>{detail}</small>
       {children}
     </div>

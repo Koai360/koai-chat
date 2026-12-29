@@ -21,6 +21,7 @@ import {
   OUTPUT_FORMATS,
   engineLabel,
   formatOf,
+  planTool,
   type EngineId,
   type StudioMessage,
   type StudioMode,
@@ -28,18 +29,26 @@ import {
   type StudioProject,
   type StudioProposal,
   type StudioThread,
+  type StudioTool,
 } from "@/lib/noa44StudioTypes";
 import { pieceSrc } from "./board";
 import { StudioBusy } from "./StudioBusy";
 import { StudioEnginePicker } from "./StudioEnginePicker";
 import { StudioMenu } from "./StudioMenu";
 import { StudioProposalCard } from "./StudioProposalCard";
+import { StudioToolCard } from "./StudioToolCard";
 import "./studio44.css";
 
 const MODES: { key: StudioMode; label: string; hint: string; Icon: typeof Bot }[] = [
   { key: "agent", label: "Agente", hint: "Pregunta, compara o pide una propuesta. Se cobra sólo si la creas.", Icon: Bot },
   { key: "image", label: "Imagen", hint: "Tu texto va directo al motor. Se cobra al crear.", Icon: ImageIcon },
 ];
+
+const WORKING: Record<StudioTool, string> = {
+  upscale_topaz: "Ampliando con Topaz…",
+  remove_bg: "Quitando el fondo…",
+  vectorize_svg: "Vectorizando a SVG…",
+};
 
 /** Texto de NOA con sus **negritas**. Nada más: un enlace o una imagen de su respuesta no se carga. */
 const spoken = (text: string) =>
@@ -77,6 +86,8 @@ export interface StudioChatProps {
   /** Propuestas que ya se aprobaron en otra copia de este proyecto. */
   usedOffers: ReadonlySet<string>;
   onProposal: (messageId: string, change: Partial<StudioProposal>) => void;
+  /** Descarta la herramienta que propone este mensaje. */
+  onDiscardTool: (messageId: string) => void;
   /** Hubo un envío cuya respuesta se perdió (se salió del lienzo). */
   unconfirmed: boolean;
   /** Solicitud por la que se está preguntando al servidor. */
@@ -119,6 +130,8 @@ export function StudioChat(props: StudioChatProps) {
   const images = project.assets.filter((a) => !a.note);
   const grokOver = plan.engine === "grok-imagine-image-2.0" && thread.selection.length > GROK_MAX_REFS;
   const live = busy && !unconfirmed;
+  const sentPlan = thread.messages.find((m) => m.plan?.requestId === thread.pending && thread.pending)?.plan;
+  const working = sentPlan && planTool(sentPlan);
   const agent = mode === "agent";
   const { Icon: ModeIcon, label: modeLabel } = MODES.find((m) => m.key === mode)!;
   const waiting = asking !== null || (!agent && busy);
@@ -177,6 +190,18 @@ export function StudioChat(props: StudioChatProps) {
             usedElsewhere={props.usedOffers.has(m.id)}
             disabled={busy || asking !== null}
             onChange={(change) => props.onProposal(m.id, change)}
+            onApprove={() => props.onApprove(m)}
+            onOpenPiece={props.onOpenPiece}
+          />
+        )}
+        {m.toolProposal && (
+          <StudioToolCard
+            project={project}
+            threadId={thread.id}
+            offer={m.toolProposal}
+            usedElsewhere={props.usedOffers.has(m.id)}
+            disabled={busy || asking !== null}
+            onDiscard={() => props.onDiscardTool(m.id)}
             onApprove={() => props.onApprove(m)}
             onOpenPiece={props.onOpenPiece}
           />
@@ -298,7 +323,7 @@ export function StudioChat(props: StudioChatProps) {
         {live && (
           <div className="nx-answer">
             <img src="/brand/noa-wordmark.svg" alt="NOA" draggable={false} />
-            <StudioBusy detail="Puede tardar unos minutos. Si sales del lienzo, sigue en el servidor.">{recover(thread.pending)}</StudioBusy>
+            <StudioBusy title={working && WORKING[working]} detail="Puede tardar unos minutos. Si sales del lienzo, sigue en el servidor.">{recover(thread.pending)}</StudioBusy>
           </div>
         )}
         {unconfirmed && (
@@ -410,6 +435,11 @@ export function StudioChat(props: StudioChatProps) {
           {resized && (
             <p role="status" className="px-1 text-[12px] text-[var(--color-warning)]">
               Grok no admite 4:5: se crea en 3:4 ({width} × {height}).
+            </p>
+          )}
+          {!agent && plan.engine === "recraftv4_vector" && plan.refs.length > 0 && (
+            <p role="alert" className="px-1 text-[12px] text-[var(--color-warning)]">
+              Recraft V4 Vector crea desde cero, sin referencias. Quítalas o toca «Vectorizar a SVG» en la imagen.
             </p>
           )}
           <textarea

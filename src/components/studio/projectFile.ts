@@ -4,6 +4,7 @@
  * mensajes y puntos), así la copia no hereda cargos ni comparte imágenes guardadas con el original.
  */
 import {
+  AGENT_ENGINES,
   MAX_POINTS,
   MAX_REFS,
   ROLES,
@@ -18,6 +19,7 @@ import {
   type StudioAsset,
   type StudioMessage,
   type StudioNote,
+  type StudioOperation,
   type StudioPage,
   type StudioPlan,
   type StudioPoint,
@@ -25,7 +27,10 @@ import {
   type StudioProposal,
   type StudioTask,
   type StudioThread,
+  type StudioTool,
+  type StudioToolProposal,
   type TaggedRef,
+  type TopazModel,
 } from "../../lib/noa44StudioTypes.ts";
 import { NOTE_MAX, drawNote, noteLook, plainText } from "./noteArt.ts";
 
@@ -84,7 +89,8 @@ const parseOutput = (v: unknown): OutputSpec => {
   };
 };
 
-const TASKS: readonly StudioTask[] = ["crear", "editar", "combinar", "zonas", "vectorizar", "ampliar"];
+const TASKS: readonly StudioTask[] = ["crear", "editar", "combinar", "zonas", "vectorizar", "ampliar", "fondo"];
+const OPERATIONS: readonly StudioOperation[] = ["create", "edit", "mask", "generate_vector", "upscale", "remove_bg", "vectorize"];
 
 /** Por qué una copia de este proyecto no se podría volver a importar, o `null`. */
 export function exportProblem(p: StudioProject, bytes: number): string | null {
@@ -202,6 +208,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
       client: text(plan.client, 100),
       scope: "general",
       task: oneOf(plan.task, TASKS, "crear"),
+      ...(OPERATIONS.includes(plan.operation as StudioOperation) && { operation: plan.operation as StudioOperation }),
       engine,
       model: text(plan.model, 120),
       selection: oneOf(plan.selection, ["auto", "explicit"], "auto"),
@@ -251,11 +258,29 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
     return {
       summary: text(offer.summary, 2000),
       prompt: text(offer.prompt, 8000),
-      engine: oneOf<AgentEngine>(offer.engine, ["auto", "gpt-image-2.6", "gemini-nano-banana-3", "grok-imagine-image-2.0"], "auto"),
+      engine: oneOf<AgentEngine>(offer.engine, AGENT_ENGINES, "auto"),
       width: finite(offer.width, 64, 8192, "Medida"),
       height: finite(offer.height, 64, 16384, "Medida"),
       refs,
       needsMask: offer.needsMask === true && refs.length > 0,
+      ...(state && { state }),
+    };
+  };
+  const parseTool = (v: unknown): StudioToolProposal => {
+    const offer = object(v, "Una herramienta propuesta");
+    const [ref] = parseTagged([offer.ref]);
+    const state = offer.state === "approved" ? "approved" : offer.state === "discarded" || !imageIds.has(ref.id) ? "discarded" : undefined;
+    const tool = oneOf<StudioTool>(offer.tool, ["upscale_topaz", "remove_bg", "vectorize_svg"], "upscale_topaz");
+    return {
+      tool,
+      summary: text(offer.summary, 2000),
+      ref,
+      width: finite(offer.width, 1, 60_000, "Medida"),
+      height: finite(offer.height, 1, 60_000, "Medida"),
+      ...(tool === "upscale_topaz" && {
+        scale: offer.scale === 4 ? (4 as const) : (2 as const),
+        model: oneOf<TopazModel>(offer.model, ["topaz-wonder-3.5", "topaz-recover-3"], "topaz-wonder-3.5"),
+      }),
       ...(state && { state }),
     };
   };
@@ -314,6 +339,7 @@ export function parseProject(fileText: string, bytes: number, now: number): Stud
           ...(m.refs !== undefined && { refs: parseTagged(m.refs) }),
           ...(m.heard !== undefined && { heard: list(m.heard, MAX_ASSETS, "Imágenes").map((known) => image(known) ?? newId("gone")) }),
           ...(m.proposal !== undefined && { proposal: parseProposal(m.proposal) }),
+          ...(m.toolProposal !== undefined && { toolProposal: parseTool(m.toolProposal) }),
           ...(typeof m.note === "string" && { note: text(m.note, 400) }),
           ...(result && shown && { result: { assetId: shown, detail: text(result.detail, 200) } }),
           ...(asker && { askedIn: asker }),

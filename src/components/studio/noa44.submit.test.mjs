@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { beforeEach, test } from "node:test";
-import { addPoint, buildPlan, hasRecentOrder, mergeCharges, newProject, newThread, ORDER_LIMIT } from "../../lib/noa44StudioTypes.ts";
+import { addPoint, buildPlan, ENGINES, hasRecentOrder, mergeCharges, newProject, newThread, ORDER_LIMIT, toolPlan, toolProblem, topazSizes } from "../../lib/noa44StudioTypes.ts";
 
 // `import.meta.env` lo pone Vite; aquí no existe.
 registerHooks({
@@ -141,11 +141,14 @@ const panorama = () => {
   return request;
 };
 
-test("privado, zonas sin máscara confirmada, motor sin conectar o formato imposible: no sale ni una llamada", async () => {
+test("privado, zonas sin máscara confirmada, herramienta mal pedida o formato imposible: no sale ni una llamada", async () => {
   for (const request of [
-    order([], { draft: "un catálogo de gorras" }),
     svg(),
     order([piece("a")], { draft: "vectoriza @Imagen 1" }),
+    order([piece("a")], { draft: "amplía @Imagen 1 a 4K" }),
+    order([piece("a")], { draft: "un ícono como @Imagen 1", engine: "recraftv4_vector" }),
+    order([piece("a", { src: "data:image/svg+xml;base64,PHN2Zz4=" })]),
+    order([], { draft: "@topaz un afiche" }),
     order([piece("a")], { zone: "private" }),
     order([piece("a")], { points: true }),
     panorama(),
@@ -408,8 +411,19 @@ test("consumo: pagina `items`, convierte importes y ata ids a los locales sin du
 
 test("opciones por proveedor", () => {
   assert.deepEqual(studioRenderOptions("gemini-nano-banana-3", 1080, 1350), { aspect_ratio: "4:5", resolution: "1K" });
-  assert.deepEqual(studioRenderOptions("flux-3-image", 1920, 1080), { aspect_ratio: "16:9" });
-  assert.deepEqual(studioRenderOptions("topaz", 10, 10), {});
+  for (const [w, h, aspect_ratio, resolution] of [
+    [1000, 1000, "1:1", "1k"], [1024, 1100, null], [1920, 1080, "16:9", "1.5k"], [1440, 1800, "4:5", "1.5k"], [2048, 2048, "1:1", "2k"],
+    [2560, 1440, "16:9", "2k"], [2200, 2200, "1:1", "4k"], [4096, 2048, "2:1", "4k"], [1400, 1000, "7:5", "1.5k"], [1080, 2520, "9:21", "2k"],
+  ])
+    if (aspect_ratio) assert.deepEqual(studioRenderOptions("flux-3-image", w, h), { aspect_ratio, resolution }, `${w}x${h}`);
+    else assert.throws(() => studioRenderOptions("flux-3-image", w, h), /no es un formato/);
+  assert.deepEqual(studioRenderOptions("recraftv4_vector", 1200, 2000), { aspect_ratio: "6:10" });
+  assert.throws(() => studioRenderOptions("recraftv4_vector", 2520, 1080), /no es un formato/);
+  assert.deepEqual(studioRenderOptions("topaz-wonder-3.5", 2048, 1536), { size: "2048x1536" });
+  assert.deepEqual(studioRenderOptions("Recraft · vectorización", 10, 10), {});
+  assert.deepEqual(studioRenderOptions("Recraft · quitar fondo", 10, 10), {});
+  // Los nombres de antes sólo se leen.
+  for (const old of ["topaz", "recraft"]) assert.throws(() => studioRenderOptions(old, 10, 10), /herramienta de antes/);
   assert.throws(() => studioRenderOptions("grok-imagine-image-2.0", 1080, 1350), /no es un formato/);
   assert.throws(() => studioRenderOptions("gpt-image-2.6-flare", 4000, 1000), /3:1/);
   for (const [w, h] of [[64, 64], [800, 820], [1500, 500], [500, 1500], [8192, 8192], [8192, 2731], [1080, 1350], [3000, 1000]]) {
@@ -417,5 +431,126 @@ test("opciones por proveedor", () => {
     assert.ok(a % 16 === 0 && b % 16 === 0 && Math.max(a, b) <= 3840 && Math.max(a, b) <= 3 * Math.min(a, b), `${w}x${h} → ${a}x${b}`);
     assert.ok(a * b >= 655_360 && a * b <= 8_294_400, `${w}x${h} → ${a}x${b}`);
     assert.ok(Math.abs((a * h) / (b * w) - 1) <= 0.03, `${w}x${h} → ${a}x${b}`);
+  }
+});
+
+/* ------------------------------------------------------- operación y herramientas */
+
+const sent = (name) => calls.find((c) => c.path.endsWith(name)).body;
+
+test("operación explícita desde el compositor, en cada motor", async () => {
+  const refs = [piece("a", { sourceId: GALLERY }), piece("b", { sourceId: RESULT, src: "data:image/png;base64,iVBORw0KGg0=" })];
+  for (const [request, operation, engine, options] of [
+    [order([], { draft: "un afiche" }), "create", "gpt-image-2.6-flare", { size: "1088x1360" }],
+    [order([], { draft: "un catálogo de gorras" }), "create", "flux-3-image", { aspect_ratio: "4:5", resolution: "1.5k" }],
+    [order([refs[0]], { engine: "flux-3-image" }), "edit", "flux-3-image", { aspect_ratio: "4:5", resolution: "1.5k" }],
+    [order(refs, { draft: "combínalas" }), "edit", "gemini-nano-banana-3", { aspect_ratio: "4:5", resolution: "1K" }],
+    // «Amplia» y «vectorizado» son estilo, no un trabajo sobre el archivo: siguen siendo ediciones.
+    [order([refs[0]], { draft: "una toma más amplia, estilo vectorizado" }), "edit", "gpt-image-2.6-sunburst", { size: "1088x1360" }],
+    [order([], { draft: "un logo de café", engine: "recraftv4_vector" }), "generate_vector", "recraftv4_vector", { aspect_ratio: "4:5" }],
+    // Un hilo guardado con los motores de antes sigue en Auto.
+    [order([], { draft: "un afiche", engine: "topaz" }), "create", "gpt-image-2.6-flare", { size: "1088x1360" }],
+    [order([], { draft: "un afiche", engine: "recraft" }), "create", "gpt-image-2.6-flare", { size: "1088x1360" }],
+  ]) {
+    calls = [];
+    const out = await send(request);
+    assert.ok(out.image, `${engine}: ${out.text}`);
+    assert.deepEqual([sent("plans").operation, sent("plans").engine], [operation, engine]);
+    assert.deepEqual(sent("orders"), { plan_id: "plan-1", variant: 1, idempotency_key: "req-0001-abcd", ...options });
+  }
+  calls = [];
+  answers["/api/noa44/assets/upload"] = (call) => reply({ asset_id: call.body.get("file").name === "mascara.png" ? MASK : UPLOADED });
+  await send(order([piece("a")], { points: true }), context({ mask }));
+  assert.equal(sent("plans").operation, "mask");
+});
+
+/** Una herramienta tal como la manda el diálogo o la tarjeta de NOA. */
+function tool(choice, extra = {}) {
+  const asset = piece("a", { width: 1024, height: 768, ...extra });
+  const project = { ...newProject("Proyecto", "Cliente", "general", 1), assets: [asset] };
+  return { plan: { ...toolPlan(project, project.threads[0].id, asset, choice), requestId: "req-0001-abcd" }, inputs: [asset] };
+}
+
+test("Topaz, quitar fondo y vectorizar: operación, motor, medida y opciones exactas", async () => {
+  const size = { width: 2048, height: 1536 };
+  for (const [choice, operation, engine, options, output, text] of [
+    [{ tool: "upscale_topaz", size }, "upscale", "topaz-wonder-3.5", { size: "2048x1536" }, { count: 1, w: 2048, h: 1536 }, /Ampliada con Topaz/],
+    [{ tool: "upscale_topaz", size, model: "topaz-recover-3" }, "upscale", "topaz-recover-3", { size: "2048x1536" }, { count: 1, w: 2048, h: 1536 }, /Ampliada con Topaz/],
+    [{ tool: "remove_bg" }, "remove_bg", "Recraft · quitar fondo", {}, { count: 1, w: 1024, h: 768 }, /Sin fondo/],
+    [{ tool: "vectorize_svg" }, "vectorize", "Recraft · vectorización", {}, { count: 1, w: 1024, h: 768 }, /Vectorizada/],
+  ]) {
+    calls = [];
+    const out = await send(tool(choice));
+    assert.ok(out.image, out.text);
+    assert.match(out.text, text);
+    const plan = sent("plans");
+    assert.deepEqual([plan.operation, plan.engine, plan.output, plan.points], [operation, engine, output, []]);
+    assert.deepEqual(plan.refs, [{ id: UPLOADED, name: "pieza a", role: "Base" }]);
+    assert.deepEqual(sent("orders"), { plan_id: "plan-1", variant: 1, idempotency_key: "req-0001-abcd", ...options });
+  }
+});
+
+test("una herramienta que no se puede usar no sale: privado, SVG, medidas y tamaños imposibles", async () => {
+  const size = { width: 2048, height: 1536 };
+  for (const request of [
+    tool({ tool: "upscale_topaz" }),
+    tool({ tool: "upscale_topaz", size: { width: 2048, height: 1500 } }),
+    tool({ tool: "upscale_topaz", size: { width: 1024, height: 768 } }),
+    tool({ tool: "upscale_topaz", size: { width: 8192, height: 6144 } }),
+    tool({ tool: "upscale_topaz", size }, { src: "https://cdn.koai360.com/logo.svg" }),
+    tool({ tool: "vectorize_svg" }, { height: 200 }),
+    tool({ tool: "remove_bg" }, { width: 4096, height: 4096 }),
+  ]) {
+    const out = await send(request);
+    assert.equal(out.sent, false);
+    assert.match(out.text, /ni hubo cargos/);
+  }
+  assert.equal(calls.length, 0);
+  const at = (width, height, src = PNG) => ({ src, width, height });
+  assert.match(toolProblem("private", at(1000, 1000), "remove_bg"), /privados/);
+  assert.match(toolProblem("general", at(255, 900), "remove_bg"), /al menos 256/);
+  assert.match(toolProblem("general", at(4097, 300), "vectorize_svg"), /hasta 4096/);
+  assert.match(toolProblem("general", at(4096, 4096), "vectorize_svg"), /16 megap/);
+  assert.equal(toolProblem("general", at(4000, 4000), "vectorize_svg"), null);
+  assert.match(toolProblem("general", at(4096, 2000), "upscale_topaz"), /máximo de 4096/);
+  assert.match(toolProblem("general", at(6000, 4001), "upscale_topaz"), /24 megap/);
+  assert.match(toolProblem("general", at(900, 900, "data:image/gif;base64,R0"), "remove_bg"), /PNG, JPG o WebP/);
+});
+
+test("tamaños de Topaz: 2×, 4× y 4K en proporción, sin los que no caben ni repetidos", () => {
+  const sizes = (width, height) => topazSizes({ width, height }).map((s) => [s.label, s.width, s.height]);
+  assert.deepEqual(sizes(1000, 800), [["2×", 2000, 1600], ["4×", 4000, 3200], ["4K", 4096, 3277]]);
+  assert.deepEqual(sizes(1024, 1024), [["2×", 2048, 2048], ["4× · 4K", 4096, 4096]]);
+  assert.deepEqual(sizes(1440, 1800), [["2×", 2880, 3600], ["4K", 3277, 4096]]);
+  assert.deepEqual(sizes(3000, 2000), [["4K", 4096, 2731]]);
+  assert.deepEqual(sizes(4096, 1000), []);
+  // Con un lado muy corto, redondear a 4K cambia la proporción más de 0,5 %.
+  assert.deepEqual(sizes(3000, 20), []);
+});
+
+test("el selector ofrece Auto y seis motores que crean; Topaz no es uno de ellos", () => {
+  assert.deepEqual(ENGINES.map((e) => e.label), [
+    "Auto", "GPT Image 2.6 Flare", "GPT Image 2.6 Sunburst", "Nano Banana 3", "FLUX 3", "Grok Imagine 2.0", "Recraft V4 Vector (SVG)",
+  ]);
+});
+
+test("`client_key`: va al crear; si el servidor ya tenía ese proyecto con otra marca, se pone al día", async () => {
+  const ctx = context();
+  await send(order(), ctx);
+  assert.equal(calls[0].body.client_key, ctx.project.localId);
+  assert.ok(!("id" in calls[0].body));
+  // El que devuelve por la llave es el de antes: el plan tomaría la marca vieja.
+  const old = { id: PROJECT, name: "Nombre viejo", client: "Cliente", brand: ctx.project.brand };
+  for (const [saved, count] of [[old, 2], [{ ...old, name: "Proyecto", brand: { ...ctx.project.brand, tone: "" } }, 1], [{ ...old, name: "Proyecto", brand: {} }, 2]]) {
+    calls = [];
+    answers["/api/noa44/projects"] = () => reply(saved);
+    await send(order());
+    const saves = calls.filter((c) => c.path.endsWith("projects")).map((c) => c.body);
+    assert.equal(saves.length, count);
+    if (count === 2) {
+      assert.equal(saves[1].id, PROJECT);
+      assert.equal(saves[1].name, "Proyecto");
+      assert.ok(!("client_key" in saves[1]) && !("private" in saves[1]));
+    }
   }
 });

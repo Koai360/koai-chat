@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { beforeEach, test } from "node:test";
-import { addPoint, buildPlan, newProject, removeAsset, retireGalleryPieces, threadMode } from "../../lib/noa44StudioTypes.ts";
+import { addPoint, buildPlan, newProject, removeAsset, retireGalleryPieces, threadMode, toolOffer } from "../../lib/noa44StudioTypes.ts";
 import {
   PLAN_ENGINES,
   agentFormat,
@@ -12,6 +12,7 @@ import {
   parseAgentAnswer,
   proposalPlan,
   studioProposal,
+  studioToolProposal,
 } from "../../lib/noa44Agent.ts";
 
 registerHooks({
@@ -389,8 +390,10 @@ test("propuesta sobre @Imagen 2: se renumera en las referencias y en el texto, y
   assert.ok(!JSON.stringify(calls).includes('"gpt-image-2.6"'));
 });
 
-test("motores: clave de /plans y «auto» sólo entre los conectados", () => {
-  assert.deepEqual(PLAN_ENGINES, { auto: "auto", "gpt-image-2.6": "gpt", "gemini-nano-banana-3": "nbp", "grok-imagine-image-2.0": "grok" });
+test("motores: clave de /plans; FLUX y Recraft con su nombre, y «auto» como lo resuelve el servidor", () => {
+  assert.deepEqual(PLAN_ENGINES, {
+    auto: "auto", "gpt-image-2.6": "gpt", "gpt-image-2.6-flare": "gpt", "gpt-image-2.6-sunburst": "gpt", "gemini-nano-banana-3": "nbp", "grok-imagine-image-2.0": "grok",
+  });
   const s = studio([piece("a"), piece("b")]);
   const plan = (engine, refs, prompt = "Una textura de catálogo") =>
     proposalPlan(s.project, s.thread, { summary: "x", prompt, engine, width: 1080, height: 1350, refs, needsMask: false }).plan;
@@ -398,6 +401,12 @@ test("motores: clave de /plans y «auto» sólo entre los conectados", () => {
   assert.deepEqual([plan("auto", []).engine, plan("auto", []).engineKey], ["gpt-image-2.6-flare", "gpt"]);
   assert.deepEqual([plan("auto", [a, b]).engine, plan("auto", [a, b]).engineKey], ["gemini-nano-banana-3", "nbp"]);
   assert.equal(plan("gemini-nano-banana-3", [a]).engineKey, "nbp");
+  assert.deepEqual([plan("flux-3-image", [a]).engine, plan("flux-3-image", [a]).engineKey, plan("flux-3-image", [a]).operation], ["flux-3-image", undefined, "edit"]);
+  assert.deepEqual([plan("gpt-image-2.6-flare", [a]).engine, plan("gpt-image-2.6-sunburst", []).engine], ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"]);
+  // Un vector se crea desde cero: la imagen que NOA miró no va, salvo que el texto la nombre, y entonces no se puede crear.
+  const vector = plan("recraftv4_vector", [a], "Un ícono de café");
+  assert.deepEqual([vector.engine, vector.engineKey, vector.operation, vector.refs, vector.output.format, vector.errors], ["recraftv4_vector", undefined, "generate_vector", [], "svg", []]);
+  assert.match(plan("recraftv4_vector", [a], "Un ícono como @Imagen 1").errors.join(" "), /desde cero/);
   // Al editar el texto se nombró otro motor: la clave de NOA ya no vale.
   const edited = plan("gpt-image-2.6", [a], "con @grok, en lima");
   assert.deepEqual([edited.engine, edited.engineKey], ["grok-imagine-image-2.0", undefined]);
@@ -410,7 +419,8 @@ test("una propuesta que apunta a algo que no tiene no se puede crear", () => {
   assert.equal(errors({}), "");
   assert.match(errors({ prompt: "Edita @Imagen 2 como @Imagen 1" }), /@Imagen 1 no es parte de esta propuesta/);
   assert.match(errors({ refs: [{ id: "borrada", tag: "@Imagen 2" }] }), /ya no está en el proyecto/);
-  assert.match(errors({ refs: [], prompt: "Una toma amplia de la playa" }), /«amplia»/);
+  // Con la operación explícita el servidor no interpreta el texto: «amplia» ya no frena un pedido.
+  assert.equal(errors({ refs: [], prompt: "Una toma amplia de la playa" }), "");
 });
 
 test("zonas: la imagen marcada pasa a ser la primera y su nota se renumera", () => {
@@ -597,4 +607,72 @@ test("formato: el más parecido; si NOA lo respeta queda la medida exacta, y si 
   assert.deepEqual(size("16:9"), [2520, 1080]);
   s.thread.draft = "un afiche en 16:9";
   assert.deepEqual(size("16:9"), [1920, 1080]);
+});
+
+/* --------------------------------------------------- medidas, boceto y herramientas */
+
+test("a NOA le llegan la marca, la medida de cada imagen y cuál es un boceto", async () => {
+  const s = studio([piece("a", { width: 2000, height: 1500.4 }), piece("b", { operation: "Boceto anotado" }), piece("c", { sketch: true, width: 0 })], { selection: ["a", "b", "c"] });
+  s.project.brand = { name: "Café", ink: "#111111", accent: "#222222", paper: "#333333" };
+  await ask(s);
+  const { body } = calls.at(-1);
+  assert.deepEqual(body.brand, { name: "Café", ink: "#111111", accent: "#222222", paper: "#333333", tone: "" });
+  assert.deepEqual(body.refs.map((r) => [r.tag, r.width, r.height, r.is_sketch]), [
+    ["@Imagen 1", 2000, 1500, false], ["@Imagen 2", 1080, 1350, true], ["@Imagen 3", null, 1350, true],
+  ]);
+  assert.deepEqual(Object.keys(body.refs[0]).sort(), ["height", "id", "is_sketch", "name", "role", "tag", "width"]);
+  assert.ok(calls.some((c) => c.path === "projects" && c.body.client_key));
+  // El motor del hilo, con el nombre que usa el agente.
+  for (const [engine, name] of [["flux-3-image", "flux-3-image"], ["recraftv4_vector", "recraftv4_vector"], ["gpt-image-2.6-flare", "gpt-image-2.6"], ["topaz", "auto"], ["recraft", "auto"]])
+    assert.equal(asked(studio([], { engine })).engine, name);
+});
+
+const act = (extra = {}) => ({
+  action: "tool_action", reply: "La preparo.", canvas_command: null, proposal: null,
+  tool_proposal: { tool: "upscale_topaz", ref_tag: "@Imagen 1", summary: "Ampliar para imprimir", scale: 2, model: "topaz-wonder-3.5", ...extra },
+});
+
+test("herramienta propuesta: las tres se leen y fuera de contrato no llega nada", () => {
+  const tags = ["@Imagen 1", "@Imagen 2"];
+  const read = (extra) => parseAgentAnswer(act(extra), tags);
+  assert.deepEqual(read(), {
+    action: "tool_action", reply: "La preparo.",
+    tool: { tool: "upscale_topaz", tag: "@Imagen 1", summary: "Ampliar para imprimir", scale: 2, model: "topaz-wonder-3.5" },
+  });
+  assert.deepEqual(read({ scale: 4, model: "topaz-recover-3" }).tool, { tool: "upscale_topaz", tag: "@Imagen 1", summary: "Ampliar para imprimir", scale: 4, model: "topaz-recover-3" });
+  assert.deepEqual([read({ scale: null, model: null }).tool.scale, read({ scale: null, model: null }).tool.model], [2, "topaz-wonder-3.5"]);
+  for (const tool of ["remove_bg", "vectorize_svg"])
+    assert.deepEqual(read({ tool, ref_tag: "@imagen 2", summary: "", scale: null, model: null }).tool, { tool, tag: "@Imagen 2", summary: "La preparo." });
+  for (const bad of [{ tool: "delete" }, { ref_tag: "@Imagen 3" }, { ref_tag: null }, { scale: 3 }, { scale: "2" }, { model: "topaz-9" }]) assert.equal(read(bad), null, JSON.stringify(bad));
+  assert.equal(parseAgentAnswer({ ...act(), tool_proposal: null }, tags), null);
+  assert.equal(parseAgentAnswer(act(), []), null);
+});
+
+test("de la herramienta aprobada sale el plan exacto; si la imagen cambió, no cabe o se fue, se avisa", async () => {
+  const s = studio([piece("a"), piece("b")]);
+  const request = asked(s);
+  const offer = (extra) => studioToolProposal(parseAgentAnswer(act({ ref_tag: "@Imagen 2", ...extra }), ["@Imagen 1", "@Imagen 2"]).tool, request.refs);
+  const see = (o, project = s.project) => toolOffer(project, s.thread.id, o);
+  const up = see(offer());
+  assert.deepEqual([up.problems, up.changed, up.plan.refs[0].id, up.plan.output.width, up.plan.output.height], [[], false, "b", 2160, 2700]);
+  assert.match(see(offer({ scale: 4 })).problems.join(" "), /4096 px por lado.*Ampliar/);
+  const resized = { ...s.project, assets: s.project.assets.map((a) => (a.id === "b" ? { ...a, width: 540, height: 675 } : a)) };
+  assert.deepEqual([see(offer(), resized).changed, see(offer(), resized).plan.output.width], [true, 1080]);
+  assert.match(see(offer(), removeAsset(s.project, "b")).problems.join(" "), /ya no está/);
+  assert.match(see(offer(), { ...s.project, zone: "private" }).problems.join(" "), /privados/);
+  const vector = see(offer({ tool: "vectorize_svg" })).plan;
+  await submitStudioPlan({ ...vector, requestId: "req-1" }, [s.project.assets[1]], context());
+  const { operation, engine, refs } = calls.find((c) => c.path === "plans").body;
+  assert.deepEqual([operation, engine, refs.length], ["vectorize", "Recraft · vectorización", 1]);
+});
+
+test("herramienta sin decidir: se descarta si su imagen se retiró, y NOA recuerda qué se decidió", () => {
+  const s = studio([piece("a", { sourceId: "g-1" }), piece("b")]);
+  const toolProposal = { tool: "remove_bg", summary: "Quitar el fondo", ref: { id: "a", tag: "@Imagen 1" }, width: 10, height: 10 };
+  const say = (extra) => ({ id: "m", at: 1, from: "noa", agent: true, text: "La preparo.", refs: [{ id: "a", tag: "@Imagen 1" }], toolProposal: { ...toolProposal, ...extra } });
+  s.thread.messages = [say()];
+  const after = retireGalleryPieces(s.project, new Map([["g-1", ["x"]]]));
+  assert.equal(after.threads[0].messages[0].toolProposal.state, "discarded");
+  s.thread.messages = [say({ state: "approved" })];
+  assert.match(asked(s).history[0].text, /\[Herramienta aprobada: Quitar el fondo\]/);
 });

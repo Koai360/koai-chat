@@ -21,8 +21,15 @@ export type EngineId =
   | "gemini-nano-banana-3"
   | "flux-3-image"
   | "grok-imagine-image-2.0"
+  | "recraftv4_vector"
+  | ToolEngine
+  /** De proyectos anteriores: se leen, pero ya no se eligen (ver `pickEngine`). */
   | "recraft"
   | "topaz";
+
+export type TopazModel = "topaz-wonder-3.5" | "topaz-recover-3";
+/** Motores de las herramientas sobre una imagen. El nombre es el que espera `/plans`. */
+export type ToolEngine = TopazModel | "Recraft · quitar fondo" | "Recraft · vectorización";
 
 export interface EngineInfo {
   id: EngineId;
@@ -30,22 +37,34 @@ export interface EngineInfo {
   hint: string;
 }
 
+/** Los del selector: crean o editan una imagen. Ampliar, quitar el fondo y vectorizar son herramientas de la pieza. */
 export const ENGINES: readonly EngineInfo[] = [
-  { id: "auto", label: "Auto", hint: "NOA elige según la tarea: crear, editar, combinar, zonas, vectorizar o ampliar." },
+  { id: "auto", label: "Auto", hint: "NOA elige según la tarea: crear, editar, combinar o cambiar zonas." },
   { id: "gpt-image-2.6-flare", label: "GPT Image 2.6 Flare", hint: "Crear desde cero, sin referencias." },
   { id: "gpt-image-2.6-sunburst", label: "GPT Image 2.6 Sunburst", hint: "Editar con referencias y cambios por zonas marcadas." },
-  { id: "gemini-nano-banana-3", label: "Nano Banana 3", hint: "Combinar varias imágenes en una pieza." },
-  { id: "flux-3-image", label: "FLUX 3", hint: "Catálogo, texturas y ángulos de producto." },
-  { id: "grok-imagine-image-2.0", label: "Grok Imagine 2.0", hint: `Alternativa creativa; hasta ${GROK_MAX_REFS} imágenes.` },
-  { id: "recraft", label: "Recraft", hint: "Vectorizar un archivo (SVG)." },
-  { id: "topaz", label: "Topaz", hint: "Ampliar la resolución de un archivo." },
+  { id: "gemini-nano-banana-3", label: "Nano Banana 3", hint: "Rápido y fotorrealista; combina varias imágenes en una." },
+  { id: "flux-3-image", label: "FLUX 3", hint: "Catálogo y producto hasta 4K, texturas y ángulos." },
+  { id: "grok-imagine-image-2.0", label: "Grok Imagine 2.0", hint: `Carteles y tipografía creativa; hasta ${GROK_MAX_REFS} imágenes.` },
+  { id: "recraftv4_vector", label: "Recraft V4 Vector (SVG)", hint: "Logos, íconos y gráficos vectoriales desde cero, sin referencias." },
 ];
 
-export const engineLabel = (id: EngineId): string => ENGINES.find((e) => e.id === id)?.label ?? id;
+const OTHER_LABELS: Partial<Record<EngineId, string>> = {
+  "topaz-wonder-3.5": "Topaz Wonder 3.5",
+  "topaz-recover-3": "Topaz Recover 3",
+  "Recraft · quitar fondo": "Recraft · Quitar fondo IA",
+  "Recraft · vectorización": "Recraft · Vectorizar a SVG",
+  recraft: "Recraft",
+  topaz: "Topaz",
+};
 
-export const isEngineId = (v: unknown): v is EngineId => ENGINES.some((e) => e.id === v);
+export const engineLabel = (id: EngineId): string => ENGINES.find((e) => e.id === id)?.label ?? OTHER_LABELS[id] ?? id;
 
-/* ------------------------------------------------------------------ modelo */
+/** Cualquiera que pueda traer un proyecto guardado, también los que ya no están en el selector. */
+export const isEngineId = (v: unknown): v is EngineId =>
+  ENGINES.some((e) => e.id === v) || (typeof v === "string" && Object.hasOwn(OTHER_LABELS, v));
+
+/** El motor de un hilo tal como se puede elegir hoy: «Topaz» y «Recraft» de antes quedan en Auto. */
+export const pickEngine = (id: EngineId): EngineId => (ENGINES.some((e) => e.id === id) ? id : "auto");
 
 /* ------------------------------------------------------------------ salida */
 
@@ -71,13 +90,41 @@ const sameRatio = (width: number, height: number, w: number, h: number, margin: 
 export const formatOf = (width: number, height: number) =>
   OUTPUT_FORMATS.find(([, , w, h]) => sameRatio(width, height, w, h, 0.01));
 
+/** Proporciones que admite cada motor; GPT Image recibe la medida en píxeles. */
+export const ENGINE_RATIOS = {
+  "gemini-nano-banana-3": ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
+  "grok-imagine-image-2.0": ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "1:2", "2:1"],
+  "flux-3-image": ["21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21"],
+  recraftv4_vector: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"],
+} as const satisfies Partial<Record<EngineId, readonly string[]>>;
+
+/** La proporción admitida más cercana, o `null`: el servidor rechaza una que se aparte más de 3 % de la salida. */
+export function nearestRatio(width: number, height: number, options: readonly string[]): string | null {
+  const off = (ratio: string) => {
+    const [w, h] = ratio.split(":").map(Number);
+    return Math.abs((w * height) / (h * width) - 1);
+  };
+  const best = options.reduce((a, b) => (off(b) < off(a) ? b : a));
+  return off(best) > 0.03 ? null : best;
+}
+
 /* ------------------------------------------------------------- modo Agente */
 
 /** `agent`: NOA mira, responde y propone, sin cobrar. `image`: el texto va directo al motor. */
 export type StudioMode = "agent" | "image";
 
 /** Motores que nombra `POST /api/noa44/agent`. No son los de `/plans`: ver `noa44Agent.ts`. */
-export type AgentEngine = "auto" | "gpt-image-2.6" | "gemini-nano-banana-3" | "grok-imagine-image-2.0";
+export const AGENT_ENGINES = [
+  "auto",
+  "gpt-image-2.6",
+  "gpt-image-2.6-flare",
+  "gpt-image-2.6-sunburst",
+  "gemini-nano-banana-3",
+  "flux-3-image",
+  "grok-imagine-image-2.0",
+  "recraftv4_vector",
+] as const;
+export type AgentEngine = (typeof AGENT_ENGINES)[number];
 
 /** Imagen con la etiqueta que tenía en ese mensaje. Sin nombre: si se retira, aquí no queda nada suyo. */
 export interface TaggedRef {
@@ -96,6 +143,23 @@ export interface StudioProposal {
   refs: TaggedRef[];
   needsMask: boolean;
   /** Ausente: espera una decisión. */
+  state?: "approved" | "discarded";
+}
+
+/** Herramienta de IA sobre UNA imagen, con el nombre que le da `POST /api/noa44/agent`. */
+export type StudioTool = "upscale_topaz" | "remove_bg" | "vectorize_svg";
+
+/** Herramienta que NOA propone usar. Como `StudioProposal`: ni se envía ni se cobra hasta que se aprueba. */
+export interface StudioToolProposal {
+  tool: StudioTool;
+  summary: string;
+  ref: TaggedRef;
+  /** Medida de la imagen cuando NOA la vio. */
+  width: number;
+  height: number;
+  /** Sólo al ampliar. */
+  scale?: 2 | 4;
+  model?: TopazModel;
   state?: "approved" | "discarded";
 }
 
@@ -181,6 +245,11 @@ export interface StudioNote {
   radius?: number;
   shadow?: boolean;
 }
+
+export const isSvgType = (type: string) => /^image\/svg\+xml\b/i.test(type);
+/** Lo que se sabe sin abrirla: una nota se dibuja en SVG pero se entrega en PNG. */
+export const isSvg = (a: Pick<StudioAsset, "src" | "note">): boolean =>
+  !a.note && (a.src.startsWith("data:") ? isSvgType(a.src.slice(5)) : /\.svg(?:[?#]|$)/i.test(a.src));
 
 export interface StudioPage {
   id: string;
@@ -269,6 +338,7 @@ export interface StudioMessage {
   /** Imágenes que NOA miró para este mensaje. */
   refs?: TaggedRef[];
   proposal?: StudioProposal;
+  toolProposal?: StudioToolProposal;
   /** Todas las imágenes que NOA conocía al responder, incluidas las de la conversación: lo que dijo puede salir de cualquiera. */
   heard?: string[];
   /** Lo que NOA hizo en el lienzo. */
@@ -574,11 +644,13 @@ export function retireGalleryPieces(p: StudioProject, retired: RetiredPieces): S
     threads: cleaned.threads.map((t) => {
       const before = order.get(t.id) ?? [];
       // Una propuesta sin decidir que NOA escribió conociéndola puede describirla.
-      const messages = t.messages.map((m) =>
-        m.proposal && !m.proposal.state && [...m.proposal.refs.map((r) => r.id), ...(m.heard ?? [])].some((id) => gone.has(id))
-          ? { ...m, proposal: { ...m.proposal, state: "discarded" as const } }
-          : m,
-      );
+      const messages = t.messages.map((m) => {
+        const { proposal, toolProposal: tool } = m;
+        const touched = [...(proposal?.refs.map((r) => r.id) ?? []), ...(tool ? [tool.ref.id] : []), ...(m.heard ?? [])].some((id) => gone.has(id));
+        if (!touched) return m;
+        if (proposal && !proposal.state) return { ...m, proposal: { ...proposal, state: "discarded" as const } };
+        return tool && !tool.state ? { ...m, toolProposal: { ...tool, state: "discarded" as const } } : m;
+      });
       return renumberMentions({ ...t, messages }, before, before.filter((id) => !gone.has(id)));
     }),
   };
@@ -586,7 +658,10 @@ export function retireGalleryPieces(p: StudioProject, retired: RetiredPieces): S
 
 /* ------------------------------------------------------- plan de dirección */
 
-export type StudioTask = "crear" | "editar" | "combinar" | "zonas" | "vectorizar" | "ampliar";
+export type StudioTask = "crear" | "editar" | "combinar" | "zonas" | "vectorizar" | "ampliar" | "fondo";
+
+/** Lo que se aprobó, con el nombre de `POST /plans`: manda esto y el servidor no interpreta el texto. */
+export type StudioOperation = "create" | "edit" | "mask" | "generate_vector" | "upscale" | "remove_bg" | "vectorize";
 
 export interface PlanRef {
   id: string;
@@ -602,6 +677,8 @@ export interface StudioPlan {
   client: string;
   scope: StudioZone;
   task: StudioTask;
+  /** Falta en los planes de antes: ver `planOperation`. */
+  operation?: StudioOperation;
   engine: Exclude<EngineId, "auto">;
   /** Id de modelo que espera `prepareRequest` de `motor-noa.mjs`. */
   model: string;
@@ -635,7 +712,8 @@ const MENTIONS: [EngineId, RegExp][] = [
   ["gpt-image-2.6-sunburst", /@gpt(?:\s*image)?\b/i],
   ["grok-imagine-image-2.0", /@grok\b/i],
   ["flux-3-image", /@flux\s*3?\b/i],
-  ["recraft", /@recraft\b/i],
+  // Lo que Recraft crea es un vector; vectorizar o quitar el fondo de una imagen se hace desde ella.
+  ["recraftv4_vector", /@recraft\b/i],
   ["topaz", /@topaz\b/i],
 ];
 
@@ -651,27 +729,31 @@ function firstMention(text: string): { id: EngineId; word: string } | null {
 
 export const mentionedEngine = (text: string): EngineId | null => firstMention(text)?.id ?? null;
 
-function detectTask(text: string, refs: number, points: number): StudioTask {
-  if (points) return "zonas";
-  if (/vectoriz|convertir a svg/i.test(text)) return "vectorizar";
-  if (/ampl[ií]a|upscale|aumenta.*resoluci/i.test(text)) return "ampliar";
-  return refs > 1 ? "combinar" : refs ? "editar" : "crear";
-}
-
-function autoEngine(task: StudioTask, text: string, refs: number): Exclude<EngineId, "auto"> {
-  if (task === "vectorizar") return "recraft";
-  if (task === "ampliar") return "topaz";
-  if (task === "zonas") return "gpt-image-2.6-sunburst";
+function autoEngine(text: string, refs: number, points: number, output: OutputSpec): Exclude<EngineId, "auto"> {
+  if (points) return "gpt-image-2.6-sunburst";
   if (refs >= 2) return "gemini-nano-banana-3";
-  if (/cat[aá]logo|textura|[áa]ngulo de producto/i.test(text)) return "flux-3-image";
+  // Sólo un motor entrega SVG.
+  if (output.format === "svg" && !refs) return "recraftv4_vector";
+  if (/cat[aá]logo|textura|[áa]ngulo de producto/i.test(text) && nearestRatio(output.width, output.height, ENGINE_RATIOS["flux-3-image"]))
+    return "flux-3-image";
   return refs ? "gpt-image-2.6-sunburst" : "gpt-image-2.6-flare";
 }
 
-/** Vectorizar y ampliar usan nombres internos en `motor-noa.mjs`. */
-const MODEL_NAMES: Partial<Record<EngineId, string>> = {
-  recraft: "Recraft · vectorización",
-  topaz: "Topaz · ampliación",
-};
+/**
+ * El texto pide ampliar o vectorizar un archivo, y eso no lo hace un motor que redibuja: se cobraría otra cosa. Sólo
+ * lo inequívoco: «una toma más amplia» o «amplía el fondo» sí son ediciones.
+ */
+function fileJob(text: string): "Ampliar" | "Vectorizar a SVG" | null {
+  const order = text.replace(/^(?:\s|@imagen\s*\d+|@[a-z]+|,|por favor)+/i, "");
+  if (/^vector[ií]z[aá]\w*\b|convertir\w* a svg|\bconvi[eé]rt[ea]\w*[^.\n]{0,40}\bsvg\b/i.test(order)) return "Vectorizar a SVG";
+  if (/^(?:ampl[ií]a\w*|aum[eé]nta\w*|sube)\b[^.\n]{0,40}(?:\bresoluci[oó]n\b|\b[24]\s?[x×](?!\w)|\b[24]k\b)|^upscale\b/i.test(order)) return "Ampliar";
+  return null;
+}
+
+/** La operación de un plan; en los de antes sale de lo que llevan. */
+export const planOperation = (plan: Pick<StudioPlan, "operation" | "engine" | "points" | "refs">): StudioOperation =>
+  plan.operation ??
+  (plan.points.length ? "mask" : plan.engine === "recraftv4_vector" ? "generate_vector" : plan.refs.length ? "edit" : "create");
 
 /** Texto del encargo, derivado SOLO de los campos del plan: se puede rehacer si se retira una pieza. */
 function planInstructions(plan: Omit<StudioPlan, "instructions">): string {
@@ -703,14 +785,15 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
     role: thread.direction.roles[id] ?? (i === 0 ? "Base" : "Referencia"),
   }));
   const points = thread.points.map((p) => ({ id: p.assetId, n: p.n, x: p.x, y: p.y, note: p.note, tolerance: p.tol }));
-  const task = detectTask(source, refs.length, points.length);
+  const task: StudioTask = points.length ? "zonas" : refs.length > 1 ? "combinar" : refs.length ? "editar" : "crear";
   const mention = firstMention(source);
-  const requested = mention?.id ?? thread.engine;
+  const requested = mention?.id ?? pickEngine(thread.engine);
   // "@gpt" a secas (según la mención que ganó, no el resto del texto).
   const bareGpt = mention !== null && /^@gpt(?:\s*image)?$/i.test(mention.word);
+  let output = thread.direction.output;
   const engine =
     requested === "auto"
-      ? autoEngine(task, source, refs.length)
+      ? autoEngine(source, refs.length, points.length, output)
       : bareGpt && !refs.length && !points.length
         ? "gpt-image-2.6-flare"
         : requested;
@@ -721,8 +804,21 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
   if (thread.selection.length > MAX_REFS || points.length > MAX_POINTS) errors.push("Divide el trabajo en dos solicitudes.");
   if (engine === "grok-imagine-image-2.0" && refs.length > GROK_MAX_REFS)
     errors.push(`Grok acepta hasta ${GROK_MAX_REFS} imágenes. Reduce la selección o cambia el motor.`);
-  if ((task === "vectorizar" || task === "ampliar" || engine === "recraft" || engine === "topaz") && !refs.length)
-    errors.push("Selecciona el archivo que quieres procesar.");
+  const vector = engine === "recraftv4_vector";
+  if (engine === "topaz") errors.push("Topaz amplía una imagen que ya existe: elígela en el lienzo y toca «Ampliar».");
+  if (vector && (refs.length || points.length))
+    errors.push("Recraft V4 Vector crea desde cero, sin referencias: quítalas para usarlo o, para convertir una imagen, elígela y toca «Vectorizar a SVG».");
+  const job = refs.length && !points.length && !vector ? fileJob(source) : null;
+  if (job) errors.push(`Para eso elige la imagen en el lienzo y toca «${job}»: este motor la volvería a dibujar.`);
+  const drawing = refs.find((r) => isSvg(byId.get(r.id)!));
+  if (drawing && !vector)
+    errors.push(`${drawing.tag} es un SVG y los motores no lo leen como referencia. Quítala o añade esa imagen en PNG, JPG o WebP.`);
+  if (output.format === "svg" && !vector)
+    errors.push(
+      refs.length
+        ? "Este motor no entrega SVG: elige PNG en Dirección o toca «Vectorizar a SVG» en la imagen."
+        : `${engineLabel(engine)} no entrega SVG: elige PNG en Dirección o el motor Recraft V4 Vector.`,
+    );
   if (project.zone === "private") errors.push("Los proyectos privados no se envían a proveedores externos.");
   if (points.some((p) => !refIds.includes(p.id))) errors.push("Hay un punto sin imagen de origen.");
   for (const m of source.matchAll(/@imagen\s*(\d+)/gi))
@@ -734,7 +830,7 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
     warnings.push("Flare crea desde cero. Para editar con referencias usa Sunburst.");
 
   const brand = project.brand;
-  let output = thread.direction.output;
+  if (vector) output = { ...output, format: "svg" };
   // Grok no tiene 4:5, el formato de fábrica: se pide el vecino y se avisa, en vez de rechazar el envío.
   if (engine === "grok-imagine-image-2.0" && sameRatio(output.width, output.height, 4, 5, 0.03)) {
     output = { ...output, height: Math.round((output.width * 4) / 3) };
@@ -755,8 +851,9 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
     client: project.client,
     scope: project.zone,
     task,
+    operation: planOperation({ engine, points, refs }),
     engine,
-    model: MODEL_NAMES[engine] ?? engine,
+    model: engine,
     selection: requested === "auto" ? "auto" : "explicit",
     source,
     refs,
@@ -771,6 +868,134 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
     execution: "preview",
   };
   return { ...plan, instructions: planInstructions(plan) };
+}
+
+/* ------------------------------------------------- herramientas de una pieza */
+
+export const TOPAZ_MODELS: readonly { id: TopazModel; label: string; hint: string }[] = [
+  { id: "topaz-wonder-3.5", label: "Wonder 3.5", hint: "Nitidez fiel para arte y producto." },
+  { id: "topaz-recover-3", label: "Recover 3", hint: "Recupera fotos borrosas o degradadas." },
+];
+const TOPAZ_SIDE = 4096;
+const TOPAZ_PIXELS = 24_000_000;
+const RECRAFT_SIDES = [256, 4096] as const;
+const RECRAFT_PIXELS = 16_000_000;
+
+/** `done`: qué se le hizo a la versión nueva. */
+export const TOOLS: Record<StudioTool, { operation: StudioOperation; task: StudioTask; done: string }> = {
+  upscale_topaz: { operation: "upscale", task: "ampliar", done: "Ampliada con Topaz" },
+  remove_bg: { operation: "remove_bg", task: "fondo", done: "Sin fondo · IA" },
+  vectorize_svg: { operation: "vectorize", task: "vectorizar", done: "Vectorizada" },
+};
+
+export interface ToolChoice {
+  tool: StudioTool;
+  /** Sólo al ampliar: modelo y medida final. */
+  model?: TopazModel;
+  size?: { width: number; height: number };
+}
+
+/** La herramienta de un plan, o `undefined` si crea o edita. */
+export const planTool = (plan: Pick<StudioPlan, "operation">): StudioTool | undefined =>
+  (Object.keys(TOOLS) as StudioTool[]).find((tool) => TOOLS[tool].operation === plan.operation);
+
+/** Lo que Topaz acepta entregar: más grande, dentro de sus topes y con la misma proporción (±0,5 %). */
+const topazFits = (from: { width: number; height: number }, to: { width: number; height: number }): boolean =>
+  to.width >= from.width &&
+  to.height >= from.height &&
+  to.width * to.height > from.width * from.height &&
+  Math.max(to.width, to.height) <= TOPAZ_SIDE &&
+  to.width * to.height <= TOPAZ_PIXELS &&
+  Math.abs((to.width * from.height) / (to.height * from.width) - 1) <= 0.005;
+
+/** Tamaños que se pueden pedir a Topaz para esa imagen: 2×, 4× y 4K, sin los que no caben. */
+export function topazSizes(from: { width: number; height: number }): { label: string; width: number; height: number }[] {
+  const out: { label: string; width: number; height: number }[] = [];
+  for (const [label, k] of [["2×", 2], ["4×", 4], ["4K", TOPAZ_SIDE / Math.max(from.width, from.height)]] as const) {
+    const size = { width: Math.round(from.width * k), height: Math.round(from.height * k) };
+    if (!topazFits(from, size)) continue;
+    const same = out.find((s) => s.width === size.width && s.height === size.height);
+    if (same) same.label = `${same.label} · ${label}`;
+    else out.push({ label, ...size });
+  }
+  return out;
+}
+
+/** Por qué no se le puede aplicar a esa imagen; `null` si se puede. Se dice ANTES de ofrecer el cobro. */
+export function toolProblem(zone: StudioZone, a: Pick<StudioAsset, "src" | "note" | "width" | "height">, tool: StudioTool): string | null {
+  if (zone === "private") return "Los proyectos privados no salen a proveedores externos: aquí no se puede usar esta herramienta.";
+  if (a.note) return "Una nota no es una imagen: elige una pieza del lienzo.";
+  if (isSvg(a))
+    return tool === "upscale_topaz"
+      ? "Un SVG ya se amplía a cualquier tamaño sin perder nitidez: no hace falta Topaz."
+      : tool === "vectorize_svg"
+        ? "Esta imagen ya es un SVG."
+        : "Un SVG no se puede procesar con Recraft: usa una imagen PNG, JPG o WebP.";
+  if (a.src.startsWith("data:") && !/^data:image\/(?:png|jpeg|webp)\b/i.test(a.src)) return "Esta herramienta acepta imágenes PNG, JPG o WebP.";
+  const [short, long] = [Math.min(a.width, a.height), Math.max(a.width, a.height)];
+  const size = `Mide ${a.width} × ${a.height} px`;
+  if (tool === "upscale_topaz") {
+    if (a.width * a.height > TOPAZ_PIXELS) return `${size}: pasa de los 24 megapíxeles que acepta Topaz.`;
+    if (long >= TOPAZ_SIDE) return `${size}: ya está en el máximo de ${TOPAZ_SIDE} px por lado que entrega Topaz.`;
+    return topazSizes(a).length ? null : `${size}: ningún tamaño de Topaz conserva su proporción.`;
+  }
+  if (short < RECRAFT_SIDES[0]) return `${size}: Recraft necesita al menos ${RECRAFT_SIDES[0]} px por lado. Amplíala primero.`;
+  if (long > RECRAFT_SIDES[1]) return `${size}: Recraft acepta hasta ${RECRAFT_SIDES[1]} px por lado. Usa una versión más pequeña.`;
+  return a.width * a.height > RECRAFT_PIXELS ? `${size}: pasa de los 16 megapíxeles que acepta Recraft. Usa una versión más pequeña.` : null;
+}
+
+/** El plan de una herramienta sobre una pieza. No lleva nada del compositor: ni su texto, ni sus puntos, ni su dirección. */
+export function toolPlan(project: StudioProject, threadId: string, asset: StudioAsset, { tool, model = "topaz-wonder-3.5", size }: ToolChoice): StudioPlan {
+  const upscale = tool === "upscale_topaz";
+  const engine: ToolEngine = upscale ? model : tool === "remove_bg" ? "Recraft · quitar fondo" : "Recraft · vectorización";
+  const to = upscale && size ? size : asset;
+  const problem = toolProblem(project.zone, asset, tool);
+  const errors = problem ? [problem] : upscale && !(size && topazFits(asset, size)) ? ["Elige un tamaño que Topaz pueda entregar para esta imagen."] : [];
+  const { operation, task } = TOOLS[tool];
+  const plan: Omit<StudioPlan, "instructions"> = {
+    version: 1,
+    projectId: project.id,
+    threadId,
+    client: project.client,
+    scope: project.zone,
+    task,
+    operation,
+    engine,
+    model: engine,
+    selection: "explicit",
+    source: upscale
+      ? `Ampliar con ${engineLabel(engine)} a ${to.width} × ${to.height} px`
+      : tool === "remove_bg"
+        ? "Quitar el fondo con Recraft"
+        : "Vectorizar a SVG con Recraft",
+    refs: [{ id: asset.id, tag: "@Imagen 1", name: asset.name, role: "Base" }],
+    points: [],
+    brand: project.brand,
+    keep: "",
+    copy: "",
+    output: { format: tool === "vectorize_svg" ? "svg" : "png", width: to.width, height: to.height, count: 1 },
+    qa: ["Comparar con la original antes de entregar"],
+    errors,
+    warnings: [],
+    execution: "preview",
+  };
+  return { ...plan, instructions: planInstructions(plan) };
+}
+
+/** Medida final y problemas de una herramienta propuesta por NOA, con la imagen como está AHORA. */
+export function toolOffer(project: StudioProject, threadId: string, offer: StudioToolProposal): { plan?: StudioPlan; asset?: StudioAsset; problems: string[]; changed: boolean } {
+  const asset = project.assets.find((a) => a.id === offer.ref.id);
+  if (!asset) return { problems: ["La imagen de esta propuesta ya no está en el proyecto. Pídele otra a NOA."], changed: false };
+  const k = offer.scale ?? 2;
+  const size = { width: asset.width * k, height: asset.height * k };
+  const plan = toolPlan(project, threadId, asset, { tool: offer.tool, model: offer.model, size });
+  const tooBig = offer.tool === "upscale_topaz" && !toolProblem(project.zone, asset, offer.tool) && plan.errors.length > 0;
+  return {
+    asset,
+    plan,
+    problems: tooBig ? [`A ${k}× pasaría de ${TOPAZ_SIDE} px por lado. Toca «Ampliar» en la imagen para elegir otro tamaño.`] : plan.errors,
+    changed: asset.width !== offer.width || asset.height !== offer.height,
+  };
 }
 
 /* -------------------------------------------------------------------- envío */

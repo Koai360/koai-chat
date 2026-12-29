@@ -18,10 +18,15 @@ import type {
 } from "@/types/api";
 // Ruta relativa y con extensión: `noa44.submit.test.mjs` importa este archivo con Node a secas.
 import {
+  ENGINE_RATIOS,
+  TOOLS,
   maskProblem,
   ORDER_LIMIT,
   mergeCharges,
+  nearestRatio,
   parseCharge,
+  planOperation,
+  planTool,
   type BrandIdentity,
   type ChargeEvent,
   type EngineId,
@@ -920,8 +925,6 @@ const UNVERIFIED =
   "La orden quedó pendiente de verificar y no la repetí para evitar un doble cargo. Puede seguir generándose: espera unos minutos y revisa Consumo antes de volver a crear.";
 /** Plazo máximo de una orden en el servidor; pasado, ya no está en curso. */
 const RUN_LIMIT = 45 * 60_000;
-/** Motores sin adaptador en el servidor: pedirlos sólo dejaría una orden rechazada. */
-const NOT_CONNECTED: readonly EngineId[] = ["flux-3-image", "recraft", "topaz"];
 const PREPARE_TIMEOUT = 60_000;
 const UPLOAD_TIMEOUT = 120_000;
 const RENDER_TIMEOUT = 300_000;
@@ -936,20 +939,13 @@ export async function studioAssetKey(src: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const RATIOS: Record<"wide" | "grok", string[]> = {
-  wide: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
-  grok: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "1:2", "2:1"],
-};
+/** Píxeles que cubre cada resolución de FLUX, con el 10 % de margen que admite el servidor. */
+const FLUX_TIERS = [["1k", 1_050_000], ["1.5k", 2_360_000], ["2k", 4_200_000]] as const;
 
-/** La proporción admitida más cercana; el servidor rechaza una que se aparte más de 3 % de la salida. */
-function nearestRatio(width: number, height: number, options: string[]): string {
-  const off = (ratio: string) => {
-    const [w, h] = ratio.split(":").map(Number);
-    return Math.abs((w * height) / (h * width) - 1);
-  };
-  const best = options.reduce((a, b) => (off(b) < off(a) ? b : a));
-  if (off(best) > 0.03)
-    throw new Error(`${width} × ${height} no es un formato que acepte este motor (${options.join(", ")}). Cámbialo en Dirección.`);
+function requireRatio(engine: keyof typeof ENGINE_RATIOS, width: number, height: number): string {
+  const options = ENGINE_RATIOS[engine];
+  const best = nearestRatio(width, height, options);
+  if (!best) throw new Error(`${width} × ${height} no es un formato que acepte este motor (${options.join(", ")}). Cámbialo en Dirección.`);
   return best;
 }
 
@@ -975,19 +971,40 @@ function openAiSize(width: number, height: number): string {
   return best;
 }
 
-/** Opciones que exige la orden según el proveedor del motor elegido. */
-export function studioRenderOptions(engine: Exclude<EngineId, "auto">, width: number, height: number) {
-  if (engine === "recraft" || engine === "topaz") return {};
-  if (engine === "grok-imagine-image-2.0") return { aspect_ratio: nearestRatio(width, height, RATIOS.grok) };
-  if (engine === "flux-3-image") return { aspect_ratio: nearestRatio(width, height, RATIOS.wide) };
-  if (engine === "gemini-nano-banana-3") {
-    const long = Math.max(width, height);
-    return {
-      aspect_ratio: nearestRatio(width, height, RATIOS.wide),
-      resolution: long <= 1376 ? "1K" : long <= 2752 ? "2K" : "4K",
-    };
+/** Opciones que exige la orden según el motor elegido. */
+export function studioRenderOptions(
+  engine: Exclude<EngineId, "auto">,
+  width: number,
+  height: number,
+): { size?: string; aspect_ratio?: string; resolution?: string } {
+  switch (engine) {
+    case "recraft":
+    case "topaz":
+      throw new Error("Este pedido usa una herramienta de antes. Elige la imagen en el lienzo y vuelve a pedirlo.");
+    case "Recraft · quitar fondo":
+    case "Recraft · vectorización":
+      return {};
+    case "topaz-wonder-3.5":
+    case "topaz-recover-3":
+      return { size: `${width}x${height}` };
+    case "grok-imagine-image-2.0":
+    case "recraftv4_vector":
+      return { aspect_ratio: requireRatio(engine, width, height) };
+    case "flux-3-image":
+      return {
+        aspect_ratio: requireRatio(engine, width, height),
+        resolution: FLUX_TIERS.find(([, pixels]) => width * height <= pixels * 1.1)?.[0] ?? "4k",
+      };
+    case "gemini-nano-banana-3": {
+      const long = Math.max(width, height);
+      return {
+        aspect_ratio: requireRatio(engine, width, height),
+        resolution: long <= 1376 ? "1K" : long <= 2752 ? "2K" : "4K",
+      };
+    }
+    default:
+      return { size: openAiSize(width, height) };
   }
-  return { size: openAiSize(width, height) };
 }
 
 /** El `detail` del servidor, que en el 422 de un plan es un objeto. */
@@ -1189,9 +1206,33 @@ export function settleOffer(owner: string, messageId: string, requestId: string,
   });
 }
 
-const saveStudioProject = (post: StudioPost, { name, client, brand }: StudioSubmitContext["project"], id?: string) => {
-  const fields = { name: name.slice(0, 120), client, brand: { ...brand, tone: "" } };
-  return post<{ id: string }>("/api/noa44/projects", { json: id ? { id, ...fields } : { ...fields, private: false } });
+interface ServerProject {
+  id: string;
+  name?: string;
+  client?: string;
+  brand?: Partial<BrandIdentity> | null;
+}
+
+const agentBrand = ({ name, ink, accent, paper }: BrandIdentity) => ({ name, ink, accent, paper, tone: "" });
+
+/**
+ * Crea el proyecto o, con `id`, lo pone al día. `client_key` evita duplicados aunque este navegador pierda sus notas: si
+ * ya existía, el servidor devuelve AQUEL, con el nombre y la marca que tenía, y hay que actualizarlo.
+ */
+const saveStudioProject = async (
+  post: StudioPost,
+  { localId, name, client, brand }: StudioSubmitContext["project"],
+  id?: string,
+): Promise<ServerProject> => {
+  const fields = { name: name.slice(0, 120), client, brand: agentBrand(brand) };
+  const save = (json: object) => post<ServerProject>("/api/noa44/projects", { json });
+  if (id) return save({ id, ...fields });
+  const made = await save({ ...fields, private: false, client_key: localId.length <= 120 ? localId : null });
+  const same =
+    (made.name === undefined || made.name === fields.name) &&
+    (made.client === undefined || made.client === client) &&
+    (!made.brand || (["name", "ink", "accent", "paper"] as const).every((k) => (made.brand![k] ?? "") === brand[k]));
+  return same ? made : save({ id: made.id, ...fields });
 };
 
 async function uploadStudioImage(post: StudioPost, blob: Blob, name: string): Promise<string> {
@@ -1271,12 +1312,13 @@ async function delivered(result: RenderedImage, plan: StudioPlan, context: Pick<
     event && event.cost_usd !== null
       ? `Costo ${event.status === "confirmed" ? "confirmado" : "estimado"}: $${event.cost_usd} USD.`
       : "Costo pendiente de confirmar.";
+  const tool = planTool(plan);
   const variants =
     (plan.output.count > 1 ? ` Se generó 1 de las ${plan.output.count} variantes pedidas.` : "") +
     (plan.output.format === "jpg" ? " El servidor todavía no permite elegir JPG: revisa el archivo antes de entregarlo." : "");
   return {
     sent: true,
-    text: `Imagen lista en el lienzo.${variants}`,
+    text: tool ? `${TOOLS[tool].done}: versión nueva en el lienzo.` : `Imagen lista en el lienzo.${variants}`,
     detail: `${result.model || plan.model} · ${cost}`,
     image: { url, assetId, ...size },
     event,
@@ -1302,9 +1344,9 @@ export async function submitStudioPlan(
     if (!mask) return stop(`La edición por zonas necesita que confirmes la máscara. ${NOTHING_SENT}`);
   }
   if (!plan.requestId) return stop(`La solicitud no tiene llave. ${NOTHING_SENT}`);
-  if (NOT_CONNECTED.includes(plan.engine))
-    return stop(`Ese motor todavía no está conectado: elige GPT Image, Nano Banana o Grok. ${NOTHING_SENT}`);
-  if (plan.output.format === "svg") return stop(`La salida en SVG todavía no está conectada: elige PNG en Dirección. ${NOTHING_SENT}`);
+  if (plan.errors.length) return stop(`${plan.errors.join(" ")} ${NOTHING_SENT}`);
+  if (plan.output.format === "svg" && plan.engine !== "recraftv4_vector" && plan.engine !== "Recraft · vectorización")
+    return stop(`Este motor no entrega SVG: elige PNG en Dirección o Recraft V4 Vector. ${NOTHING_SENT}`);
   const sources = plan.refs.map((ref) => inputs.find((r) => r.id === ref.id)?.src);
   if (new Set(sources).size < sources.length)
     return stop(`Dos referencias son la misma imagen: quita una y vuelve a crear. ${NOTHING_SENT}`);
@@ -1363,6 +1405,8 @@ export async function submitStudioPlan(
         // Los puntos van todos en la base (`maskProblem`). El servidor admite tolerancias hasta 100.
         points: plan.points.map((p) => ({ id: refs[0].id, n: p.n, x: p.x, y: p.y, note: p.note, tol: Math.min(100, p.tolerance) })),
         engine: plan.engineKey ?? plan.engine,
+        // Lo que se aprobó con un botón: el servidor no lo deduce del texto.
+        operation: planOperation(plan),
         output: { count: Math.min(plan.output.count, 10), w: plan.output.width, h: plan.output.height },
         keep: plan.keep.slice(0, 2000),
         copy: plan.copy.slice(0, 2000),
@@ -1460,6 +1504,9 @@ export type StudioAgentResult =
 
 const FREE = "No hubo cargos.";
 
+/** Medida para el agente, que admite de 1 a 32768; sin una útil, manda la del archivo. */
+const pixels = (n: number): number | null => (n >= 1 && n <= 32_768 ? Math.round(n) : null);
+
 /** Por qué no contestó NOA, en palabras de la persona. */
 function agentFailure(err: unknown): string {
   if (err instanceof DOMException && err.name === "TimeoutError") return `NOA tardó demasiado en responder. Vuelve a preguntar. ${FREE}`;
@@ -1531,10 +1578,19 @@ export async function askStudioAgent(
             project_id: id,
             message: request.message,
             history: request.history.map(({ role, text }) => ({ role, text })),
-            refs: refs.map((r) => ({ id: ids[request.refs.indexOf(r)], tag: r.tag, name: r.name.slice(0, 120), role: r.role })),
+            refs: refs.map((r) => ({
+              id: ids[request.refs.indexOf(r)],
+              tag: r.tag,
+              name: r.name.slice(0, 120),
+              role: r.role,
+              width: pixels(r.width),
+              height: pixels(r.height),
+              is_sketch: r.isSketch,
+            })),
             canvas_summary: request.canvasSummary || null,
             engine: request.engine,
             format: request.format,
+            brand: agentBrand(request.brand),
             private: false,
           },
         },

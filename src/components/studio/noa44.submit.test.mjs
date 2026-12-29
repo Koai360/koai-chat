@@ -476,8 +476,8 @@ test("un pedido sobre un archivo no se cobra como un dibujo: con imagen o sin el
     ["Amplía @Imagen 1 al 150 % de su tamaño actual para imprimirla dentro de un folleto", grow], ["Amplía @Imagen 1 al 150 % del ancho original", grow],
     ["@gpt sunburst Amplía @Imagen 1 al 150 % del ancho original", grow], ["@gpt image 2.6 sunburst amplíala", grow], ["@nano banana 3 amplía @Imagen 1 a 4K", grow],
     ["@flux 3 vectoriza @Imagen 1", trace], ["amplía @Imagen 1 a 6000 px de ancho", grow],
-    ["@gpt Sunburst — Amplía @Imagen 1 al 150 % del ancho original", grow], ["Amplía @Imagen 1 a 2160 × 2160 px sin redibujarla", grow], ["amplíala a 2160x2160", grow], ["amplía la imagen para una valla", grow],
-    ["amplía el logo a 6000 px", grow], ["escala @Imagen 1 a 300 dpi", grow], ["aumenta la resolución", grow], ["Me gusta. Ahora amplía la foto a 4x", grow],
+    ["@gpt Sunburst — Amplía @Imagen 1 al 150 % del ancho original", grow], ["amplía la imagen, por favor", grow],
+    ["escala @Imagen 1 a 300 dpi", grow], ["aumenta la resolución", grow],
   ]) assert.match(read(draft, true), says, draft);
   for (const [draft, says] of [
     ["vectoriza el logo", trace], ["convierte el logo a SVG", trace], ["quiero pasar esta foto a vector", trace], ["amplía la foto a 4K", grow],
@@ -490,14 +490,22 @@ test("un pedido sobre un archivo no se cobra como un dibujo: con imagen o sin el
     "amplía la foto hacia la derecha", "Amplía @Imagen 1 hacia la derecha 300 px", "Amplía el logo dentro del diseño a 600 px", "amplía @Imagen 1 200 px a los lados", "amplía la imagen para que quepa el texto", "amplía el espacio de arriba", "vectorizada al estilo Bauhaus",
     "pasa el texto a mayúsculas",
   ]) assert.equal(read(draft, true), "", draft);
+  // Con la imagen elegida se frena sólo si es TODO el pedido: lo demás puede ser una edición.
+  for (const draft of [
+    "Amplía @Imagen 1 300 px (encima del encuadre)", "Amplía @Imagen 1 a 2160 × 2160 px, continúa el cielo y el suelo para cuadrar la foto", "Amplía la foto a 4K y pon una playa",
+    "Amplía la foto a 2160 px. Continúa el cielo", "«Vectoriza tu futuro» es el nuevo eslogan. Sustituye el texto del cartel por esa frase", "\"Amplía tu mundo\" va arriba, en lima", "Vectoriza tu futuro, en letras grandes",
+    "amplía la foto para un formato horizontal",
+  ]) assert.equal(read(draft, true), "", draft);
   // Lo que no queda claro se crea, pero avisando antes qué se paga.
   const warned = (draft) => order([piece("a")], { draft }).plan;
-  for (const draft of ["Amplía @Imagen 1 300 px por el lado derecho", "Amplía @Imagen 1 300 px por la parte superior", "Amplía @Imagen 1 200 px de cielo", "Amplía @Imagen 1 300 px, por encima del encuadre", "Con cuidado, ampliá la foto", "Sin tocar nada, amplia la foto", "Por favor, solo agrándala", "Está bien, hazla más grande", "Me gustaría que la agrandes bastante", "@gpt sunburst amplía el fondo", "amplía la foto de la gorra a 4K", "agranda el logo un 20%", "amplía el fondo", "Amplía el logo dentro del diseño a 600 px"]) {
+  for (const draft of ["Amplía @Imagen 1 300 px por el lado derecho", "Amplía @Imagen 1 300 px por la parte superior", "Amplía @Imagen 1 200 px de cielo", "Amplía @Imagen 1 300 px, por encima del encuadre", "Con cuidado, ampliá la foto", "Amplía @Imagen 1 a 2160 × 2160 px sin redibujarla", "amplía la imagen para una valla", "amplía el logo a 6000 px", "Me gusta. Ahora amplía la foto a 4x",
+    "Sin retocar nada, escala @Imagen 1 al 200 % de su tamaño original", "Tal cual está, súbela a 4K", "Sin cambios: la quiero al doble", "la necesito en 4K", "Sin tocarla, pásala a 300 dpi", "Que tenga más resolución", "necesito esta foto en 4K", "sin modificarla, dame la foto a 5000 px", "redimensiónala a 4096 px", "duplica el tamaño de la foto", "enlarge the photo 2x", "Sin tocar nada, amplia la foto", "Por favor, solo agrándala", "Está bien, hazla más grande", "Me gustaría que la agrandes bastante", "@gpt sunburst amplía el fondo", "amplía la foto de la gorra a 4K", "agranda el logo un 20%", "amplía el fondo", "Amplía el logo dentro del diseño a 600 px"]) {
     assert.deepEqual(warned(draft).errors, [], draft);
     assert.match(warned(draft).warnings.join(" "), /vuelve a dibujar.*«Ampliar»/, draft);
   }
-  assert.match(warned("me encantaría vectorizar esto").warnings.join(" "), /pasarla a vector.*«Vectorizar a SVG»/);
-  for (const draft of ["sube el brillo", "aumenta un 20% el contraste", "cambia el fondo", "una toma más amplia, estilo vectorizado"]) assert.deepEqual(warned(draft).warnings, [], draft);
+  for (const draft of ["me encantaría vectorizar esto", "Sin cambiar el dibujo, convierte la imagen a formato SVG", "Tal cual, dámela como vector", "vectorizado del logo", "pásala a curvas"])
+    assert.match(warned(draft).warnings.join(" "), /pasarla a vector.*«Vectorizar a SVG»/, draft);
+  for (const draft of ["sube el brillo", "aumenta un 20% el contraste", "cambia el fondo", "una toma más amplia, estilo vectorizado", "pásala a escala de grises", "fotografía de producto en alta resolución", "ponle 3 gorras", "ponle un marco de 20 px", "una composición de 1080 × 1350 px", "ilustración vectorizada al estilo Bauhaus", "sin tocar el fondo, aumenta un 20% el contraste"]) assert.deepEqual(warned(draft).warnings, [], draft);
   for (const draft of [
     "un afiche que diga amplía tu negocio", "Amplía tu negocio", "un gato durmiendo. Amplía la foto", "hazlo en 4K: un perro en la playa", "un logo en SVG de una panadería",
     "Un afiche de gimnasio.\nAmplía tus límites", "crea un ícono vectorial",

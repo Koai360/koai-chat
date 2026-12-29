@@ -765,13 +765,13 @@ function autoEngine(text: string, refs: number, points: number, output: OutputSp
   return refs ? "gpt-image-2.6-sunburst" : "gpt-image-2.6-flare";
 }
 
-/** Cómo se empieza un pedido: no cambia lo que se pide. */
+/** Cómo se empieza un pedido: no cambia lo que se pide. Las comillas se quedan: lo citado es texto de la pieza, no una orden. */
 const OPENING =
-  /^(?:(?:@imagen\s*\d+|@[a-z]+|hola|noa|por favor|me|puedes|podr[ií]as|quiero|quisiera|necesito|hay que|vamos a|ahora|que|y|luego|despu[eé]s)(?![\wáéíóúñ])|[^\p{L}\p{N}@])+/iu;
+  /^(?:(?:@imagen\s*\d+|@[a-z]+|hola|noa|por favor|me|puedes|podr[ií]as|quiero|quisiera|necesito|hay que|vamos a|ahora|que|y|luego|despu[eé]s)(?![\wáéíóúñ])|[^\p{L}\p{N}@"'“”‘’«»])+/iu;
 const TO_SVG = String.raw`(?:a|en|como)\s+(?:(?:un|formato|archivo)\s+)*(?:svg|vector(?:es)?)(?![\wáéíóúñ])`;
 const WORD_END = String.raw`(?![\wáéíóúñ])`;
 /** Una medida de archivo, la acepte Topaz o no: el pedido es el mismo. */
-const SIZE = String.raw`(?:\d{2,5}\s?(?:px\s?)?[x×]\s?\d{2,5}(?:\s?px)?(?![\wáéíóúñ])|(?:\d+(?:[.,]\d+)?\s?(?:k|x|px|p[ií]xeles|dpi|%|veces)|[x×]\s?\d+|doble|triple|cu[aá]druple)(?![\wáéíóúñ])|\d+(?:[.,]\d+)?\s?[×%])`;
+const SIZE = String.raw`(?:(?:\d+(?:[.,]\d+)?\s?(?:k|x|px|p[ií]xeles|dpi|%|veces)|[x×]\s?\d+|doble|triple|cu[aá]druple)(?![\wáéíóúñ])|\d+(?:[.,]\d+)?\s?[×%])`;
 /** Lo que puede seguir a la medida de una imagen entera. «300 px por arriba», «el doble de luz» y «un 20 % el contraste» son otra cosa. */
 const TAIL = String.raw`\s*(?:$|[,()]|(?:para|sin|y|con|por\s+favor|m[aá]s\s+grande|original)${WORD_END}|de\s+(?:su|lo|resoluci|ancho|alto|largo|lado)|del\s+(?:tama|original|ancho|alto|largo|lado|que))`;
 const RESOLUTION = String.raw`(?:resoluci[oó]n|${SIZE}${TAIL})`;
@@ -783,17 +783,29 @@ const UPSCALES = new RegExp(
   String.raw`${ENLARGES}\s*(?:${THE_IMAGE})?\s*(?:$|para\s+(?!que)|hasta\s|sin\s+perder|(?:(?:a|al|el|la|un|una|su|en|por)\s+)*${RESOLUTION})`,
   "i",
 );
-/** Extender un lado es editar la imagen. */
-const SIDES = /(?:^|\s)(?:hacia|arriba|abajo|encima|debajo|alrededor|espacio|m[aá]rgen(?:es)?|lados?|costados?|bordes?|derech[ao]|izquierd[ao]|superior|inferior|esquinas?|parte)(?![\wáéíóúñ])/i;
-/** Con la imagen a la vista, «el logo» puede ser una parte del diseño. */
-const LOGO = new RegExp(String.raw`${ENLARGES}\s+(?:(?:el|este|mi)\s+)?logo(?:tipo)?${WORD_END}(?!\s+(?:a|en)\s)`, "i");
 /** «Aumenta el contraste» no habla del tamaño. */
 const TONE = /^\S+\s+(?:(?:el|la|los|las|un|una|m[aá]s|poco|\d+\s?%)\s+)*(?:contraste|brillo|saturaci|luz|sombra|nitidez|volumen)/i;
 const ENLARGING = new RegExp(ENLARGES, "i");
-/** Con la imagen a la vista: «@Imagen 1 en SVG», «hazla 4K». */
-const GIVE_IT = String.raw`^(?:(?:h[aá]z|d[aá]me|p[oó]n)?l[ao]s?\s+)?`;
-const AS_SVG = new RegExp(GIVE_IT + TO_SVG, "i");
-const AS_BIGGER = new RegExp(String.raw`${GIVE_IT}(?:(?:en|a|al)\s+)?${SIZE}\s*$`, "i");
+/**
+ * Con la imagen elegida, Crear también sirve para editarla: sólo se frena si el pedido ENTERO es agrandarla o pasarla a
+ * vector. Una palabra de más («…y pon una playa», «300 px hacia arriba», «a 2160 × 2160») puede ser una edición: se avisa.
+ */
+const PLEASE = String.raw`(?:[\s,]*(?:por\s+favor|gracias))?\s*$`;
+/** «El logo» puede ser una parte del diseño: agrandarlo es editar. */
+const ITSELF = String.raw`(?:\s*(?:(?:la|esta|mi)\s+)?(?:@imagen\s*\d+|foto(?:graf[ií]a)?|imagen)${WORD_END})?`;
+const ONLY_BIGGER = new RegExp(
+  String.raw`^(?:${ENLARGES.slice(1)}${ITSELF}|(?:(?:h[aá]z|d[aá]me|p[oó]n)?l[ao]s?)?(?=\s*(?:(?:en|a|al)\s+)?${SIZE}))` +
+    String.raw`(?:\s*(?:(?:a|al|el|la|un|una|su|en|por|hasta)\s+)*(?:resoluci[oó]n|${SIZE}))?` +
+    String.raw`(?:\s+m[aá]s\s+grande|(?:\s+del?(?:\s+(?:su|lo))?\s+(?:tama[ñn]o|ancho|alto|largo|lado|resoluci[oó]n|original)(?:\s+(?:mayor|actual|original|real))?))?` +
+    String.raw`(?:\s+sin\s+(?:redibujar(?:la|lo)?|perder\s+[a-záéíóúñ]+|(?:cambiar|tocar)(?:la|lo|\s+nada)))?` +
+    String.raw`(?:\s+para\s+imprimir(?:la|lo)?(?:\s+dentro\s+de\s+una?\s+[a-záéíóúñ]+)?)?${PLEASE}`,
+  "i",
+);
+const ONLY_VECTOR = new RegExp(
+  String.raw`^(?:vector[ií](?:za(?!d|ci)|ce)[a-záéíóú]*(?:\s*${THE_IMAGE})?(?:\s+${TO_SVG})?` +
+    String.raw`|(?:(?:convi[eé]rt|convert[ií]|p[aá]sa)[a-záéíóú]*(?:\s*${THE_IMAGE})?|(?:h[aá]z|d[aá]me|p[oó]n)?l[ao]s?)?\s*${TO_SVG})${PLEASE}`,
+  "i",
+);
 const CUTS_OUT = /^(?:qu[ií]ta|elim[ií]na|borra|remueve|saca)[a-záéíóú]*\s+(?:todo\s+)?el\s+fondo\b/i;
 
 /** Las órdenes de un pedido, sin saludos. Sin imagen, lo que sigue a la primera frase suele ser el texto de la pieza. */
@@ -809,22 +821,30 @@ const orders = (text: string, withImage: boolean): string[] => {
  * no lo hace un motor que dibuja: se cobraría otra cosa. Sólo lo inequívoco; lo demás se avisa (`mayBeFileJob`).
  */
 function fileJob(text: string, withImage: boolean): "Ampliar" | "Vectorizar a SVG" | "Quitar fondo" | null {
-  for (const order of orders(text, withImage)) {
-    if (VECTORIZES.test(order) || (withImage && AS_SVG.test(order))) return "Vectorizar a SVG";
-    if ((UPSCALES.test(order) && !SIDES.test(order) && !(withImage && LOGO.test(order))) || (withImage && AS_BIGGER.test(order))) return "Ampliar";
-    if (!withImage && CUTS_OUT.test(order)) return "Quitar fondo";
-  }
-  return null;
+  const [order = "", ...more] = orders(text, withImage);
+  if (withImage) return more.length ? null : ONLY_VECTOR.test(order) ? "Vectorizar a SVG" : ONLY_BIGGER.test(order) ? "Ampliar" : null;
+  return VECTORIZES.test(order) ? "Vectorizar a SVG" : UPSCALES.test(order) ? "Ampliar" : CUTS_OUT.test(order) ? "Quitar fondo" : null;
 }
 
-/** En cualquier parte del texto, sin confundir «una toma más amplia» ni «estilo vectorizado». */
-const SPEAKS_OF_SIZE =
-  /(?<!\p{L})(?:ampl(?:í|i(?:á|ar|al|en?(?!\p{L})|a\s+(?:el|la|esta|este|mi|@)))|agr[aá]nd|upscal|(?:h[aá]z|hac[eé])l[ao]s?\s+(?:m[aá]s\s+)?grande)/iu;
-const SPEAKS_OF_VECTOR = /(?<!\p{L})(?:vector(?:iz|íz)(?!ad|aci)\p{L}*|(?:a|en)\s+svg(?!\p{L}))/iu;
+const SPEAKS_OF_VECTOR =
+  /(?<!\p{L})(?:vector(?:iz|íz)(?!ad)\p{L}*|vectorizad[oa]\s+del?(?!\p{L})|svg(?!\p{L})|(?:a|en|como|to|into)\s+(?:un\s+|a\s+)?(?:vector(?:es)?|curvas|trazos)(?!\p{L}))/iu;
+/** Sin confundir «una toma más amplia» ni «escala de grises». */
+const SPEAKS_OF_SIZE = new RegExp(
+  [
+    String.raw`(?<!\p{L})(?:ampl(?:í|i(?:á|ar|al|en?(?!\p{L})|a\s+(?:el|la|esta|este|mi|@)))|agr[aá]nd|upscal|redimensi[oó]n|reescal|enlarg|resiz|bigger|larger|esc[aá]l(?:al[ao]|ar|á)|escala\s+(?!de(?!\p{L})))`,
+    String.raw`m[aá]s\s+grande|(?:m[aá]s|mayor|mejor|\p{L}+[ae]r?)\s+la\s+resoluci|(?:m[aá]s|mayor|mejor)\s+resoluci`,
+    // Medidas de archivo, sin un formato («1080 × 1350 px»).
+    String.raw`(?<![\p{L}\p{N}])(?:[2-9]\s?k|\d+\s?(?:dpi|ppp|megap\p{L}*))(?!\p{L})|(?<![\p{N}×x]|[×x]\s)\d{3,5}\s?(?:px|p[ií]xeles)`,
+    String.raw`(?:doble|triple|duplica\p{L}*|\p{N}\s?(?:x|veces))\s+(?:de\s+|el\s+|m[aá]s\s+)?(?:grande|tama[ñn]o)`,
+    String.raw`(?<!\p{L})(?:al\s+(?:doble|triple|cu[aá]druple|\d+\s?%)|(?:la|lo)\s+(?:quiero|necesito|quisiera)\s+(?:en|a|al|de)\s+\d)`,
+    String.raw`(?<!\p{L})(?:aum[eé]nt|s[uú]b[ae]|haz|hac[eé]|ll[eé]va|p[aá]sa|p[oó]n)\p{L}*(?:\s+(?:la|el|esta|este|mi|@?imagen|foto|\d+))*\s+(?:a|al|en|un|hasta|por)?\s*${SIZE}(?!\s+(?:m[aá]s\s+)?(?:de|el|la|los|las)\s)`,
+  ].join("|"),
+  "iu",
+);
 
 /**
- * Habla de ampliar o de vectorizar sin que quede claro si es la imagen entera: se crea, pero sabiendo qué se paga.
- * Va aparte de `fileJob` y es ancho a propósito: ninguna forma de decirlo llega al cobro sin aviso.
+ * Habla de ampliar o de vectorizar y no es todo lo que pide: se crea, pero sabiendo qué se paga. Mira el texto entero y
+ * es ancho a propósito: un aviso de más no cuesta nada; un cobro sin aviso, sí.
  */
 function mayBeFileJob(text: string): "Ampliar" | "Vectorizar a SVG" | null {
   if (SPEAKS_OF_VECTOR.test(text)) return "Vectorizar a SVG";

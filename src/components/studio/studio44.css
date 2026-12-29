@@ -537,6 +537,9 @@
   gap: 6px;
   margin-top: 7px;
 }
+.nx-actions.nx-recover {
+  margin: 0 0 5px;
+}
 .nx-actions button,
 #nxBusy button {
   display: inline-flex;

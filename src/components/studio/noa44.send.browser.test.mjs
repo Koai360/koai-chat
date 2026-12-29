@@ -228,19 +228,24 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
 
   for (const [where, shrink] of [
     ["el teléfono apaisado", (page) => page.setViewportSize({ width: 667, height: 375 })],
+    // Lo que deja un teclado abierto.
+    ["200 px de alto visible", (page) => page.setViewportSize({ width: 390, height: 200 })],
     ["la conversación al 75 %", async (page, work) => {
       const handle = work.getByRole("separator", { name: "Tamaño de la conversación" });
       for (let i = 0; i < 10; i++) await handle.press("ArrowUp");
     }],
   ])
     test(`generando con ${where}: el dock queda libre y se recupera desde el chat`, async () => {
-      const { ctx, page, work, card, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+      const { ctx, page, work, api, card, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
       await shrink(page, work);
       // La tarjeta no cabe: se quita del lienzo y el botón pasa a la conversación.
       await card.waitFor({ state: "detached" });
       const recover = work.locator(".nx-panel").getByRole("button", { name: "Recuperar resultado" });
-      await recover.click({ trial: true });
-      await shot(page, `mob-busy-bajo-${where.includes("apaisado") ? "apaisado" : "chat75"}`);
+      await shot(page, `mob-busy-bajo-${where.replace(/\W+/g, "-")}`);
+      api.order = "dispatched";
+      await recover.click();
+      await page.getByText("todavía se está generando").waitFor();
+      assert.equal(renders(api), 1);
       const mark = work.getByRole("button", { name: "Marcar", exact: true });
       if (where.includes("75")) {
         await mark.click();

@@ -147,7 +147,7 @@ export function StudioChat(props: StudioChatProps) {
     const el = box.current;
     if (el && thread.messages.length) el.scrollTop = el.scrollHeight;
   };
-  useEffect(toEnd, [thread.messages.length, thread.id, busy, asking, recoverHere]);
+  useEffect(toEnd, [thread.messages.length, thread.id, busy, asking]);
 
   const recover = (requestId: string | undefined) =>
     requestId &&
@@ -317,7 +317,6 @@ export function StudioChat(props: StudioChatProps) {
           <div className="nx-answer" role="status">
             <img src="/brand/noa-wordmark.svg" alt="NOA" draggable={false} />
             <p className="nx-thinking">{props.busyTitle ?? "Creando en el lienzo…"}</p>
-            {recoverHere && <div className="nx-actions">{recover(thread.pending)}</div>}
           </div>
         )}
         {unconfirmed && (
@@ -340,6 +339,8 @@ export function StudioChat(props: StudioChatProps) {
       </div>
 
       <div className="nx-foot">
+        {/* Fuera del historial: en un panel bajo éste no tiene alto y el botón quedaría recortado. */}
+        {live && recoverHere && <div className="nx-actions nx-recover">{recover(thread.pending)}</div>}
         {mentionAt !== null && (
           // Sin perder el foco del campo: se puede seguir escribiendo (p. ej. @grok).
           <div className="nx-pool" role="group" aria-label="Elegir una referencia" onMouseDown={(e) => e.preventDefault()}>

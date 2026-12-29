@@ -334,9 +334,15 @@ describe("Lienzo 4.4", { concurrency: 4 }, () => {
     await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
     assert.equal(await prompt.inputValue(), "Crea una variación de @Imagen 1: ");
     // La siguiente instrucción se suma al borrador, no lo pisa.
+    await actions.getByRole("button", { name: "Recortar" }).click();
+    await page.getByRole("button", { name: "Preparar reencuadre con NOA" }).click();
+    assert.match(await prompt.inputValue(), /^Crea una variación de @Imagen 1:\nReencuadra @Imagen 1/);
+    // Ampliar abre en la versión de este dispositivo, sin costo; la de Topaz se elige aparte.
     await actions.getByRole("button", { name: "Ampliar" }).click();
-    await page.getByRole("button", { name: "Preparar ampliación con Topaz" }).click();
-    assert.match(await prompt.inputValue(), /^Crea una variación de @Imagen 1:\nAmplía la resolución de @Imagen 1/);
+    const grow = page.getByRole("dialog", { name: "Ampliar imagen" });
+    assert.equal(await grow.getByRole("tab", { name: /En este dispositivo/ }).getAttribute("aria-selected"), "true");
+    await grow.getByRole("button", { name: "Ampliar copia" }).click();
+    await saved(page, "Taller", (p) => p.assets.length === 4 && p.assets[3].width === 600);
     await actions.getByRole("button", { name: "Descargar PNG" }).click();
     await page.waitForEvent("download");
     assert.deepEqual(api.writes, []);

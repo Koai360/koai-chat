@@ -2,7 +2,7 @@
 // Lienzo Pro: texto profesional, formas del lápiz y datos de la ficha.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ROLES, SKETCH_SHEET, buildPlan, coverOf, newProject, projectToJson } from "../../lib/noa44StudioTypes.ts";
+import { ROLES, SKETCH_SHEET, buildPlan, coverOf, newProject, projectToJson, toolPlan } from "../../lib/noa44StudioTypes.ts";
 import { addNote, boxOf, editNote, placeBoxes } from "./board.ts";
 import { applyStep, boardStep } from "./boardHistory.ts";
 import { NOTE_FONT_IDS, TEXT_PRESETS, UNIT, brandColors, drawNote, hasFace, inkOn, lookOf, newLook, noteLook, registerFace, restyle } from "./noteArt.ts";
@@ -109,6 +109,24 @@ test("exportar e importar conserva el aspecto; lo inválido se descarta y lo ext
   assert.deepEqual(noteLook({ font: "comic", size: 9999, weight: 500, align: "x", lineHeight: 0, bg: `"/><script>`, bgOpacity: -4, radius: NaN, shadow: "sí" }), {
     size: 144, lineHeight: 1, bgOpacity: 0,
   });
+});
+
+test("importar conserva la operación y la herramienta propuesta; si algo no se entiende, no queda para aprobar", () => {
+  const p = sample(piece("a"));
+  const [thread] = p.threads;
+  const good = { tool: "upscale_topaz", summary: "Ampliar", ref: { id: "a", tag: "@Imagen 1" }, width: 400, height: 300, scale: 4, model: "topaz-recover-3" };
+  const read = (extra) => {
+    const plan = toolPlan(p, thread.id, p.assets[0], { tool: "remove_bg" });
+    const messages = [{ id: "m1", at: 1, from: "user", text: "Quitar", plan }, { id: "m2", at: 2, from: "noa", agent: true, text: "Lista", toolProposal: { ...good, ...extra } }];
+    const text = projectToJson({ ...p, threads: [{ ...thread, messages }] });
+    return parseProject(text, text.length, 9);
+  };
+  const copy = read();
+  const [asked, offered] = copy.threads[0].messages;
+  assert.deepEqual([asked.plan.operation, asked.plan.engine], ["remove_bg", "Recraft · quitar fondo"]);
+  assert.deepEqual(offered.toolProposal, { ...good, ref: { id: copy.assets[0].id, tag: "@Imagen 1" } });
+  for (const bad of [{ tool: "borrar_todo" }, { scale: 3 }, { model: "topaz-9" }, { ref: { id: "otra", tag: "@Imagen 1" } }])
+    assert.equal(read(bad).threads[0].messages[1].toolProposal.state, "discarded", JSON.stringify(bad));
 });
 
 test("estilos rápidos y colores: marca sin repetir y letra que contrasta", () => {

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode, type SyntheticEvent } from "react";
-import { AlignCenter, AlignLeft, AlignRight, Check, Copy, Download, Pencil, Scan, Shuffle } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Check, Copy, Download, Eraser, Maximize2, Pencil, Scan, Shuffle, Spline } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
@@ -75,7 +75,7 @@ function Segmented<T extends string | number>({
             aria-pressed={v === value}
             onClick={() => onChange(v)}
             className={cn(
-              "flex h-8 min-w-0 flex-1 items-center justify-center whitespace-nowrap rounded-[7px] px-1.5 text-[12px] transition-colors max-md:h-10",
+              "flex h-8 min-w-0 flex-1 items-center justify-center whitespace-nowrap rounded-[7px] px-1.5 text-[12px] transition-colors max-md:h-[40px]",
               v === value ? "bg-[#dee6ff] font-semibold text-[#10101a]" : "text-white/75 hover:bg-white/[0.07] hover:text-white",
             )}
           >
@@ -120,7 +120,7 @@ function Slider({
         step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="h-8 w-full accent-[var(--color-noa)] max-md:h-10"
+        className="h-8 w-full accent-[var(--color-noa)] max-md:h-[40px]"
       />
     </label>
   );
@@ -133,7 +133,7 @@ function Switch({ label, on, onChange }: { label: string; on: boolean; onChange:
       role="switch"
       aria-checked={on}
       onClick={() => onChange(!on)}
-      className="flex min-h-9 w-full items-center justify-between gap-3 text-left text-[13px] text-white/90 max-md:min-h-10"
+      className="flex min-h-9 w-full items-center justify-between gap-3 text-left text-[13px] text-white/90 max-md:min-h-[40px]"
     >
       {label}
       <span aria-hidden className={cn("relative h-5 w-9 shrink-0 rounded-full transition-colors", on ? "bg-[var(--color-noa)]" : "bg-[#303036]")}>
@@ -215,7 +215,7 @@ export function NoteDialog({
                   key={p.name}
                   type="button"
                   onClick={() => applyPreset(p)}
-                  className="h-8 rounded-full border border-[#303036] px-3 text-[12px] text-white/85 hover:border-[#8bbaff] hover:text-white max-md:h-10"
+                  className="h-8 rounded-full border border-[#303036] px-3 text-[12px] text-white/85 hover:border-[#8bbaff] hover:text-white max-md:h-[40px]"
                 >
                   {p.name}
                 </button>
@@ -308,6 +308,7 @@ export function PieceSheet({
   onLocate,
   onDownload,
   onRemix,
+  onTool,
   onClose,
 }: {
   project: StudioProject;
@@ -319,6 +320,8 @@ export function PieceSheet({
   onLocate: () => void;
   onDownload: () => void;
   onRemix: () => void;
+  /** Abre la herramienta sobre esta imagen: todavía no hace ni cobra nada. */
+  onTool: (task: "scale" | "cut" | "vector") => void;
   onClose: () => void;
 }) {
   const [divider, setDivider] = useState(48);
@@ -403,16 +406,16 @@ export function PieceSheet({
       onClose={onClose}
       footer={
         <>
-          <Button type="button" size="sm" leadingIcon={<Pencil className="size-4" />} onClick={onRename}>
+          <Button type="button" size="sm" className="max-md:h-[40px]" leadingIcon={<Pencil className="size-4" />} onClick={onRename}>
             Renombrar
           </Button>
-          <Button type="button" size="sm" leadingIcon={<Scan className="size-4" />} onClick={onLocate}>
+          <Button type="button" size="sm" className="max-md:h-[40px]" leadingIcon={<Scan className="size-4" />} onClick={onLocate}>
             Ver en el lienzo
           </Button>
-          <Button type="button" size="sm" title={vector ? "Descargar SVG" : "Descargar PNG"} leadingIcon={<Download className="size-4" />} onClick={onDownload}>
+          <Button type="button" size="sm" className="max-md:h-[40px]" title={vector ? "Descargar SVG" : "Descargar PNG"} leadingIcon={<Download className="size-4" />} onClick={onDownload}>
             Descargar
           </Button>
-          <Button type="button" size="sm" variant="primary" leadingIcon={<Shuffle className="size-4" />} onClick={onRemix}>
+          <Button type="button" size="sm" variant="primary" className="max-md:h-[40px]" leadingIcon={<Shuffle className="size-4" />} onClick={onRemix}>
             Remix
           </Button>
         </>
@@ -429,7 +432,7 @@ export function PieceSheet({
                   aria-pressed={a === asset}
                   onClick={() => a !== asset && onOpen(a.id)}
                   className={cn(
-                    "h-8 shrink-0 rounded-full border px-3 text-[12px] max-md:h-10",
+                    "h-8 shrink-0 rounded-full border px-3 text-[12px] max-md:h-[40px]",
                     a === asset
                       ? "border-[var(--color-noa)] bg-[var(--color-noa)] font-semibold text-black"
                       : "border-[var(--color-border-hi)] text-white/80 hover:bg-white/[0.06]",
@@ -472,7 +475,7 @@ export function PieceSheet({
                   max={100}
                   value={divider}
                   onChange={(e) => setDivider(Number(e.target.value))}
-                  className="h-10 accent-[var(--color-noa)]"
+                  className="h-10 max-md:h-[40px] accent-[var(--color-noa)]"
                 />
               </label>
             </div>
@@ -488,7 +491,7 @@ export function PieceSheet({
                     title="Copiar color"
                     aria-label={`Copiar ${c.toUpperCase()}`}
                     onClick={() => void copyText(c.toUpperCase(), `${c.toUpperCase()} copiado`)}
-                    className="flex h-10 min-w-0 items-center gap-2 rounded-[10px] border border-[#25252b] bg-[#111114] pl-1.5 pr-2 text-left hover:border-[#8bbaff]"
+                    className="flex h-10 max-md:h-[40px] min-w-0 items-center gap-2 rounded-[10px] border border-[#25252b] bg-[#111114] pl-1.5 pr-2 text-left hover:border-[#8bbaff]"
                   >
                     <span aria-hidden className="size-7 shrink-0 rounded-[7px] border border-white/15" style={{ background: c }} />
                     <span className="truncate font-[family-name:var(--font-mono)] text-[11.5px] text-white/90">{c.toUpperCase()}</span>
@@ -501,6 +504,28 @@ export function PieceSheet({
           </section>
         </div>
         <div className="flex min-w-0 flex-col gap-4">
+          <section aria-label="Herramientas" className="flex flex-col gap-2">
+            <h3 className="text-[12px] font-medium text-white/65">Herramientas</h3>
+            <div className={cn("grid gap-1.5", vector ? "grid-cols-2" : "grid-cols-3")}>
+              {(
+                [
+                  ["scale", "Ampliar", Maximize2],
+                  ["cut", "Quitar fondo", Eraser],
+                  ...(vector ? [] : ([["vector", "Vectorizar a SVG", Spline]] as const)),
+                ] as const
+              ).map(([task, name, Icon]) => (
+                <button
+                  key={task}
+                  type="button"
+                  onClick={() => onTool(task)}
+                  className="flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-[10px] border border-[#303036] bg-[#17171a] px-1.5 py-2 text-center text-[12px] leading-tight text-white/90 hover:border-[#8bbaff]"
+                >
+                  <Icon aria-hidden className="size-4 text-[#8bbaff]" />
+                  {name}
+                </button>
+              ))}
+            </div>
+          </section>
           {origin.prompt && (
             <section aria-label="Prompt" className="rounded-[12px] border border-[#25252b] bg-[#111114]">
               <header className="flex items-center justify-between gap-2 border-b border-[#25252b] py-1.5 pl-3 pr-1.5">
@@ -514,7 +539,7 @@ export function PieceSheet({
                       setTimeout(() => setCopied(false), 1600);
                     })
                   }
-                  className="flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] text-[#8bbaff] hover:bg-white/[0.06] max-md:h-10"
+                  className="flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] text-[#8bbaff] hover:bg-white/[0.06] max-md:h-[40px]"
                 >
                   {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                   {copied ? "Copiado" : "Copiar prompt"}

@@ -73,7 +73,7 @@ export function ColorField({
             aria-label="Otro color"
             value={value}
             onChange={(e) => pick(e.target.value)}
-            className="size-9 cursor-pointer rounded-lg bg-transparent max-md:size-10"
+            className="size-9 cursor-pointer rounded-lg bg-transparent max-md:size-[40px]"
           />
           <input
             aria-label={`Código de color: ${label}`}

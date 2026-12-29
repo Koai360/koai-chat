@@ -12,10 +12,12 @@ import {
   agentLooks,
   mentions,
   agentRequest,
+  decideOffer,
   editProposal,
   menuSize,
   proposalPlan,
   studioProposal,
+  studioToolProposal,
   type AgentFormat,
   type AgentRequest,
   type CanvasCommand,
@@ -24,6 +26,7 @@ import {
   MAX_POINTS,
   MAX_REFS,
   SKETCH_SHEET,
+  TOOLS,
   activePage,
   activeThread,
   addPoint,
@@ -40,11 +43,15 @@ import {
   pageAssets,
   pageOf,
   pagesOf,
+  pickEngine,
+  planTool,
   projectToJson,
   removeReference,
   renumberMentions,
   threadMode,
   toggleSelection,
+  toolOffer,
+  toolPlan,
   updateThread,
   type ChargeEvent,
   type OutputSpec,
@@ -60,6 +67,7 @@ import {
   type StudioProposal,
   type StudioThread,
   type SubmitPlanResult,
+  type ToolChoice,
 } from "@/lib/noa44StudioTypes";
 import { ArtDirectionPanel } from "./ArtDirectionPanel";
 import {
@@ -169,7 +177,7 @@ type Panel =
   | { point: number }
   | { newNote: StudioNote["kind"]; at: { x: number; y: number } }
   /** Sobre una pieza: se cierra solo si la pieza desaparece. */
-  | { piece: string; task: ImageTask | "sheet" | "name" | "note" }
+  | { piece: string; task: ImageTask | "sheet" | "name" | "note"; /** Directo a la versión con IA. */ ai?: true }
   | null;
 
 export type ProjectUpdater = (change: (p: StudioProject) => StudioProject, options?: { touch?: boolean }) => void;
@@ -282,7 +290,7 @@ export function StudioWorkspace({
       new Set(
         projects
           .filter((p) => p.id !== project.id)
-          .flatMap((p) => p.threads.flatMap((t) => t.messages.flatMap((m) => (m.proposal?.state === "approved" && !offerIsFree(ownerKey, m.id) ? [m.id] : [])))),
+          .flatMap((p) => p.threads.flatMap((t) => t.messages.flatMap((m) => ((m.proposal ?? m.toolProposal)?.state === "approved" && !offerIsFree(ownerKey, m.id) ? [m.id] : [])))),
       ),
     [projects, project.id, ownerKey],
   );
@@ -386,7 +394,7 @@ export function StudioWorkspace({
     }, 80);
   };
   /** Deja una instrucción escrita en el chat, sin pisar el borrador ni enviar nada. */
-  const ask = (assetId: string, instruction: (tag: string) => string, format?: "svg") => {
+  const ask = (assetId: string, instruction: (tag: string) => string) => {
     setPanel(null);
     const ready = thread.selection.includes(assetId) ? thread : toggleSelection(thread, assetId).thread;
     if (!ready.selection.includes(assetId)) {
@@ -398,10 +406,8 @@ export function StudioWorkspace({
       const n = next.selection.indexOf(assetId) + 1;
       if (!n) return t;
       const line = instruction(`@Imagen ${n}`);
-      const direction = format ? { ...t.direction, output: { ...t.direction.output, format } } : t.direction;
-      return { ...next, direction, draft: t.draft.trim() ? `${t.draft.trimEnd()}\n${line}` : line };
+      return { ...next, draft: t.draft.trim() ? `${t.draft.trimEnd()}\n${line}` : line };
     });
-    if (format) toast.info("La salida de este hilo quedó en SVG. Se cambia en Dirección.");
     focusPrompt();
   };
 
@@ -455,6 +461,7 @@ export function StudioWorkspace({
       case "scale":
       case "cut":
       case "crop":
+      case "vector":
       case "sheet":
       case "note":
         return setPanel({ piece: first.id, task: action });
@@ -462,8 +469,6 @@ export function StudioWorkspace({
         return setPanel({ piece: first.id, task: "name" });
       case "remix":
         return ask(first.id, (tag) => `Crea una variación de ${tag}: `);
-      case "vector":
-        return ask(first.id, (tag) => `Vectoriza ${tag} en SVG sin rediseñarla.`, "svg");
       case "rotate":
       case "flip":
         return void work(() => turn(first, action));
@@ -700,20 +705,31 @@ export function StudioWorkspace({
     const assetId = current.current.assets.find((a) => a.serverAssetId === image.assetId)?.id ?? newId("a");
     onPlace(request.requestId!, (p) => {
       if (p.assets.some((a) => a.serverAssetId === image.assetId)) return p;
-      const pageId = activePage(p).id;
-      const piece: StudioAsset = {
+      const made = {
         id: assetId,
-        name: request.source.slice(0, 60) || "Imagen generada",
         src: image.url,
         width: image.width,
         height: image.height,
-        page: pageId,
-        ...nextSlot(pageAssets(p, pageId)),
-        operation: "Generada",
         serverAssetId: image.assetId,
         serverAssetKey,
         // Sale de una imagen de la galería: si aquella pasa a privada o se borra, esta se va con ella.
         ...(origin && { derivedFrom: origin.id, cleared: origin.cleared }),
+      };
+      const tool = planTool(request);
+      // Lo que devuelve una herramienta es una versión de su imagen y queda junto a ella, a la vista.
+      const version = tool && addVersion(p, request.refs[0]?.id ?? "", TOOLS[tool].done, made);
+      if (version)
+        return {
+          ...version.project,
+          assets: version.project.assets.map((a) => (a.id === version.id ? { ...a, ...made, hidden: undefined, sketch: undefined } : a)),
+        };
+      const pageId = activePage(p).id;
+      const piece: StudioAsset = {
+        ...made,
+        name: request.source.slice(0, 60) || "Imagen generada",
+        page: pageId,
+        ...nextSlot(pageAssets(p, pageId)),
+        operation: tool ? TOOLS[tool].done : "Generada",
       };
       return { ...p, assets: [...p.assets, piece] };
     });
@@ -855,6 +871,9 @@ export function StudioWorkspace({
       }
       const { answer, refs } = reply;
       const looked = { ...tagged(refs), ...(heard.length > 0 && { heard }) };
+      /** Una imagen que conocía salió mientras respondía: lo que propone puede describirla. */
+      const stale = () => heard.some((id) => !current.current.assets.some((a) => a.id === id)) && { state: "discarded" as const };
+      const tool = answer.action === "tool_action" ? studioToolProposal(answer.tool, refs) : null;
       if (answer.action === "canvas_action") {
         const done = await runCommand(answer.command, refs.map((r) => r.id), pageId);
         // Si no se pudo, la respuesta de NOA («listo, ordené…») sería falsa.
@@ -867,10 +886,10 @@ export function StudioWorkspace({
           ...(answer.action === "propose_render" && {
             proposal: {
               ...fitted(studioProposal(answer.proposal, { ...request, refs }, output), answer.proposal.format),
-              // Una imagen que conocía salió mientras respondía: la propuesta puede describirla.
-              ...(heard.some((id) => !current.current.assets.some((a) => a.id === id)) && { state: "discarded" as const }),
+              ...stale(),
             },
           }),
+          ...(tool && { toolProposal: { ...tool, ...stale() } }),
         });
       setOutcome("done");
     } catch (err) {
@@ -898,6 +917,7 @@ export function StudioWorkspace({
 
   /** La persona aprobó una propuesta: desde aquí es un envío normal, con su cobro. */
   const approve = (message: StudioMessage) => {
+    if (message.toolProposal) return void send({ messageId: message.id });
     const offer = message.proposal;
     if (!offer || offer.state) return;
     if (offer.needsMask && !proposalPlan(project, thread, offer, message.heard).plan.points.length) {
@@ -908,29 +928,47 @@ export function StudioWorkspace({
       toast.info(`Marca en ${offer.refs.map((r) => r.tag).join(" o ")} la zona que cambia y vuelve a tocar «Crear en el lienzo». Todavía no se cobró nada.`);
       return;
     }
-    void send(undefined, message.id);
+    void send({ messageId: message.id });
+  };
+
+  /** Confirmó una herramienta con IA en su diálogo: desde aquí es un envío normal, con su cobro. */
+  const runTool = (asset: StudioAsset, choice: ToolChoice, size: { width: number; height: number }) => {
+    setPanel(null);
+    openChat();
+    void send({ tool: toolPlan(project, thread.id, { ...asset, ...size }, choice) });
   };
 
   /**
    * `approved`: la máscara que se confirmó y lo que se veía al confirmarla.
-   * `messageId`: el mensaje con la propuesta aprobada; sin él se envía lo escrito en el campo.
+   * `messageId`: el mensaje con lo que se aprobó (una imagen o una herramienta).
+   * `tool`: la herramienta que se confirmó en su diálogo. Sin ninguno de los dos se envía lo escrito en el campo.
    */
-  const send = async (approved?: { mask: Blob; shown: string }, messageId?: string) => {
+  const send = async ({ approved, messageId, tool }: { approved?: { mask: Blob; shown: string }; messageId?: string; tool?: StudioPlan } = {}) => {
     if (thread.pending || consulting.current || claiming.current) return;
     const asked = messageId ? thread.messages.find((m) => m.id === messageId) : undefined;
     const offer = asked?.proposal;
-    const heard = asked?.heard;
+    // Una herramienta no manda texto de la conversación: sólo depende de su imagen.
+    const heard = asked?.toolProposal ? undefined : asked?.heard;
+    const decided = offer ?? asked?.toolProposal;
     // Ya aprobada (aquí o en otra copia), descartada o retirada: no se envía de nuevo.
-    if (messageId && (!offer || offer.state || usedOffers.has(messageId))) return;
+    if (messageId && (!decided || decided.state || usedOffers.has(messageId))) return;
+    /** Lo que se envía es lo escrito en el campo: se vacía al salir y vuelve si no se envió. */
+    const composed = !messageId && !tool;
     if (sending.current) {
       // Un doble toque en el mismo hilo no es otro pedido.
       if (sendingIn.current !== thread.id) refuse("Todavía se está creando la imagen de otra conversación. Espera a que termine: no se envió este pedido ni hubo cargos.");
       return;
     }
     const draft = thread.draft;
-    const { plan: next, thread: source, summary } = offer
-      ? proposalPlan(project, thread, offer, heard)
-      : { plan: buildPlan(project, thread), thread, summary: "" };
+    const chosenTool = asked?.toolProposal ? toolOffer(project, thread.id, asked.toolProposal) : null;
+    if (chosenTool && !chosenTool.plan) return refuse(chosenTool.problems.join(" "));
+    const toolRequest = tool ?? chosenTool?.plan;
+    const { plan: next, thread: source, summary } = toolRequest
+      ? // Una herramienta no usa ni gasta lo que haya en el compositor.
+        { plan: toolRequest, thread: { ...thread, points: [] }, summary: "" }
+      : offer
+        ? proposalPlan(project, thread, offer, heard)
+        : { plan: buildPlan(project, thread), thread, summary: "" };
     if (next.errors.length) return refuse(next.errors.join(" "));
     // El resultado sólo puede recordar una imagen de galería de la que salió (para retirarse con ella).
     const chosen = new Set(next.refs.map((r) => galleryOrigin(project.assets.find((a) => a.id === r.id)!)).filter(Boolean));
@@ -966,15 +1004,15 @@ export function StudioWorkspace({
         // Todavía puede quedar libre: aquí no se anota como aprobada.
         if (claim.problem === "busy")
           return refuse("Esta propuesta se está enviando desde otra pestaña, o quedó sin respuesta allá. Revisa esa conversación: desde aquí no se envió ni hubo cargos.");
-        editThread((t) => editProposal(t, messageId, { state: "approved" }), true, threadId);
+        editThread((t) => decideOffer(t, messageId, "approved"), true, threadId);
         return refuse("Esta propuesta ya se aprobó en otra pestaña o en otra copia del proyecto: no la envié de nuevo. Si quieres otra imagen, pídesela a NOA.");
       }
       requestId = claim.requestId;
     }
     const request: StudioPlan = { ...next, requestId };
     const userText = summary || next.source || next.points.map((p) => `${p.n}. ${p.note}`).join("\n");
-    append({ from: "user", text: userText, plan: request, ...(offer && { offerId: messageId, heard }) });
-    editThread((t) => ({ ...t, name: autoThreadName(t.name, userText), ...(!offer && { draft: "" }) }), false, threadId);
+    append({ from: "user", text: userText, plan: request, ...(messageId && { offerId: messageId, heard }) });
+    editThread((t) => ({ ...t, name: autoThreadName(t.name, userText), ...(composed && { draft: "" }) }), false, threadId);
     // Sin almacenamiento persistente no hay dónde anotar la llave: no se envía nada facturable.
     if (!onSubmitPlan || !saveNow) {
       append({
@@ -1021,17 +1059,17 @@ export function StudioWorkspace({
     if (!project.serverProjectId) starting.add(project.id);
     setOutcome("idle");
     // La propuesta se da por usada junto con la llave: si la pestaña muere, no se puede crear dos veces.
-    editThread((t) => ({ ...(messageId ? editProposal(t, messageId, { state: "approved" }) : t), pending: requestId }), true, threadId);
+    editThread((t) => ({ ...(messageId ? decideOffer(t, messageId, "approved") : t), pending: requestId }), true, threadId);
     /** Responde y libera la llave. Lo que no se envió devuelve el borrador; lo enviado se lleva sus puntos. */
     const settle = (reply: SubmitPlanResult, assetId?: string) => {
       if (messageId) noteOffer(messageId, requestId, reply, reserved, clashed);
       if (sending.current === requestId) setOutcome(assetId ? "done" : "error");
       onSettle(requestId, (t) => {
-        const back = !offer && !reply.sent && !t.draft && draft;
-        const reopens = offer && !reply.sent && !reply.ran;
+        const back = composed && !reply.sent && !t.draft && draft;
+        const reopens = messageId && !reply.sent && !reply.ran;
         const text = `${reply.text}${back ? " Tu texto volvió al campo de abajo." : reopens && !clashed ? " La propuesta sigue disponible." : ""}`;
         // Lo que no se envió se puede volver a aprobar.
-        const messages = messageId && reopens ? editProposal(t, messageId, { state: undefined }).messages : t.messages;
+        const messages = reopens ? decideOffer(t, messageId, undefined).messages : t.messages;
         return {
           ...t,
           pending: undefined,
@@ -1061,7 +1099,7 @@ export function StudioWorkspace({
         settle({
           sent: false,
           text:
-            clashed && offer
+            clashed && messageId
               ? "No se envió: este proyecto cambió en otra pestaña y esto es una copia. Si la propuesta ya se aprobó allá, aquí no se puede repetir."
               : "No se envió: no se pudo guardar la solicitud. Revisa el aviso y vuelve a intentarlo.",
         });
@@ -1111,7 +1149,7 @@ export function StudioWorkspace({
           // Se resolvió por otro lado mientras se preguntaba.
           if (!t.messages.some((m) => m.order && m.plan?.requestId === requestId)) return t;
           // Nunca se ejecutó: su propuesta se puede volver a aprobar.
-          if (settled && !assetId && !reply.sent && !reply.ran && asked.offerId) t = editProposal(t, asked.offerId, { state: undefined });
+          if (settled && !assetId && !reply.sent && !reply.ran && asked.offerId) t = decideOffer(t, asked.offerId, undefined);
           return {
             ...t,
             pending: settled && t.pending === requestId ? undefined : t.pending,
@@ -1134,6 +1172,14 @@ export function StudioWorkspace({
   /** Vuelve a dejar en el campo lo que se pidió, con las imágenes que sigan en el proyecto y sus zonas. */
   const reuse = ({ plan: old, heard }: StudioMessage) => {
     if (!old) return;
+    const tool = planTool(old);
+    if (tool) {
+      // Se elige otra vez en su diálogo: nada se cobra al tocar «Reutilizar».
+      const target = project.assets.find((a) => a.id === old.refs[0]?.id);
+      if (!target) toast.info("La imagen de ese pedido ya no está en el proyecto.");
+      else setPanel({ piece: target.id, task: ({ upscale_topaz: "scale", remove_bg: "cut", vectorize_svg: "vector" } as const)[tool], ai: true });
+      return;
+    }
     if (heard?.some((id) => !project.assets.some((a) => a.id === id))) {
       toast.info("Ese pedido salió de una conversación sobre una imagen que ya no está. Escríbelo de nuevo.");
       return;
@@ -1161,7 +1207,7 @@ export function StudioWorkspace({
         ...withReferences(t, selection),
         points,
         draft,
-        engine: old.selection === "auto" ? "auto" : old.engine,
+        engine: old.selection === "auto" ? "auto" : pickEngine(old.engine),
       };
     });
     focusPrompt();
@@ -1222,6 +1268,13 @@ export function StudioWorkspace({
   const point = target && "point" in target ? thread.points.find((p) => p.n === target.point) : undefined;
   const piece = target && "piece" in target ? project.assets.find((a) => a.id === target.piece) : undefined;
   const task = target && "piece" in target ? target.task : null;
+  const aiFirst = Boolean(target && "piece" in target && target.ai);
+  /** Por qué no se puede pedir ahora otra cosa que se cobre: se dice antes de tocar el botón. */
+  const waiting = busy || project.threads.some((t) => t.pending && inFlight.has(t.pending))
+    ? "Hay otro pedido en curso. Espera a que termine para no pagar dos veces."
+    : asking !== null
+      ? "NOA está respondiendo. Espera a que termine."
+      : null;
   const mask = target && "mask" in target ? target : null;
   const maskBase = mask && project.assets.find((a) => a.id === mask.mask[0]?.assetId);
   // Se retiró su imagen: si no, el próximo punto con ese número lo abriría solo.
@@ -1442,6 +1495,7 @@ export function StudioWorkspace({
             onAsk={() => void consult()}
             onApprove={approve}
             onProposal={(messageId, change) => editThread((t) => editProposal(t, messageId, change))}
+            onDiscardTool={(messageId) => editThread((t) => decideOffer(t, messageId, "discarded"))}
             unconfirmed={busy && !live}
             recovering={recovering}
             saved={saved}
@@ -1603,14 +1657,19 @@ export function StudioWorkspace({
           }}
           onDownload={() => download(piece.name, () => pieceFile(piece))}
           onRemix={() => ask(piece.id, (tag) => `Crea una variación de ${tag}: `)}
+          onTool={(task) => setPanel({ piece: piece.id, task })}
           onClose={closePanel}
         />
       )}
-      {piece && (task === "adjust" || task === "scale" || task === "cut" || task === "crop") && (
+      {piece && (task === "adjust" || task === "scale" || task === "cut" || task === "crop" || task === "vector") && (
         <ImageToolDialog
           key={`${piece.id} ${task}`}
+          zone={project.zone}
           asset={piece}
           task={task}
+          startAi={aiFirst}
+          waiting={waiting}
+          onRun={(choice, size) => runTool(piece, choice, size)}
           onSave={(image, operation) => {
             closePanel();
             trackAdd((p) => {
@@ -1659,7 +1718,7 @@ export function StudioWorkspace({
           output={mask.output}
           onConfirm={(blob) => {
             closePanel();
-            void send({ mask: blob, shown: mask.shown }, mask.proposal);
+            void send({ approved: { mask: blob, shown: mask.shown }, messageId: mask.proposal });
           }}
           onClose={closePanel}
         />

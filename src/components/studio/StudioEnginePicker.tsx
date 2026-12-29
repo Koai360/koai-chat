@@ -1,10 +1,10 @@
 import { Box, ChevronDown } from "lucide-react";
-import { ENGINES, engineLabel, type EngineId } from "@/lib/noa44StudioTypes";
+import { ENGINES, engineLabel, pickEngine, type EngineId } from "@/lib/noa44StudioTypes";
 import { StudioMenu } from "./StudioMenu";
 
 /** Selector del motor de imagen, DENTRO del lienzo. */
 export function StudioEnginePicker({
-  value,
+  value: saved,
   resolved,
   onChange,
 }: {
@@ -13,6 +13,8 @@ export function StudioEnginePicker({
   resolved: EngineId;
   onChange: (engine: EngineId) => void;
 }) {
+  // Un hilo de antes puede traer «Topaz» o «Recraft», que ya no se eligen aquí.
+  const value = pickEngine(saved);
   return (
     <StudioMenu
       title="Motor de imagen"

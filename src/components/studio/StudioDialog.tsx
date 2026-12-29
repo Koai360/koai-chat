@@ -43,7 +43,7 @@ export function StudioDialog({
               {title}
             </Dialog.Title>
             <Dialog.Close asChild>
-              <IconButton size="sm" label="Cerrar" icon={<X className="size-4" />} />
+              <IconButton size="sm" className="max-md:size-[40px]" label="Cerrar" icon={<X className="size-4" />} />
             </Dialog.Close>
           </header>
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>

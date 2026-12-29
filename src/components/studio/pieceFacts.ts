@@ -2,6 +2,8 @@
 import {
   engineLabel,
   isEngineId,
+  isSvg,
+  isSvgType,
   type ChargeEvent,
   type StudioAsset,
   type StudioProject,
@@ -49,10 +51,7 @@ export function pieceOrigin(p: StudioProject, a: StudioAsset, ledger: readonly C
 
 /* ----------------------------------------------------------------- archivo */
 
-export const isSvgType = (type: string) => /^image\/svg\+xml\b/i.test(type);
-/** Lo que se sabe sin abrirla: una nota se dibuja en SVG pero se entrega en PNG. */
-export const isSvg = (a: Pick<StudioAsset, "src" | "note">): boolean =>
-  !a.note && (a.src.startsWith("data:") ? isSvgType(a.src.slice(5)) : /\.svg(?:[?#]|$)/i.test(a.src));
+export { isSvg, isSvgType };
 
 export const formatName = (type: string): string =>
   isSvgType(type) ? "SVG" : type === "image/jpeg" ? "JPG" : /^image\/(\w+)/.exec(type)?.[1].toUpperCase() ?? "Imagen";

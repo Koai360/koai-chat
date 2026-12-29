@@ -5,11 +5,17 @@
  * El agente nunca genera ni cobra. Lo único que cobra es `submitStudioPlan`, con el plan que sale de `proposalPlan`.
  */
 import {
+  AGENT_ENGINES,
   OUTPUT_FORMATS,
   REMOVED_REF,
+  SKETCH_SHEET,
   buildPlan,
+  engineLabel,
+  mentionedEngine,
   renumberMentions,
+  isSvg,
   type AgentEngine,
+  type BrandIdentity,
   type EngineId,
   type OutputSpec,
   type StudioAsset,
@@ -18,8 +24,11 @@ import {
   type StudioProject,
   type StudioProposal,
   type StudioThread,
+  type StudioTool,
+  type StudioToolProposal,
   type StudioZone,
   type TaggedRef,
+  type TopazModel,
 } from "./noa44StudioTypes.ts";
 
 /** Imágenes que NOA mira por mensaje. */
@@ -38,6 +47,10 @@ export type CanvasCommand = "arrange" | "crop" | "rotate";
 export interface AgentLook extends TaggedRef {
   name: string;
   role: string;
+  width: number;
+  height: number;
+  /** Trazo del lápiz o boceto anotado: NOA lo lee como indicaciones, no como arte final. */
+  isSketch: boolean;
   /** La eligió el lienzo, no la persona: si no se puede leer, la pregunta sigue sin ella. */
   optional: boolean;
 }
@@ -57,6 +70,15 @@ export interface AgentRequest {
   canvasSummary: string;
   engine: AgentEngine;
   format: AgentFormat;
+  brand: BrandIdentity;
+}
+
+export interface AgentTool {
+  tool: StudioTool;
+  tag: string;
+  summary: string;
+  scale?: 2 | 4;
+  model?: TopazModel;
 }
 
 export interface AgentProposal {
@@ -71,7 +93,8 @@ export interface AgentProposal {
 export type AgentAnswer =
   | { action: "reply"; reply: string }
   | { action: "canvas_action"; reply: string; command: CanvasCommand }
-  | { action: "propose_render"; reply: string; proposal: AgentProposal };
+  | { action: "propose_render"; reply: string; proposal: AgentProposal }
+  | { action: "tool_action"; reply: string; tool: AgentTool };
 
 export const mentions = (text: string): number[] => [...new Set([...text.matchAll(/@imagen\s*(\d+)/gi)].map((m) => Number(m[1])))];
 const tagNumber = (tag: string): number => Number(/(\d+)\s*$/.exec(tag)?.[1]);
@@ -98,12 +121,25 @@ export function agentLooks(
   if (missing !== undefined) return { refs: [], pool, problem: `Falta la referencia @Imagen ${missing}. Escribe @ para elegirla.` };
   if (named.length > AGENT_MAX_REFS)
     return { refs: [], pool, problem: `NOA mira hasta ${AGENT_MAX_REFS} imágenes por mensaje. Nombra menos y vuelve a preguntar.` };
-  const numbers = named.length ? named : pool.slice(0, AGENT_MAX_REFS).map((_, i) => i + 1);
+  const drawing = named.find((n) => isSvg(byId.get(pool[n - 1])!));
+  if (drawing !== undefined)
+    return { refs: [], pool, problem: `@Imagen ${drawing} es un SVG y NOA sólo mira imágenes PNG, JPG o WebP. Nombra la original y vuelve a preguntar.` };
+  // Las que nadie nombró y NOA no puede mirar se saltan, sin mover el número de las demás.
+  const numbers = named.length ? named : pool.flatMap((id, i) => (isSvg(byId.get(id)!) ? [] : [i + 1])).slice(0, AGENT_MAX_REFS);
   return {
     pool,
     refs: numbers.map((n) => {
       const asset = byId.get(pool[n - 1])!;
-      return { id: asset.id, tag: `@Imagen ${n}`, name: asset.name, role: thread.direction.roles[asset.id] ?? "", optional: !named.length };
+      return {
+        id: asset.id,
+        tag: `@Imagen ${n}`,
+        name: asset.name,
+        role: thread.direction.roles[asset.id] ?? "",
+        width: asset.width,
+        height: asset.height,
+        isSketch: Boolean(asset.sketch) || asset.operation === SKETCH_SHEET,
+        optional: !named.length,
+      };
     }),
   };
 }
@@ -122,9 +158,10 @@ function agentHistory(project: StudioProject, thread: StudioThread, refs: readon
       const seen: TaggedRef[] = m.refs ?? m.plan?.refs ?? [];
       const about = [...new Set([...seen.map((r) => r.id), ...(m.heard ?? [])])];
       if (m.plan?.scrubbed || about.some((id) => !names.has(id))) return [];
-      const offer = m.proposal;
-      const state = offer?.state === "approved" ? "aprobada" : offer?.state === "discarded" ? "descartada" : "sin decidir";
-      const text = [m.text, offer && `[Propuesta ${state}: ${offer.prompt}]`, m.note && `[${m.note}]`].filter(Boolean).join("\n");
+      const { proposal: offer, toolProposal: tool } = m;
+      const decided = (offer ?? tool)?.state;
+      const state = decided === "approved" ? "aprobada" : decided === "discarded" ? "descartada" : "sin decidir";
+      const text = [m.text, offer && `[Propuesta ${state}: ${offer.prompt}]`, tool && `[Herramienta ${state}: ${tool.summary}]`, m.note && `[${m.note}]`].filter(Boolean).join("\n");
       const retagged = text.replace(/@imagen\s*(\d+)/gi, (_, n: string) => {
         const id = seen.find((r) => tagNumber(r.tag) === Number(n))?.id;
         return (id && (now.get(id) ?? `«${names.get(id)}»`)) || "otra imagen";
@@ -160,12 +197,9 @@ function canvasSummary(thread: StudioThread, page: string, visible: readonly Stu
     .slice(0, MAX_SUMMARY);
 }
 
-const AGENT_ENGINES: Partial<Record<EngineId, AgentEngine>> = {
-  "gpt-image-2.6-flare": "gpt-image-2.6",
-  "gpt-image-2.6-sunburst": "gpt-image-2.6",
-  "gemini-nano-banana-3": "gemini-nano-banana-3",
-  "grok-imagine-image-2.0": "grok-imagine-image-2.0",
-};
+/** El motor del hilo como lo nombra el agente; uno que ya no se elige es Auto. */
+const agentEngine = (engine: EngineId): AgentEngine =>
+  engine.startsWith("gpt-image-2.6") ? "gpt-image-2.6" : (AGENT_ENGINES.find((e) => e === engine) ?? "auto");
 
 /** El formato del agente más parecido a la medida. */
 export function agentFormat({ width, height }: Pick<OutputSpec, "width" | "height">): AgentFormat {
@@ -195,14 +229,29 @@ export const agentRequest = (
   history: agentHistory(project, thread, refs),
   refs,
   canvasSummary: canvasSummary(thread, page, visible, refs),
-  engine: AGENT_ENGINES[thread.engine] ?? "auto",
+  engine: agentEngine(thread.engine),
   format: agentFormat(output),
+  brand: project.brand,
 });
 
 /* ----------------------------------------------------------------- respuesta */
 
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const oneOf = <T extends string>(v: unknown, options: readonly T[]): T | undefined => options.find((o) => o === v);
+
+/** Una herramienta sobre UNA imagen que NOA vio. */
+function parseTool(raw: unknown, reply: string, tags: readonly string[]): AgentTool | null {
+  if (!raw || typeof raw !== "object") return null;
+  const t = raw as Record<string, unknown>;
+  const tool = oneOf<StudioTool>(t.tool, ["upscale_topaz", "remove_bg", "vectorize_svg"]);
+  const tag = tags.find((x) => tagNumber(x) === tagNumber(text(t.ref_tag)));
+  if (!tool || !tag) return null;
+  const summary = text(t.summary) || reply;
+  if (tool !== "upscale_topaz") return { tool, tag, summary };
+  const scale = t.scale ?? 2;
+  const model = oneOf<TopazModel>(t.model ?? "topaz-wonder-3.5", ["topaz-wonder-3.5", "topaz-recover-3"]);
+  return (scale === 2 || scale === 4) && model ? { tool, tag, summary, scale, model } : null;
+}
 
 /** `null` si no cumple el contrato: nada a medias llega al hilo ni, menos, a una propuesta que cobra. */
 export function parseAgentAnswer(raw: unknown, tags: readonly string[]): AgentAnswer | null {
@@ -215,20 +264,25 @@ export function parseAgentAnswer(raw: unknown, tags: readonly string[]): AgentAn
     const command = oneOf<CanvasCommand>(r.canvas_command, ["arrange", "crop", "rotate"]);
     return command ? { action: "canvas_action", reply, command } : null;
   }
+  if (r.action === "tool_action") {
+    const tool = parseTool(r.tool_proposal, reply, tags);
+    return tool && { action: "tool_action", reply, tool };
+  }
   if (r.action !== "propose_render" || !r.proposal || typeof r.proposal !== "object") return null;
   const p = r.proposal as Record<string, unknown>;
   const prompt = text(p.prompt);
-  const engine = oneOf<AgentEngine>(p.engine, ["auto", "gpt-image-2.6", "gemini-nano-banana-3", "grok-imagine-image-2.0"]);
+  const engine = oneOf<AgentEngine>(p.engine, AGENT_ENGINES);
   const format = oneOf(p.format, AGENT_FORMATS);
   if (!prompt || prompt.length > MAX_PROMPT || !engine || !format || !Array.isArray(p.ref_tags)) return null;
   const asked = new Set([...p.ref_tags.map((t) => tagNumber(String(t))), ...mentions(prompt)]);
   // Una imagen que NOA no vio no puede entrar en el pedido: quedaría apuntando a otra.
   if ([...asked].some((n) => !tags.some((t) => tagNumber(t) === n))) return null;
+  // Se guardan todas, también con un motor que no las usa: el texto se puede editar y nombrar otro (`proposalPlan`).
   const used = tags.filter((t) => asked.has(tagNumber(t)));
   return {
     action: "propose_render",
     reply,
-    proposal: { summary: text(p.summary) || reply, prompt, engine, format, tags: used, needsMask: p.needs_mask === true && used.length > 0 },
+    proposal: { summary: text(p.summary) || reply, prompt, engine, format, tags: used, needsMask: p.needs_mask === true && used.length > 0 && engine !== "recraftv4_vector" },
   };
 }
 
@@ -250,12 +304,23 @@ export function studioProposal(offer: AgentProposal, asked: AgentRequest, output
   };
 }
 
+/** La herramienta como queda en el hilo, con la medida que tenía la imagen: si cambia, la tarjeta lo avisa. */
+export function studioToolProposal({ tag, ...offer }: AgentTool, refs: readonly AgentLook[]): StudioToolProposal | null {
+  const ref = refs.find((r) => r.tag === tag);
+  return ref ? { ...offer, ref: { id: ref.id, tag }, width: ref.width, height: ref.height } : null;
+}
+
 /* ---------------------------------------------------------- propuesta → plan */
 
-/** Motor del agente → clave de `/plans`. `gpt-image-2.6` no existe allá: nunca se manda tal cual. */
-export const PLAN_ENGINES: Record<AgentEngine, "auto" | NonNullable<StudioPlan["engineKey"]>> = {
+/**
+ * Motor del agente → clave corta de `/plans`. `gpt-image-2.6` no existe allá: nunca se manda tal cual, y si es Flare o
+ * Sunburst lo dice si hay referencias. FLUX y Recraft van con su nombre completo.
+ */
+export const PLAN_ENGINES: Partial<Record<AgentEngine, "auto" | NonNullable<StudioPlan["engineKey"]>>> = {
   auto: "auto",
   "gpt-image-2.6": "gpt",
+  "gpt-image-2.6-flare": "gpt",
+  "gpt-image-2.6-sunburst": "gpt",
   "gemini-nano-banana-3": "nbp",
   "grok-imagine-image-2.0": "grok",
 };
@@ -281,7 +346,14 @@ export function proposalPlan(
   for (const n of mentions(offer.prompt))
     if (!before[n - 1]) errors.push(`@Imagen ${n} no es parte de esta propuesta: quítala del texto o pídele otra a NOA.`);
 
-  const ids = offer.refs.map((r) => r.id);
+  const { format } = thread.direction.output;
+  // Pidió SVG en Dirección y NOA dejó el motor abierto: desde cero, sólo uno lo entrega.
+  const named = mentionedEngine(offer.prompt);
+  const open = named ? named === "auto" : offer.engine === "auto";
+  const chosen: AgentEngine = !open ? offer.engine : format === "svg" && !offer.refs.length ? "recraftv4_vector" : "auto";
+  // Un vector se crea desde cero: las imágenes que NOA miró sin nombrarlas en el pedido no van. Manda el motor escrito en el texto.
+  const vector = (named && named !== "auto" ? named : chosen) === "recraftv4_vector";
+  const ids = offer.refs.filter((r) => !vector || mentions(offer.prompt).includes(tagNumber(r.tag))).map((r) => r.id);
   const points = thread.points.filter((p) => ids.includes(p.assetId));
   // La máscara se aplica a la primera imagen: la marcada pasa adelante.
   const base = points[0]?.assetId;
@@ -302,18 +374,19 @@ export function proposalPlan(
   review("«Texto exacto», en Dirección de arte,", thread.direction.copy, "");
   points.forEach((p, i) => review(`La nota del punto ${p.n}`, p.note, rest.points[i].note));
 
-  // «Auto» se resuelve aquí y sólo entre motores conectados: por una palabra suelta («textura», «amplia») iría a otro.
-  const wanted = PLAN_ENGINES[offer.engine];
+  // «Auto» se resuelve aquí como lo haría el servidor: por una palabra suelta («textura») iría a otro.
+  const wanted = PLAN_ENGINES[chosen];
   const key = wanted !== "auto" ? wanted : selection.length > 1 && !points.length ? "nbp" : "gpt";
   const engine: EngineId =
-    key === "nbp"
-      ? "gemini-nano-banana-3"
-      : key === "grok"
-        ? "grok-imagine-image-2.0"
-        : selection.length
-          ? "gpt-image-2.6-sunburst"
-          : "gpt-image-2.6-flare";
-  const { format } = thread.direction.output;
+    chosen === "flux-3-image" || chosen === "recraftv4_vector"
+      ? chosen
+      : key === "nbp"
+        ? "gemini-nano-banana-3"
+        : key === "grok"
+          ? "grok-imagine-image-2.0"
+          : selection.length
+            ? "gpt-image-2.6-sunburst"
+            : "gpt-image-2.6-flare";
   const request: StudioThread = {
     ...thread,
     draft,
@@ -322,25 +395,32 @@ export function proposalPlan(
     engine,
     direction: {
       ...rest.direction,
-      output: { format: format === "svg" ? "png" : format, width: offer.width, height: offer.height, count: 1 },
+      output: { format: format !== "svg" ? format : vector ? "svg" : "png", width: offer.width, height: offer.height, count: 1 },
     },
   };
   const plan = buildPlan(project, request);
-  if (!selection.length && (plan.task === "ampliar" || plan.task === "vectorizar")) {
-    // El servidor también lee así el texto y rechazaría el plan: «una toma amplia» no es ampliar un archivo.
-    const word = /vectoriz[a-záéíóú]*|convertir a svg|ampl[ií]a[a-záéíóú]*|upscale|aumenta/i.exec(draft)?.[0];
-    plan.errors = [`Por la palabra «${word}» este pedido se toma como trabajo sobre un archivo. Cámbiala en el texto para crear desde cero.`];
-  }
+  // El cambio de tipo de archivo se ve antes de aprobar el cobro.
+  if (format === "svg" && plan.output.format !== "svg")
+    plan.warnings.push(`En Dirección pediste SVG y ${engineLabel(plan.engine)} entrega ${plan.output.format.toUpperCase()}. Para un SVG, pídele a NOA un vector desde cero o usa «Vectorizar a SVG» en la imagen.`);
   return {
     thread: request,
     summary: renumber(offer.summary),
     // Si al editar el texto se nombró otro motor (@grok), manda ese.
-    plan: { ...plan, ...(plan.engine === engine && { engineKey: key }), errors: [...errors, ...plan.errors] },
+    plan: { ...plan, ...(plan.engine === engine && key && { engineKey: key }), errors: [...errors, ...plan.errors] },
   };
 }
 
-/** El mensaje con su propuesta cambiada; los demás, iguales. */
-export const editProposal = (t: StudioThread, messageId: string, change: Partial<StudioProposal>): StudioThread => ({
+const editMessage = (t: StudioThread, messageId: string, change: (m: StudioMessage) => StudioMessage): StudioThread => ({
   ...t,
-  messages: t.messages.map((m): StudioMessage => (m.id === messageId && m.proposal ? { ...m, proposal: { ...m.proposal, ...change } } : m)),
+  messages: t.messages.map((m) => (m.id === messageId ? change(m) : m)),
 });
+
+/** El mensaje con su propuesta cambiada; los demás, iguales. */
+export const editProposal = (t: StudioThread, messageId: string, change: Partial<StudioProposal>): StudioThread =>
+  editMessage(t, messageId, (m) => (m.proposal ? { ...m, proposal: { ...m.proposal, ...change } } : m));
+
+/** Aprueba, descarta o vuelve a ofrecer lo que propone un mensaje, sea una imagen o una herramienta. */
+export const decideOffer = (t: StudioThread, messageId: string, state: StudioProposal["state"]): StudioThread =>
+  editMessage(t, messageId, (m) =>
+    m.proposal ? { ...m, proposal: { ...m.proposal, state } } : m.toolProposal ? { ...m, toolProposal: { ...m.toolProposal, state } } : m,
+  );

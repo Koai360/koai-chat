@@ -10,6 +10,7 @@ import {
   REMOVED_REF,
   SKETCH_SHEET,
   buildPlan,
+  engineLabel,
   renumberMentions,
   isSvg,
   type AgentEngine,
@@ -346,7 +347,10 @@ export function proposalPlan(
     if (!before[n - 1]) errors.push(`@Imagen ${n} no es parte de esta propuesta: quítala del texto o pídele otra a NOA.`);
 
   // Un vector se crea desde cero: las imágenes que NOA miró sin nombrarlas en el pedido no van.
-  const vector = offer.engine === "recraftv4_vector";
+  const { format } = thread.direction.output;
+  // Pidió SVG en Dirección y NOA dejó el motor abierto: desde cero, sólo uno lo entrega.
+  const chosen: AgentEngine = offer.engine === "auto" && format === "svg" && !offer.refs.length ? "recraftv4_vector" : offer.engine;
+  const vector = chosen === "recraftv4_vector";
   const ids = offer.refs.filter((r) => !vector || mentions(offer.prompt).includes(tagNumber(r.tag))).map((r) => r.id);
   const points = thread.points.filter((p) => ids.includes(p.assetId));
   // La máscara se aplica a la primera imagen: la marcada pasa adelante.
@@ -369,11 +373,11 @@ export function proposalPlan(
   points.forEach((p, i) => review(`La nota del punto ${p.n}`, p.note, rest.points[i].note));
 
   // «Auto» se resuelve aquí como lo haría el servidor: por una palabra suelta («textura») iría a otro.
-  const wanted = PLAN_ENGINES[offer.engine];
+  const wanted = PLAN_ENGINES[chosen];
   const key = wanted !== "auto" ? wanted : selection.length > 1 && !points.length ? "nbp" : "gpt";
   const engine: EngineId =
-    offer.engine === "flux-3-image" || offer.engine === "recraftv4_vector"
-      ? offer.engine
+    chosen === "flux-3-image" || chosen === "recraftv4_vector"
+      ? chosen
       : key === "nbp"
         ? "gemini-nano-banana-3"
         : key === "grok"
@@ -381,7 +385,6 @@ export function proposalPlan(
           : selection.length
             ? "gpt-image-2.6-sunburst"
             : "gpt-image-2.6-flare";
-  const { format } = thread.direction.output;
   const request: StudioThread = {
     ...thread,
     draft,
@@ -394,6 +397,9 @@ export function proposalPlan(
     },
   };
   const plan = buildPlan(project, request);
+  // El cambio de tipo de archivo se ve antes de aprobar el cobro.
+  if (format === "svg" && plan.output.format !== "svg")
+    plan.warnings.push(`En Dirección pediste SVG y ${engineLabel(plan.engine)} entrega ${plan.output.format.toUpperCase()}. Para un SVG, pídele a NOA un vector desde cero o usa «Vectorizar a SVG» en la imagen.`);
   return {
     thread: request,
     summary: renumber(offer.summary),

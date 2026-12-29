@@ -472,22 +472,60 @@ test("un pedido sobre un archivo no se cobra como un dibujo: con imagen o sin el
     ["quiero vectorizar @Imagen 1", trace], ["¿Puedes vectorizarla?", trace], ["vectorízala, por favor", trace], ["convierte @Imagen 1 a SVG", trace],
     ["necesito @Imagen 1 en SVG", trace], ["pásala a vector", trace], ["hazla en SVG", trace],
     ["quiero ampliar @Imagen 1 a 4K", grow], ["amplía @Imagen 1 al doble", grow], ["hazla 4K", grow], ["amplíala", grow], ["amplía @Imagen 1", grow],
-    ["aumenta la resolución", grow], ["Me gusta. Ahora amplía la foto a 4x", grow],
+    ["Amplía @Imagen 1 a 3x", grow], ["amplía @Imagen 1 un 50%", grow], ["agranda la foto 3 veces", grow], ["amplía la imagen para una valla", grow],
+    ["amplía el logo a 6000 px", grow], ["escala @Imagen 1 a 300 dpi", grow], ["aumenta la resolución", grow], ["Me gusta. Ahora amplía la foto a 4x", grow],
   ]) assert.match(read(draft, true), says, draft);
   for (const [draft, says] of [
     ["vectoriza el logo", trace], ["convierte el logo a SVG", trace], ["quiero pasar esta foto a vector", trace], ["amplía la foto a 4K", grow],
-    ["amplía la imagen", grow], ["quita el fondo de la foto", /toca «Quitar fondo»/],
+    ["amplía la imagen", grow], ["amplía mi logo", grow], ["quita el fondo de la foto", /toca «Quitar fondo»/],
   ]) assert.match(read(draft, false), says, draft);
   assert.match(read("vectoriza el logo", false, "recraftv4_vector"), trace);
   for (const draft of [
     "una toma más amplia, estilo vectorizado", "amplía el fondo", "aumenta el contraste 2x de @Imagen 1", "no la quiero convertir a svg, cambia el fondo",
-    "convierte @Imagen 1 en una ilustración vectorial", "quita el fondo y pon una playa", "sube el brillo", "amplía el espacio de arriba", "vectorizada al estilo Bauhaus",
+    "convierte @Imagen 1 en una ilustración vectorial", "quita el fondo y pon una playa", "sube el brillo", "sube el brillo un 20%", "aumenta un 20% el contraste", "aumenta el doble de luz", "agranda el logo", "agranda el logo un 20%",
+    "amplía la foto hacia la derecha", "amplía la imagen para que quepa el texto", "amplía el espacio de arriba", "vectorizada al estilo Bauhaus",
     "pasa el texto a mayúsculas",
   ]) assert.equal(read(draft, true), "", draft);
   for (const draft of [
     "un afiche que diga amplía tu negocio", "Amplía tu negocio", "un gato durmiendo. Amplía la foto", "hazlo en 4K: un perro en la playa", "un logo en SVG de una panadería",
     "Un afiche de gimnasio.\nAmplía tus límites", "crea un ícono vectorial",
   ]) assert.equal(read(draft, false), "", draft);
+});
+
+test("FLUX no recibe más píxeles de los que crea: ni elegido ni por Auto", async () => {
+  const big = (engine) => {
+    const request = order([], { draft: "un catálogo de gorras" });
+    const project = { ...newProject("P", "C", "general", 1) };
+    const thread = { ...newThread("H", engine), draft: request.plan.source };
+    thread.direction.output = { ...thread.direction.output, width: 6000, height: 4000 };
+    return { plan: { ...buildPlan(project, thread), requestId: "req-0001-abcd" }, inputs: [] };
+  };
+  assert.equal(big("auto").plan.engine, "gpt-image-2.6-flare");
+  const out = await send(big("flux-3-image"));
+  assert.match(out.text, /pasa de lo que crea FLUX 3.*ni hubo cargos/);
+  assert.equal(calls.length, 0);
+  assert.equal(studioRenderOptions("flux-3-image", 5250, 3500).resolution, "4k");
+});
+
+test("un trabajo lento que corta la conexión se espera preguntando, sin otro render ni otro cargo", async (t) => {
+  const request = tool({ tool: "upscale_topaz", size: { width: 2048, height: 1536 } });
+  let asks = 0;
+  answers["/api/noa44/orders"] = () => reply(++asks < 4 ? { order_id: "o-1", status: asks === 1 ? "reserved" : "dispatched", result: null } : { order_id: "o-1", status: "succeeded", result: RENDERED });
+  answers["/api/noa44/orders/o-1/render"] = () => reply({ detail: "timeout" }, 524);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = send(request);
+  let done = false;
+  void pending.then(() => (done = true));
+  while (!done) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(15_000);
+  }
+  const out = await pending;
+  assert.ok(out.image, out.text);
+  assert.equal(asks, 4);
+  assert.equal(paths().filter((p) => p.endsWith("/render")).length, 1);
+  const bodies = calls.filter((c) => c.path === "/api/noa44/orders").map((c) => JSON.stringify(c.body));
+  assert.equal(new Set(bodies).size, 1);
 });
 
 /** Una herramienta tal como la manda el diálogo o la tarjeta de NOA. */
@@ -544,6 +582,8 @@ test("una herramienta que no se puede usar no sale: privado, SVG, medidas y tama
 });
 
 test("tamaños de Topaz: 2×, 4× y 4K en proporción, sin los que no caben ni repetidos", () => {
+  // El servidor no recibe menos de 16 px por lado.
+  assert.deepEqual(topazSizes({ width: 6, height: 6 }).map((s) => s.label), ["4×", "4K"]);
   const sizes = (width, height) => topazSizes({ width, height }).map((s) => [s.label, s.width, s.height]);
   assert.deepEqual(sizes(1000, 800), [["2×", 2000, 1600], ["4×", 4000, 3200], ["4K", 4096, 3277]]);
   assert.deepEqual(sizes(1024, 1024), [["2×", 2048, 2048], ["4× · 4K", 4096, 4096]]);

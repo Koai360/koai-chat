@@ -19,6 +19,7 @@ import type {
 // Ruta relativa y con extensión: `noa44.submit.test.mjs` importa este archivo con Node a secas.
 import {
   ENGINE_RATIOS,
+  FLUX_MAX_PIXELS,
   TOOLS,
   maskProblem,
   ORDER_LIMIT,
@@ -929,6 +930,9 @@ const RUN_LIMIT = 45 * 60_000;
 const PREPARE_TIMEOUT = 60_000;
 const UPLOAD_TIMEOUT = 120_000;
 const RENDER_TIMEOUT = 300_000;
+/** Motores que pueden tardar más que la conexión: cuánto los espera el servidor, con un minuto de margen. */
+const SLOW_ENGINES: Partial<Record<EngineId, number>> = { "topaz-wonder-3.5": 16 * 60_000, "topaz-recover-3": 16 * 60_000, "flux-3-image": 11 * 60_000 };
+const POLL_EVERY = 15_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** El servidor corta a los 85 s. */
@@ -992,6 +996,8 @@ export function studioRenderOptions(
     case "recraftv4_vector":
       return { aspect_ratio: requireRatio(engine, width, height) };
     case "flux-3-image":
+      if (width * height > FLUX_MAX_PIXELS)
+        throw new Error(`${width} × ${height} pasa de lo que crea FLUX 3 (unos 16 megapíxeles). Baja la medida en Dirección.`);
       return {
         aspect_ratio: requireRatio(engine, width, height),
         resolution: FLUX_TIERS.find(([, pixels]) => width * height <= pixels * 1.1)?.[0] ?? "4k",
@@ -1364,6 +1370,7 @@ export async function submitStudioPlan(
   const post = guardedPost(involved, context);
   /** Orden enviada a ejecutar: desde aquí puede haber cargo. */
   let rendering = "";
+  let sentOrder: StudioOrder | undefined;
   try {
     const { serverProjectId } = context.project;
     // Si la conexión se cortó con la imagen en marcha, otra orden sería un segundo cargo.
@@ -1432,6 +1439,7 @@ export async function submitStudioPlan(
       return stop(`No se pudo guardar la solicitud en este dispositivo. ${NOTHING_SENT}`);
     const result = await dispatch(involved, context, () => {
       rendering = order.order_id;
+      sentOrder = { orderId: order.order_id, body, at: Date.now() };
       return postStudio<RenderedImage>(`/api/noa44/orders/${encodeURIComponent(order.order_id)}/render`, {}, RENDER_TIMEOUT);
     });
     return await delivered(result, plan, context);
@@ -1452,6 +1460,15 @@ export async function submitStudioPlan(
           ...stop(`No se pudo completar la imagen${why}. La orden se cerró: revisa Consumo por si hubo cargo antes de volver a crear.`),
           ran: true,
         };
+      // Se cortó la espera, no el trabajo: se pregunta por la orden hasta que termine. Preguntar no genera ni cobra.
+      const limit = SLOW_ENGINES[plan.engine];
+      if (limit && sentOrder && (!state || state === "dispatched") && (!status || status >= 500)) {
+        while (Date.now() - sentOrder.at < limit && context.isOwner()) {
+          await new Promise((resolve) => setTimeout(resolve, POLL_EVERY));
+          const { state: now, ...found } = await recoverStudioOrder(sentOrder, plan, context);
+          if (now !== "open") return found;
+        }
+      }
       return { sent: true, text: `No pude confirmar la imagen${why}. ${UNVERIFIED} Referencia: ${rendering}.` };
     }
     if (status === 503) return stop(STUDIO_OFF);

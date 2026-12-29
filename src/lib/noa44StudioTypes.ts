@@ -98,6 +98,9 @@ export const ENGINE_RATIOS = {
   recraftv4_vector: ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "6:10", "14:10", "10:14", "16:9", "9:16"],
 } as const satisfies Partial<Record<EngineId, readonly string[]>>;
 
+/** Lo más grande que crea FLUX: su 4K, con el 10 % de margen del servidor. */
+export const FLUX_MAX_PIXELS = 16_800_000 * 1.1;
+
 /** La proporción admitida más cercana, o `null`: el servidor rechaza una que se aparte más de 3 % de la salida. */
 export function nearestRatio(width: number, height: number, options: readonly string[]): string | null {
   const off = (ratio: string) => {
@@ -734,7 +737,8 @@ function autoEngine(text: string, refs: number, points: number, output: OutputSp
   if (refs >= 2) return "gemini-nano-banana-3";
   // Sólo un motor entrega SVG.
   if (output.format === "svg" && !refs) return "recraftv4_vector";
-  if (/cat[aá]logo|textura|[áa]ngulo de producto/i.test(text) && nearestRatio(output.width, output.height, ENGINE_RATIOS["flux-3-image"]))
+  const fits = output.width * output.height <= FLUX_MAX_PIXELS && nearestRatio(output.width, output.height, ENGINE_RATIOS["flux-3-image"]);
+  if (fits && /cat[aá]logo|textura|[áa]ngulo de producto/i.test(text))
     return "flux-3-image";
   return refs ? "gpt-image-2.6-sunburst" : "gpt-image-2.6-flare";
 }
@@ -743,17 +747,25 @@ function autoEngine(text: string, refs: number, points: number, output: OutputSp
 const OPENING =
   /^(?:(?:@imagen\s*\d+|@[a-z]+|hola|noa|por favor|me|puedes|podr[ií]as|quiero|quisiera|necesito|hay que|vamos a|ahora|que|y|luego|despu[eé]s)(?![\wáéíóúñ])|[\s¡¿,:])+/i;
 const TO_SVG = String.raw`(?:a|en|como)\s+(?:(?:un|formato|archivo)\s+)*(?:svg|vector(?:es)?)(?![\wáéíóúñ])`;
-const BIGGER = String.raw`(?:[248]\s?k|[24]\s?[x×]|\d{4,5}\s?px|doble)(?![\wáéíóúñ])`;
-const THE_FILE = String.raw`(?:(?:(?:el|la|este|esta|mi)\s+)?(?:@imagen\s*\d+|foto|imagen|archivo|logo(?:tipo)?))`;
+const WORD_END = String.raw`(?![\wáéíóúñ])`;
+/** Una medida de archivo, la acepte Topaz o no: el pedido es el mismo. */
+const RESOLUTION = String.raw`(?:resoluci[oó]n|(?:\d+(?:[.,]\d+)?\s?(?:k|x|px|dpi)|[x×]\s?\d+)${WORD_END}|\d+(?:[.,]\d+)?\s?×)`;
+/** «Al doble» de la imagen; «el doble de luz» y «un 20 % el contraste» son cambios del dibujo. */
+const TIMES = String.raw`(?:(?:a|al|el|un|en|por)\s+)*(?:\d+\s?(?:%|veces)|doble|triple|cu[aá]druple)(?!\s+(?:de\s|del\s|el\s|la\s|los\s|las\s))`;
+const THE_IMAGE = String.raw`(?:(?:el|la|este|esta|mi)\s+)?(?:@imagen\s*\d+|foto(?:graf[ií]a)?|imagen|archivo)${WORD_END}`;
 const VECTORIZES = new RegExp(String.raw`^(?:vector[ií](?:za(?!d|ci)|ce)|(?:convi[eé]rt|convert[ií]|p[aá]sa)[^.\n]{0,40}?\s${TO_SVG})`, "i");
 const ENLARGES = String.raw`(?:ampl[ií][ae]|agr[aá]nda|aum[eé]nta|s[uú]be|esc[aá]la|upscale)[a-záéíóú]*`;
 /** «Amplía el fondo» o «aumenta el contraste 2x» cambian el dibujo. */
-const PART = String.raw`(?!\s+(?:(?:el|la|los|las|un|una|su|m[aá]s|poco)\s+)*(?:contraste|brillo|saturaci|luz|sombra|nitidez|fondo|texto|t[ií]tulo|letra|margen|espacio|volumen))`;
-const UPSCALES = new RegExp(String.raw`^(?:${ENLARGES}${PART}[^.\n]{0,40}?\s(?:resoluci[oó]n|${BIGGER})|${ENLARGES}\s*${THE_FILE}?\s*$)`, "i");
+const PART = String.raw`(?!\s+(?:(?:el|la|los|las|un|una|su|m[aá]s|poco)\s+)*(?:contraste|brillo|saturaci|luz|sombra|nitidez|fondo|texto|t[ií]tulo|letra|margen|espacio|volumen|lienzo|encuadre|cielo|escena))`;
+/** Sin nada más, o diciendo para qué: «amplíala», «amplía la foto para una valla». «Amplía la foto hacia la derecha» es otra cosa. */
+const WHOLE = String.raw`\s*(?:$|para\s+(?!que)|hasta\s|sin\s+perder|${TIMES})`;
+const UPSCALES = new RegExp(String.raw`^(?:${ENLARGES}${PART}[^.\n]{0,40}?\s${RESOLUTION}|${ENLARGES}\s*(?:${THE_IMAGE})?${WHOLE})`, "i");
+/** Sin imagen elegida, «el logo» es el archivo; con ella puede ser una parte del diseño. */
+const UPSCALES_LOGO = new RegExp(String.raw`^${ENLARGES}\s+(?:(?:el|este|mi)\s+)?logo(?:tipo)?${WORD_END}${WHOLE}`, "i");
 /** Con la imagen a la vista: «@Imagen 1 en SVG», «hazla 4K». */
 const GIVE_IT = String.raw`^(?:(?:h[aá]z|d[aá]me|p[oó]n)?l[ao]s?\s+)?`;
 const AS_SVG = new RegExp(GIVE_IT + TO_SVG, "i");
-const AS_BIGGER = new RegExp(String.raw`${GIVE_IT}(?:(?:en|a|al)\s+)?${BIGGER}\s*$`, "i");
+const AS_BIGGER = new RegExp(String.raw`${GIVE_IT}(?:(?:en|a)\s+)?(?:${RESOLUTION}|${TIMES})\s*$`, "i");
 const CUTS_OUT = /^(?:qu[ií]ta|elim[ií]na|borra|remueve|saca)[a-záéíóú]*\s+(?:todo\s+)?el\s+fondo\b/i;
 
 /**
@@ -767,7 +779,7 @@ function fileJob(text: string, withImage: boolean): "Ampliar" | "Vectorizar a SV
   for (const sentence of withImage ? sentences : sentences.slice(0, 1)) {
     const order = sentence.replace(OPENING, "").trim();
     if (VECTORIZES.test(order) || (withImage && AS_SVG.test(order))) return "Vectorizar a SVG";
-    if (UPSCALES.test(order) || (withImage && AS_BIGGER.test(order))) return "Ampliar";
+    if (UPSCALES.test(order) || (withImage ? AS_BIGGER : UPSCALES_LOGO).test(order)) return "Ampliar";
     if (!withImage && CUTS_OUT.test(order)) return "Quitar fondo";
   }
   return null;
@@ -934,6 +946,8 @@ const topazFits = (from: { width: number; height: number }, to: { width: number;
   to.width * to.height > from.width * from.height &&
   Math.max(to.width, to.height) <= TOPAZ_SIDE &&
   to.width * to.height <= TOPAZ_PIXELS &&
+  // El servidor no recibe salidas de menos de 16 px.
+  Math.min(to.width, to.height) >= 16 &&
   Math.abs((to.width * from.height) / (to.height * from.width) - 1) <= 0.005;
 
 /** Tamaños que se pueden pedir a Topaz para esa imagen: 2×, 4× y 4K, sin los que no caben. */

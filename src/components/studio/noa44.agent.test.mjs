@@ -686,3 +686,14 @@ test("un SVG en el lienzo no deja sin servicio al Agente: se salta sin mover los
   assert.deepEqual(look("Mira @Imagen 2").refs.map((r) => r.id), ["b"]);
   assert.match(look("Mira @Imagen 1").problem, /es un SVG/);
 });
+
+test("SVG pedido en Dirección: una propuesta en Auto desde cero sale como vector; otro motor avisa que entrega PNG", () => {
+  const s = studio([]);
+  s.thread.direction = { ...s.thread.direction, output: { ...s.thread.direction.output, format: "svg" } };
+  const offer = { summary: "Logo", prompt: "Un logo de panadería", engine: "auto", width: 1080, height: 1080, refs: [], needsMask: false };
+  const vector = proposalPlan(s.project, s.thread, offer).plan;
+  assert.deepEqual([vector.engine, vector.output.format, vector.operation, vector.errors, vector.engineKey], ["recraftv4_vector", "svg", "generate_vector", [], undefined]);
+  const raster = proposalPlan(s.project, s.thread, { ...offer, engine: "gpt-image-2.6" }).plan;
+  assert.equal(raster.output.format, "png");
+  assert.match(raster.warnings.join(" "), /pediste SVG y .* entrega PNG/);
+});

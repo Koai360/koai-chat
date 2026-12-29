@@ -835,7 +835,7 @@ const SPEAKS_OF_SIZE = new RegExp(
     String.raw`(?:m[aá]s|foto|imagen|en)\s+grande|tama[ñn]o\s+(?:p[oó]ster|valla|real)|(?:mayor|m[aá]s)\s+tama|\p{L}+[ae]r?\s+la\s+(?:resoluci|calidad|definici)|(?:m[aá]s|mayor|mejor)\s+(?:alta\s+)?(?:resoluci|calidad|definici)|(?:resoluci[oó]n|calidad|definici[oó]n)\s+(?:m[aá]s|mayor)`,
     // Cualquier medida de archivo: 4K, 300 dpi, 6000 px, 2160x2160, x2.
     String.raw`(?<![\p{L}\p{N}])(?:[2-9]\s?k|\d+\s?(?:dpi|ppp|megap\p{L}*|mp)|(?:ultra\s*|full\s*)?hd|[x×]\s?\d+)(?!\p{L})|(?<!\p{N})\d{3,5}\s?(?:px|p[ií]xeles|de\s+(?:ancho|alto|largo))|\p{N}\s?[x×](?!\p{L})`,
-    String.raw`(?:doble|triple|duplica\p{L}*|\p{N}\s?(?:x|veces))\s+(?:de\s+|el\s+|m[aá]s\s+)?(?:grande|tama[ñn]o)`,
+    String.raw`(?:du|tri|cuadru)pli[cq]\p{L}*|\p{N}\s?(?:por|by)\s?\d{2}|(?:doble|triple|\p{N}\s?(?:x|veces))\s+(?:de\s+|el\s+|m[aá]s\s+)?(?:grande|tama[ñn]o)`,
     String.raw`(?<!\p{L})(?:al\s+(?:doble|triple|cu[aá]druple|\d+\s?%)|(?:la|lo)\s+(?:quiero|necesito|quisiera)\s+(?:en|a|al|de)\s+\d)`,
     String.raw`(?<!\p{L})(?:aum[eé]nt|s[uú]b[ae]|haz|hac[eé]|ll[eé]va|p[aá]sa|p[oó]n)\p{L}*(?:\s+(?:la|el|esta|este|mi|@?imagen|foto|\d+))*\s+(?:a|al|en|un|hasta|por)?\s*${SIZE}(?!\s+(?:m[aá]s\s+)?(?:de|el|la|los|las)\s)`,
   ].join("|"),
@@ -935,8 +935,8 @@ export function buildPlan(project: StudioProject, thread: StudioThread, text = t
   if (engine === "gpt-image-2.6-flare" && (refs.length || points.length))
     warnings.push("Flare crea desde cero. Para editar con referencias usa Sunburst.");
 
-  // También con puntos: «amplíala al doble y borra la mancha» sale a la medida de Dirección, no al doble.
-  const maybe = refs.length && !job && !vector ? mayBeFileJob(source) : null;
+  // También con puntos, y en sus notas: «amplíala al doble y borra la mancha» sale a la medida de Dirección, no al doble.
+  const maybe = refs.length && !job && !vector ? mayBeFileJob([source, ...points.map((p) => p.note)].join("\n")) : null;
   if (maybe) warnings.push(`Crear vuelve a dibujar la imagen. Si solo quieres ${maybe === "Ampliar" ? "hacerla más grande" : "pasarla a vector"} sin cambiarla, elígela y toca «${maybe}».`);
 
   const { width: w, height: h } = output;

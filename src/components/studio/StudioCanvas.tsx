@@ -45,7 +45,7 @@ const GRID = 21;
 /** Alto de la barra superior y alto de la tarjeta de «generando», en px de pantalla. */
 const TOP_BAR = 60;
 const BUSY_CARD = 290;
-/** Por debajo de este alto, en un lienzo angosto la tarjeta necesita el piso del zoom. */
+/** Por debajo de este alto, con el zoom apilado en el dock, la tarjeta necesita ese piso. */
 const BUSY_NEEDS_ZOOM_FLOOR = 560;
 /** Con menos hueco entre las barras la tarjeta no se dibuja: taparía el dock. El chat ofrece recuperar. */
 const BUSY_MIN_GAP = 72;
@@ -704,8 +704,8 @@ export function StudioCanvas({
         )}
       >
         {/* Con el lápiz su barra ocupa ese piso; el pellizco y la rueda siguen acercando. */}
-        {/* Generando en el teléfono, su piso es para la tarjeta. */}
-        {narrow && !short && tool !== "draw" && !(busy && compact && size.h < BUSY_NEEDS_ZOOM_FLOOR) && <div className="self-end">{zoom}</div>}
+        {/* Generando con poco alto, su piso es para la tarjeta. */}
+        {narrow && !short && tool !== "draw" && !(busy && size.h < BUSY_NEEDS_ZOOM_FLOOR) && <div className="self-end">{zoom}</div>}
         {tool === "mark" && (
           <p role="status" className="rounded-full bg-[var(--color-bg-elevated)]/95 px-3 py-1 text-[12px] text-white/90">
             {`Toca las zonas a cambiar · ${points.length}/${MAX_POINTS}`}

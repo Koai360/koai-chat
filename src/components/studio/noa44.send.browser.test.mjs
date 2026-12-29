@@ -259,6 +259,21 @@ describe("Envío del estudio", { concurrency: 3 }, () => {
       await ctx.close();
     });
 
+  test("generando con el chat oculto y el teléfono apaisado: la tarjeta conserva su botón", async () => {
+    const { ctx, page, work, api, card, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await work.getByRole("button", { name: "Ocultar chat" }).click();
+    await page.setViewportSize({ width: 667, height: 375 });
+    await page.waitForTimeout(400);
+    api.order = "dispatched";
+    await card.getByRole("button", { name: "Recuperar resultado" }).click();
+    await page.getByText("todavía se está generando").waitFor();
+    assert.equal(renders(api), 1);
+    await shot(page, "mob-busy-apaisado-sin-chat");
+    finish();
+    await card.waitFor({ state: "detached" });
+    await ctx.close();
+  });
+
   test("generando en el teléfono con el lienzo vacío: el lienzo se abre y la tarjeta no tapa las barras", async () => {
     const { ctx, page, card, finish } = await generating({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     await card.getByRole("button", { name: "Recuperar resultado" }).click({ trial: true });
